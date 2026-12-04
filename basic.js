@@ -97,6 +97,11 @@ export function createBasic({
   const HEIGHT = 24;
   const screenTop = () => Math.max(0, rows.length - HEIGHT);
 
+  // Low-resolution graphics: 40 x 48 blocks of 16 colours. GR shows the top 40
+  // block rows over the text, leaving 4 rows of text below ("mixed" mode).
+  const lores = new Uint8Array(40 * 48);
+  let graphicsOn = false, loresVersion = 0, plotColor = 0;
+
   function lineFeed() {
     cy++; cx = 0;
     if (cy === rows.length) { rows.push(""); masks.push(""); }
@@ -171,6 +176,7 @@ export function createBasic({
       row: rows[cy],
       below: rows.slice(cy + 1).join("\n"),
       belowHtml: hasBelow ? html(cy + 1, rows.length) : "",
+      graphics: graphicsOn ? { pixels: lores, version: loresVersion } : null,
     };
   }
 
@@ -432,6 +438,7 @@ export function createBasic({
       ATN: (x) => Math.atan(num(x)), EXP: (x) => checkNum(Math.exp(num(x))),
       LOG: (x) => (num(x) <= 0 ? fail("ILLEGAL QUANTITY") : Math.log(x)),
       POS: () => cx, FRE: () => 35000,
+      SCRN: (x, y) => lores[blockAt(num(x), num(y))],
     };
 
     function expression() { return or(); }
@@ -545,6 +552,7 @@ export function createBasic({
   const KEYWORDS = new Set(["PRINT", "INPUT", "LET", "IF", "THEN", "GOTO", "GOSUB", "RETURN", "FOR", "TO", "STEP",
     "NEXT", "END", "STOP", "REM", "HOME", "HTAB", "VTAB", "INVERSE", "NORMAL", "FLASH", "TEXT", "SPEED", "CALL", "MOD",
     "DIM", "DATA", "READ", "RESTORE", "ON", "DEF", "FN", "GET",
+    "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT",
     "AND", "OR", "NOT", "TAB", "SPC", "CLEAR"]);
   const isKeyword = (word) => KEYWORDS.has(word);
 
@@ -651,7 +659,34 @@ export function createBasic({
       case "INVERSE": video = "1"; return end(p);
       case "FLASH": video = "2"; return end(p);
       case "NORMAL": video = "0"; return end(p);
-      case "TEXT": return end(p); // back from graphics: there are none yet
+      case "TEXT": end(p); screenOp(() => { graphicsOn = false; }); return;
+      case "GR":
+        end(p);
+        plotColor = 0;
+        screenOp(() => { lores.fill(0); graphicsOn = true; loresVersion++; });
+        return;
+      case "COLOR": {
+        p.need("=");
+        const c = Math.floor(p.expression());
+        if (c < 0 || c > 255) fail("ILLEGAL QUANTITY");
+        plotColor = c % 16;
+        return end(p);
+      }
+      case "PLOT": {
+        const x = p.expression(); p.need(","); const y = p.expression(); end(p);
+        plot([blockAt(x, y)]);
+        return;
+      }
+      case "HLIN": case "VLIN": {
+        let a = Math.floor(p.expression()); p.need(",");
+        let b = Math.floor(p.expression()); p.need("AT");
+        const at = p.expression(); end(p);
+        if (a > b) [a, b] = [b, a];
+        const cells = [];
+        for (let k = a; k <= b; k++) cells.push(word === "HLIN" ? blockAt(k, at) : blockAt(at, k));
+        plot(cells);
+        return;
+      }
       case "SPEED": {
         p.need("=");
         const s = Math.floor(p.expression());
@@ -789,6 +824,17 @@ export function createBasic({
   }
   const end = (p) => { if (!p.done()) fail("SYNTAX"); };
 
+  // The index of block (x, y), x 0-39 and y 0-47.
+  function blockAt(x, y) {
+    x = Math.floor(x); y = Math.floor(y);
+    if (x < 0 || x > 39 || y < 0 || y > 47) fail("ILLEGAL QUANTITY");
+    return y * 40 + x;
+  }
+  function plot(cells) {
+    const c = plotColor;
+    screenOp(() => { for (const k of cells) lores[k] = c; loresVersion++; });
+  }
+
   // HTAB, VTAB, HOME and the like move the cursor; with SPEED= slowing the text
   // they wait their turn behind the characters still to be printed.
   function screenOp(fn) {
@@ -911,6 +957,7 @@ export function createBasic({
           "SPEED= CALL  RND INT ABS SGN SQR MOD",
           "SIN COS TAN ATN LOG EXP LEN VAL STR$",
           "LEFT$ RIGHT$ MID$ CHR$ ASC POS",
+          "GR COLOR= PLOT HLIN VLIN SCRN TEXT",
         ].join("\n") + "\n", false);
         return true;
     }
@@ -1011,6 +1058,7 @@ export function createBasic({
 
   function reset(screenText = "") {
     stop();
+    graphicsOn = false; lores.fill(0); loresVersion++; plotColor = 0;
     dialect = "fp";
     speed = 255;
     volume = 254;

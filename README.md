@@ -72,6 +72,22 @@ the line it stopped at.
 **6. Keep it.** `SAVE NAME` puts the program on the disk (really, in this
 browser), and `CATALOG` now lists `NAME`. Next visit, `RUN NAME` brings it back.
 
+**7. Draw.** `GR` turns most of the screen into big blocks for drawing:
+
+```
+]GR
+]COLOR= 15
+]HLIN 5,34 AT 5
+]VLIN 5,35 AT 20
+]NEW
+]10 FOR I = 0 TO 15: COLOR= I: PLOT I * 2 + 4, 30: NEXT
+]RUN
+```
+
+`HLIN` draws across, `VLIN` down, and `PLOT` one block; across goes 0–39, down
+0–39. The screen here is green only, so the 16 colours show as stripes of
+different brightness. `TEXT` brings the full text screen back.
+
 **Mistakes are fine.** `?SYNTAX ERROR` only means "I don't understand", as when
 `PRINT` is typed `PRNT`. Text needs double quotes: `PRINT HELLO` prints `0`,
 because HELLO is taken as a variable with nothing in it yet. If you're stuck,
@@ -120,8 +136,17 @@ All written for this project.
 `VTAB` and `HTAB` move the cursor anywhere on the 24 × 40 screen, and what is
 printed there overwrites what was, as on the machine. `GET` takes one key
 without Enter or echo, for games that react at once; the arrow keys give
-`CHR$(8)`, `CHR$(21)`, `CHR$(11)` and `CHR$(10)`. Not there yet: graphics
-(`GR`, `HGR`), `PEEK` / `POKE`, and paddles.
+`CHR$(8)`, `CHR$(21)`, `CHR$(11)` and `CHR$(10)`.
+
+Low-resolution graphics: `GR` turns the top of the screen into 40 × 40 blocks
+(`PLOT` takes rows 0–47; 40–47 sit under the 4 rows of text left at the
+bottom), `COLOR=` 0–15, `PLOT X,Y`, `HLIN X1,X2 AT Y`, `VLIN Y1,Y2 AT X`,
+`SCRN(X,Y)` reads a block back, and `TEXT` returns to the full text screen.
+The Monitor II is green only, and shows the 16 colours as the real one did:
+each colour's 4-bit pattern repeats along the row a bit per half dot, so they
+come out as 16 textures of stripes, from black (0) through grey (5, 10) to
+solid (15). Not there yet: `HGR` high-resolution graphics, `PEEK` / `POKE`,
+and paddles.
 
 ### DOS 3.3 commands
 

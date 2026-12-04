@@ -213,3 +213,17 @@ test("GET takes single keys without Enter; FLASH marks its text", async () => {
   assert.match(b.screen().text, /PRESS:ABQ14\nHI$/);
   assert.match(b.screen().html, /<span class="inverse flash">HI<\/span>/);
 });
+
+test("GR, COLOR=, PLOT, HLIN, VLIN, SCRN and TEXT", async () => {
+  const { b, text } = await session([
+    "NEW", "10 GR", "20 COLOR= 13: PLOT 3,4", "30 COLOR= 6: HLIN 10,12 AT 47", "40 COLOR= 17: VLIN 5,1 AT 39",
+    '50 PRINT SCRN(3,4);" ";SCRN(11,47);" ";SCRN(39,3);" ";SCRN(0,0)', "60 PLOT 40,0", "RUN",
+  ]);
+  assert.match(text, /\n13 6 1 0\n\?ILLEGAL QUANTITY ERROR IN 60/);
+  const g = b.screen().graphics;
+  assert.equal(g.pixels[4 * 40 + 3], 13);
+  assert.deepEqual([...g.pixels.slice(47 * 40 + 10, 47 * 40 + 13)], [6, 6, 6]);
+  b.submit("TEXT");
+  await settle(b);
+  assert.equal(b.screen().graphics, null);
+});

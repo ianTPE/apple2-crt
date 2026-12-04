@@ -31,6 +31,11 @@
     #transcript { margin: 0; max-height: calc(768px - 1lh); overflow-y: auto; scrollbar-width: none;
       white-space: pre-wrap; word-break: break-all; font: inherit; }
     #banner:not([hidden]) + #transcript { max-height: calc(768px - 2lh); }
+    /* GR: the top 40 of 48 block rows (20 text rows) over the 4 rows of text left
+       below. Each block is 7 x 4 dots; the canvas has a column per half dot and a
+       row per CSS px, so it can draw the scanline gaps as the font does. */
+    #lores { display: block; flex-shrink: 0; width: 1120px; height: 640px; image-rendering: pixelated; }
+    #lores[hidden] { display: none; }
     /* Rows under the cursor, when VTAB has moved it up the screen. */
     #below { margin: 0; white-space: pre; font: inherit; }
     #below:empty { display: none; }
@@ -96,6 +101,7 @@
 
   <form id="screen" class="running" autocomplete="off">
     <div id="banner" hidden>APPLE ][</div>
+    <canvas id="lores" width="560" height="640" hidden aria-hidden="true"></canvas>
     <pre id="transcript" role="log" aria-label="Terminal output"></pre>
     <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
     <pre id="below" aria-hidden="true"></pre>
@@ -799,6 +805,33 @@
     const prompt = document.querySelector("#prompt");
     const transcript = document.querySelector("#transcript");
     const below = document.querySelector("#below");
+    const lores = document.querySelector("#lores");
+
+    // The Monitor II shows no colour. The Apple II sends each lo-res colour as a
+    // 4-bit pattern repeated along the row, a bit per half dot, so on a green
+    // screen the 16 colours come out as 16 textures of stripes: black (0) dark,
+    // white (15) solid, grey (5, 10) every other half dot, the rest in between.
+    let loresDrawn = -1;
+    function showGraphics(graphics, belowRows = 0) {
+      lores.hidden = !graphics;
+      // Mixed mode: 4 rows of text, the cursor's row and any below it included.
+      transcript.style.maxHeight = graphics ? `calc(${Math.max(0, 3 - belowRows)} * 1lh)` : "";
+      if (!graphics || graphics.version === loresDrawn) return;
+      loresDrawn = graphics.version;
+      const ctx = lores.getContext("2d");
+      const image = ctx.createImageData(lores.width, lores.height);
+      const data = image.data;
+      for (let y = 0; y < lores.height; y++) {
+        const by = y >> 4, gap = (y & 3) === 3; // 16 px a block row, 1 px gap a dot row
+        for (let x = 0; x < lores.width; x++) {
+          const color = graphics.pixels[by * 40 + Math.floor(x / 14)];
+          const lit = !gap && (color >> (x & 3)) & 1;
+          const k = (y * lores.width + x) * 4;
+          data[k] = lit ? 0x41 : 0x02; data[k + 1] = lit ? 0xff : 0x0a; data[k + 2] = lit ? 0x5f : 0x04; data[k + 3] = 255;
+        }
+      }
+      ctx.putImageData(image, 0, 0);
+    }
     const label = input.closest("label");
     let booting = false, bootTimers = [], bootAudioNodes = [], audioCtx = null;
 
@@ -918,7 +951,8 @@
     // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
     function refresh() {
       if (booting) return;
-      const { text, html, prompt: shown, promptHtml, belowHtml } = basic.screen();
+      const { text, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
+      showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
       // A <pre> doesn't show an empty last row; one more newline keeps it.
       transcript.innerHTML = text.endsWith("\n") ? html + "\n" : html;
       transcript.scrollTop = transcript.scrollHeight;
@@ -969,6 +1003,7 @@
     function boot({ cold = true, sound = false } = {}) {
       clearBoot();
       basic.reset("");
+      showGraphics(null);
       booting = true;
       input.value = "";
       prompt.textContent = "";
