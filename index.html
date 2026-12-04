@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Green Screen BASIC</title>
+  <meta name="description" content="Interactive virtual terminal uploaded into a three.js WebGPURenderer texture with GPUQueue.drawElementImageToTexture, hit-tested with updateElementGeometry.">
+  <style>
+    html, body { margin: 0; height: 100%; background: #dfe7e3; font-family: system-ui, sans-serif; }
+    canvas#scene { display: block; width: 100vw; height: 100vh; touch-action: none; }
+    /* A 5 × 7 dot font in 7 × 8 dot cells, built by make-font.py. At 32px one
+       dot is 4 CSS px, so 40 columns × 24 rows fill 1120 × 768 px: the 280 × 192
+       dot text screen of a late-70s home computer, with a black border round it.
+       The scanline gaps are drawn into the glyphs, 1 px under each dot row. */
+    @font-face { font-family: "Kiosk Dot 5x7"; src: url("dot5x7.woff2") format("woff2"); font-display: block; }
+    #screen {
+      /* 4 : 3 like the tube's faceplate (FACE_W × 1 in the script). Top padding a
+         multiple of 4 keeps the dot rows on the shader's scanlines. */
+      width: 1280px; height: 960px; box-sizing: border-box; padding: 96px 80px;
+      background: #020a04; color: #41ff5f; font: 32px/32px "Kiosk Dot 5x7", monospace;
+      display: flex; flex-direction: column;
+    }
+    #screen ::selection { background: #41ff5f; color: #020a04; } /* inverse video */
+    /* 23 rows of output above the prompt line; the 24th is the prompt. */
+    /* The start-up banner, centred on the top row in either text size; HOME clears it. */
+    #banner { flex-shrink: 0; height: 1lh; text-align: center; }
+    #transcript { margin: 0; max-height: calc(768px - 1lh); overflow-y: auto; scrollbar-width: none;
+      white-space: pre-wrap; word-break: break-all; font: inherit; }
+    #banner + #transcript { max-height: calc(768px - 2lh); }
+    #screen label { position: relative; display: flex; flex-shrink: 0; height: 1lh; cursor: text; }
+    #command { flex: 1; min-width: 0; height: 1lh; font: inherit; background: transparent; color: inherit;
+      border: 0; padding: 0; outline: none; caret-color: transparent; }
+    /* The flashing block cursor: a full lit cell (U+2588 in the font), one cell
+       per character, so 1ch steps from the prompt to the caret. */
+    #cursor { position: absolute; top: 0; left: calc((var(--caret, 0) + var(--prompt, 1)) * 1ch);
+      pointer-events: none; animation: flash 1s steps(1) infinite; }
+    #screen label:not(:focus-within) #cursor, #screen.running #cursor { visibility: hidden; }
+    #prompt { white-space: pre; }
+    @keyframes flash { 50% { visibility: hidden; } }
+    /* Double-size text: 20 columns × 12 rows in the same area. */
+    #screen.double { font-size: 64px; line-height: 64px; }
+    #text-mode { position: fixed; top: 108px; right: 12px; cursor: pointer;
+      background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px; padding: 6px; }
+    #notice {
+      position: fixed; z-index: 10; left: 50%; top: 12px; transform: translateX(-50%);
+      max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
+      background: #16263a; color: #fff; font: 14px/1.45 system-ui, sans-serif; box-shadow: 0 8px 24px #0004;
+    }
+    #notice a { color: #8fe3d6; }
+    #log {
+      position: fixed; left: 12px; bottom: 12px; max-width: min(560px, calc(100vw - 24px));
+      margin: 0; padding: 10px 12px; border-radius: 10px; background: #102a2acc; color: #e8f2ee;
+      font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none;
+    }
+    #view-dial {
+      position: fixed; top: 14px; right: 14px; z-index: 2; width: 84px; height: 84px;
+      display: grid; place-items: center; border: 3px double #a39e8b; border-radius: 50%;
+      background: #343b34; color: #eae5d5; box-shadow: 0 2px 5px #17201b40;
+      cursor: grab; touch-action: none; user-select: none;
+    }
+    #view-dial::before { content: ""; position: absolute; inset: 5px; border-radius: 50%;
+      background: conic-gradient(from -3deg, #c4efcf 0deg 6deg, transparent 6deg);
+      transform: rotate(var(--roll, 0rad)); pointer-events: none; }
+    #view-dial button { position: relative; width: 58px; height: 58px; padding: 0;
+      border: 1px solid #97937e; border-radius: 50%; background: #d8ceb4;
+      color: #24352c; font: 600 11px system-ui; cursor: pointer; }
+    #view-dial:active { cursor: grabbing; }
+  </style>
+  <script type="importmap">
+    { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+      "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+      "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="view-dial" role="group" aria-label="CRT rotation"
+    title="Drag the rim to rotate. Use the arrow keys to fine-tune.">
+    <button type="button" title="Face the screen straight on">Straighten</button>
+  </div>
+  <button type="button" id="text-mode" title="Switch terminal character size">2× text</button>
+  <pre id="log" aria-live="polite"></pre>
+
+  <form id="screen" autocomplete="off">
+    <div id="banner">GREEN SCREEN BASIC</div>
+    <pre id="transcript" role="log" aria-label="Terminal output">
+
+CATALOG / RUN GUESS / HELP</pre>
+    <label><span id="prompt">]</span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
+  </form>
+
+  <script type="module">
+    import { createBasic } from "./basic.js";
+    import * as THREE from "three/webgpu";
+    import {
+      uniform, positionLocal, color, smoothstep, mix, texture as sample, uv, vec2, vec3, float,
+      cos, pow, abs, max, min, length, dot, fwidth, normalView, positionViewDirection, reflectVector,
+    } from "three/tsl";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    const log = document.getElementById("log");
+    const lines = {};
+    function show(key, value) { lines[key] = value; log.textContent = Object.entries(lines).map(([k, v]) => `${k}: ${v}`).join("\n"); }
+
+    const canvas = document.getElementById("scene");
+    const form = document.getElementById("screen");
+    const supported = "requestPaint" in HTMLCanvasElement.prototype &&
+      typeof GPUQueue !== "undefined" && "drawElementImageToTexture" in GPUQueue.prototype;
+    show("drawElementImageToTexture", supported ? "yes" : "no (needs Chrome 158+ or the latest Edge with WebGPU)");
+
+    // Ask for the GPUDevice ourselves and hand it to three.js (a constructor
+    // option), so the page owns the device it uploads with instead of reading
+    // it back from the renderer's backend.
+    const adapter = await navigator.gpu?.requestAdapter();
+    const device = await adapter?.requestDevice();
+
+    // Without html-in-canvas or WebGPU the screen stays blank: say why, and
+    // point to the API. Shown before the renderer
+    // starts, since its WebGL 2 fallback may not start at all.
+    if (!supported || !device) {
+      const notice = document.createElement("div");
+      notice.id = "notice";
+      notice.setAttribute("role", "status");
+      notice.innerHTML = (supported
+        ? "This page needs <b>WebGPU</b>, which isn't available in this browser, so the screen is blank here. "
+        : "This page needs <b>html-in-canvas</b> with WebGPU (Chrome 158+ or the latest Edge), so the screen is blank here. ") +
+        'About <a href="https://github.com/WICG/html-in-canvas">html-in-canvas</a>.';
+      document.body.append(notice);
+    }
+
+    const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, ...(device && { device }) });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight, false);
+    await renderer.init();
+    show("backend", renderer.backend.isWebGPUBackend ? "WebGPU" : "WebGL 2 fallback (no html-in-canvas upload)");
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xdfe7e3);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x88998f, 2.2));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    sun.position.set(3, 5, 4);
+    scene.add(sun);
+
+    const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
+    // The faceplate is 4:3, like the picture tubes of the time: FACE_W × 1.
+    // Everything round it (bezel, reveal, housing) is sized from it.
+    const FACE_W = 4 / 3;
+    // Fit the bevelled case ((FACE_W + 0.44) × 1.46) with a narrow margin on its limiting axis.
+    function fitDistance(aspect) {
+      const halfHeight = Math.max(0.73, (FACE_W + 0.44) / 2 / aspect);
+      return 0.08 + halfHeight / (0.96 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    }
+    camera.position.z = fitDistance(camera.aspect);
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.target.set(0, 0, 0);
+    // The faceplate is only convex from the front, and the further round the
+    // camera goes the more the bezel hides and the further hit testing can
+    // drift from the curve on touch (see updateHitTest), so keep it in front.
+    controls.minAzimuthAngle = -1.2; // the screen faces azimuth -0.25 (head.rotation.y)
+    controls.maxAzimuthAngle = 0.75;
+    controls.minPolarAngle = 0.6;
+    controls.maxPolarAngle = 2.2;
+
+    // An old CRT monitor, tilted back like a kiosk screen: a chunky plastic
+    // bezel round a bulged glass faceplate, and the tube's housing behind it.
+    const head = new THREE.Group();
+    head.rotation.set(-0.22, -0.25, 0);
+    scene.add(head);
+    const dial = document.getElementById("view-dial");
+    let roll = 0, dragId = null, lastAngle = null;
+    function setRoll(angle) {
+      roll = angle % (2 * Math.PI);
+      dial.style.setProperty("--roll", roll + "rad");
+    }
+    function pointerAngle(event) {
+      const box = dial.getBoundingClientRect();
+      const x = event.clientX - box.left - box.width / 2;
+      const y = event.clientY - box.top - box.height / 2;
+      return Math.hypot(x, y) < 5 ? null : Math.atan2(y, x);
+    }
+    function straighten() {
+      const distance = camera.position.distanceTo(controls.target);
+      // Consume any remaining orbit damping before placing the camera.
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = true;
+      setRoll(0);
+      head.getWorldPosition(controls.target);
+      head.getWorldDirection(camera.position).multiplyScalar(distance).add(controls.target);
+      camera.up.set(0, 1, 0).transformDirection(head.matrixWorld);
+      controls.update();
+    }
+    straighten();
+    dial.querySelector("button").addEventListener("click", straighten);
+    dial.addEventListener("pointerdown", event => {
+      if (event.target.closest("button")) return;
+      if (event.button !== 0 || dragId !== null) return;
+      dragId = event.pointerId;
+      lastAngle = pointerAngle(event);
+      dial.setPointerCapture(dragId);
+    });
+    dial.addEventListener("pointermove", event => {
+      if (dragId !== event.pointerId) return;
+      const angle = pointerAngle(event);
+      if (angle !== null && lastAngle !== null) setRoll(roll + angle - lastAngle);
+      lastAngle = angle;
+    });
+    dial.addEventListener("lostpointercapture", () => { dragId = null; });
+    dial.addEventListener("keydown", event => {
+      if (event.key === "Home") straighten();
+      else if (event.key === "ArrowLeft") setRoll(roll - Math.PI / 180);
+      else if (event.key === "ArrowRight") setRoll(roll + Math.PI / 180);
+      else return;
+      event.preventDefault();
+    });
+    const plastic = new THREE.MeshStandardMaterial({ color: 0xd8ceb4, roughness: 0.62 });
+
+    function roundedRect(path, w, h, r) {
+      const x = -w / 2, y = -h / 2;
+      path.moveTo(x + r, y);
+      path.lineTo(x + w - r, y); path.quadraticCurveTo(x + w, y, x + w, y + r);
+      path.lineTo(x + w, y + h - r); path.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      path.lineTo(x + r, y + h); path.quadraticCurveTo(x, y + h, x, y + h - r);
+      path.lineTo(x, y + r); path.quadraticCurveTo(x, y, x + r, y);
+      return path;
+    }
+    // Leave space inside the bezel for the sloping reveal around the glass.
+    const BEVEL = 0.03, DEPTH = 0.05;
+    const outline = roundedRect(new THREE.Shape(), FACE_W + 0.38, 1.4, 0.12);
+    outline.holes.push(roundedRect(new THREE.Path(), FACE_W + 0.10 + 2 * BEVEL, 1.10 + 2 * BEVEL, 0.10 + BEVEL));
+    const bezel = new THREE.Mesh(new THREE.ExtrudeGeometry(outline, {
+      depth: DEPTH, bevelEnabled: true, bevelThickness: BEVEL, bevelSize: BEVEL, bevelSegments: 5, curveSegments: 10,
+    }), plastic);
+    bezel.position.z = 0.050 - DEPTH;
+    head.add(bezel);
+
+    // The reveal slopes back from the moulded bezel to a narrow charcoal gasket.
+    const reveal = new THREE.BufferGeometry();
+    const vertices = [], indices = [];
+    for (const [width, height, radius, z] of [
+      [FACE_W + 0.11, 1.11, 0.105, 0.050],
+      [FACE_W - 0.01, 0.99, 0.08, 0.012],
+      [FACE_W - 0.03, 0.97, 0.07, 0.010],
+    ]) {
+      const loop = roundedRect(new THREE.Path(), width, height, radius).getPoints(10);
+      loop.pop(); // roundedRect returns to its starting point
+      const start = vertices.length / 3;
+      const firstIndex = indices.length;
+      for (let i = 0; i < loop.length; i++) {
+        vertices.push(loop[i].x, loop[i].y, z);
+        if (start === 0) continue;
+        const next = (i + 1) % loop.length;
+        const prev = start - loop.length;
+        indices.push(prev+i, prev+next, start+i, prev+next, start+next, start+i);
+      }
+      if (start) reveal.addGroup(firstIndex, indices.length - firstIndex, reveal.groups.length);
+    }
+    reveal.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+    reveal.setIndex(indices);
+    reveal.computeVertexNormals();
+    head.add(new THREE.Mesh(reveal, [
+      new THREE.MeshStandardMaterial({ color: 0x756f60, roughness: 0.8 }),
+      new THREE.MeshStandardMaterial({ color: 0x302f2b, roughness: 0.9 }),
+    ]));
+
+    // The housing: a box whose back end narrows, like the tube inside it.
+    const housingGeometry = new THREE.BoxGeometry(FACE_W + 0.3, 1.32, 0.9);
+    const hp = housingGeometry.attributes.position;
+    for (let i = 0; i < hp.count; i++) {
+      if (hp.getZ(i) < 0) { hp.setX(i, hp.getX(i) * 0.62); hp.setY(i, hp.getY(i) * 0.66 + 0.04); }
+    }
+    housingGeometry.computeVertexNormals();
+    const housing = new THREE.Mesh(housingGeometry, plastic);
+    housing.position.z = -0.03 - 0.45;
+    head.add(housing);
+
+    // --- html-in-canvas on WebGPU -------------------------------------------
+    // The form becomes a drawable child of the WebGPU canvas. three.js r187's
+    // own HTMLTexture still targets the older API (copyElementImageToTexture),
+    // so this page creates its own GPUTexture, fills it with
+    // GPUQueue.drawElementImageToTexture() on each paint event, and hands it to
+    // three.js as an ExternalTexture. Only public three.js API is used: no
+    // private handles that a three.js release could rename.
+    canvas.setAttribute("content", "drawable");
+    form.setAttribute("drawable", "");
+    canvas.appendChild(form);
+
+    const texture = new THREE.ExternalTexture();
+    // The GPUTexture below is rgba8unorm-srgb, so sampling already decodes sRGB;
+    // the color space only tells three.js what the texels are.
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.generateMipmaps = false;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.flipY = false; // the snapshot is uploaded as-is; the plane's UVs flip it
+
+    // --- The faceplate ------------------------------------------------------------
+    // A "pillow": z = S (1 - u²)(1 - v²) with u = x / (FACE_W / 2), v = y / 0.5. It
+    // is 0 along the whole rim, so the rim is still the flat FACE_W × 1 rectangle the
+    // hit testing maps the form onto, and it meets the flat bezel without a gap.
+    // Only z moves: x, y and the UVs stay as on the flat plane, so the form is
+    // not stretched and looks undistorted head-on.
+    const SAG = 0.06, HX = FACE_W / 2, HY = 0.5;
+    const bulge = (x, y) => SAG * (1 - (x / HX) ** 2) * (1 - (y / HY) ** 2);
+    const slope = (x, y) => [
+      -2 * x / HX ** 2 * SAG * (1 - (y / HY) ** 2),
+      -2 * y / HY ** 2 * SAG * (1 - (x / HX) ** 2),
+    ];
+    // Displaced on the CPU, not with a positionNode: the Raycaster (touch ripple,
+    // hit testing) and the bounding sphere only see the geometry's own positions.
+    const geometry = new THREE.PlaneGeometry(FACE_W, 1, 56, 42);
+    const position = geometry.attributes.position, normal = geometry.attributes.normal;
+    const n = new THREE.Vector3();
+    for (let i = 0; i < position.count; i++) {
+      const x = position.getX(i), y = position.getY(i), [gx, gy] = slope(x, y);
+      position.setZ(i, bulge(x, y));
+      n.set(-gx, -gy, 1).normalize();
+      normal.setXYZ(i, n.x, n.y, n.z);
+    }
+    // WebGPU texture rows run top-down, like the DOM, so flip V on the plane.
+    const uvs = geometry.attributes.uv;
+    for (let i = 0; i < uvs.count; i++) uvs.setY(i, 1 - uvs.getY(i));
+    geometry.computeBoundingSphere();
+
+    // --- The CRT look ---------------------------------------------------------------
+    // All in the faceplate's own material, measured in the form's CSS pixels
+    // (not texels, so it doesn't change with the pixel ratio). Nothing here
+    // changes the HTML, so none of it causes uploads. No barrel distortion or
+    // other UV warp: the browser hit-tests the form where the plane's UVs put
+    // it, and the curve already comes from the geometry.
+    const pxSize = uniform(new THREE.Vector2(form.offsetWidth, form.offsetHeight));
+    const st = uv();
+    const p = st.mul(pxSize);
+    const onePx = vec2(1).div(pxSize);
+    const at = (offset) => sample(texture, st.add(offset)).rgb;
+    // A monochrome green tube: one phosphor, no shadow mask or aperture grille,
+    // and no colour fringes, since there is only one beam to converge.
+    let picture = at(vec2(0));
+    // Phosphor bloom without a bloom pass: three rings of 8 taps, from under one
+    // dot to about three dots out (close enough that they blur rather than show
+    // as ghost copies), so lit dots bleed into each other and
+    // the text has a soft halo on the black glass.
+    function halo(radius) {
+      const r = onePx.mul(radius), d = r.mul(0.7071);
+      return at(vec2(r.x, 0)).add(at(vec2(r.x.negate(), 0))).add(at(vec2(0, r.y))).add(at(vec2(0, r.y.negate())))
+        .add(at(d)).add(at(d.negate())).add(at(vec2(d.x, d.y.negate()))).add(at(vec2(d.x.negate(), d.y)))
+        .mul(1 / 8);
+    }
+    picture = picture.add(halo(2.5).mul(0.3)).add(halo(6).mul(0.2)).add(halo(11).mul(0.12));
+    // Scanlines on the dot rows (one row = 4 CSS px, lit for the top 3). The
+    // text already has its gaps; this darkens the halo between rows as well.
+    // It fades out as its period nears two screen pixels, where it would only
+    // make moiré (the texture has no mipmaps).
+    const line = p.y.div(4).sub(0.375);
+    const scanFade = smoothstep(0.25, 0.5, fwidth(line)).oneMinus();
+    picture = picture.mul(mix(float(1), cos(line.mul(2 * Math.PI)).mul(0.25).add(0.85), scanFade));
+    // Vignette, and the picture's rounded corners (the bezel opening's 0.07 units).
+    picture = picture.mul(pow(st.x.mul(st.y).mul(st.x.oneMinus()).mul(st.y.oneMinus()).mul(16), 0.12));
+    const CORNER = 0.07 * form.offsetHeight;
+    const q = abs(p.sub(pxSize.mul(0.5))).sub(pxSize.mul(0.5).sub(CORNER));
+    const corner = length(max(q, vec2(0))).add(min(max(q.x, q.y), 0)).sub(CORNER);
+    const edge = max(fwidth(corner), 0.01);
+    picture = picture.mul(smoothstep(edge.negate(), edge, corner).oneMinus());
+
+    // Glass: a Fresnel sheen toward grazing angles and a soft highlight from a
+    // fixed light in the room. Both follow the bulge's normals, which is what
+    // makes the faceplate read as curved.
+    // The light is up and to the left, where the default view reflects it
+    // into the upper left of the glass.
+    const lightDir = uniform(new THREE.Vector3(-0.65, 0.45, 0.6).normalize()); // world space
+    const facing = dot(normalView, positionViewDirection).clamp(0, 1);
+    const toLight = dot(reflectVector, lightDir);
+    // Kept faint: on a black screen any reflection is the brightest thing on
+    // the glass, and the text should be.
+    const glare = pow(facing.oneMinus(), 4).mul(0.12)
+      .add(smoothstep(0.9, 0.985, toLight).mul(0.012))
+      .add(smoothstep(0.99, 0.999, toLight).mul(0.04));
+    // The moving reflection stripe and the touch ripple, in screen-local units.
+    // The stripe bends with the bulge (z), as a reflection in curved glass does.
+    const xy = positionLocal.xy;
+    const reflectionX = uniform(0);
+    const touchPoint = uniform(new THREE.Vector2());
+    const touchAge = uniform(1);
+    const stripe = xy.x.add(xy.y.mul(0.42)).sub(positionLocal.z.mul(2.6)).sub(reflectionX).abs();
+    const reflection = smoothstep(0.015, 0.18, stripe).oneMinus().mul(0.035);
+    const radius = xy.distance(touchPoint);
+    const ring = smoothstep(0.002, 0.016, radius.sub(touchAge.mul(0.31)).abs())
+      .oneMinus().mul(touchAge.oneMinus()).mul(0.75);
+    const crt = new THREE.MeshBasicNodeMaterial();
+    crt.colorNode = mix(picture.add(glare), mix(color(0xe9ffff), color(0x76ffce), ring), reflection.add(ring).clamp());
+    const screen = new THREE.Mesh(geometry, crt);
+    head.add(screen);
+
+    const ray = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    const eye = new THREE.Vector3();
+    let touchedAt = -Infinity;
+    form.addEventListener("pointerdown", event => {
+      // Only presses on the controls; a drag from the board's text or background orbits.
+      if (!event.target.closest("label")) return;
+      const bounds = canvas.getBoundingClientRect();
+      pointer.set(2 * (event.clientX - bounds.left) / bounds.width - 1,
+        1 - 2 * (event.clientY - bounds.top) / bounds.height);
+      ray.setFromCamera(pointer, camera);
+      const hit = ray.intersectObject(screen)[0];
+      if (!hit) return;
+      const point = screen.worldToLocal(hit.point);
+      touchPoint.value.set(point.x, point.y);
+      touchedAt = performance.now();
+    });
+
+    let allocated = [0, 0], uploads = 0, gpuTexture = null;
+
+    function snapshotSize() {
+      try {
+        const s = canvas.getElementImageDefaultSize(form);
+        return [Math.ceil(s.width), Math.ceil(s.height)];
+      } catch {
+        const r = form.getBoundingClientRect();
+        const scale = canvas.width / canvas.clientWidth;
+        return [Math.ceil(r.width * scale), Math.ceil(r.height * scale)];
+      }
+    }
+
+    function allocate() {
+      const [w, h] = snapshotSize();
+      if (allocated[0] === w && allocated[1] === h) return;
+      const old = gpuTexture;
+      gpuTexture = device.createTexture({
+        size: [w, h],
+        format: "rgba8unorm-srgb",
+        // RENDER_ATTACHMENT: drawElementImageToTexture renders into it.
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      // dispose() drops three.js's binding (it never destroys an external
+      // texture); needsUpdate makes it pick up the new one on the next render.
+      texture.dispose();
+      texture.sourceTexture = gpuTexture;
+      texture.image = { width: w, height: h };
+      texture.needsUpdate = true;
+      old?.destroy();
+      allocated = [w, h];
+      show("texture", `${w} × ${h} (CSS ${form.offsetWidth} × ${form.offsetHeight}, DPR ${renderer.getPixelRatio()})`);
+    }
+
+    function upload() {
+      if (!supported || !device || !renderer.backend.isWebGPUBackend) return;
+      allocate();
+      device.pushErrorScope("validation");
+      device.queue.drawElementImageToTexture(
+        { source: form },
+        { texture: gpuTexture, size: { width: allocated[0], height: allocated[1] } }
+      );
+      device.popErrorScope().then((e) => { if (e) show("upload error", e.message); });
+      show("uploads", ++uploads);
+    }
+
+    // three.js samples the texture from the first frame, so give it one now,
+    // sized from the canvas scale; the first paint event resizes it if needed.
+    if (device) allocate();
+
+    canvas.addEventListener("paint", (event) => {
+      if (event.changedElements.includes(form)) upload();
+    });
+    if (supported) canvas.requestPaint();
+
+    // --- Hit testing -----------------------------------------------------------
+    // Same mapping as lib/html-texture.js: element px -> faceplate -> clip -> canvas
+    // CSS px. updateElementGeometry takes one projective matrix, i.e. one plane,
+    // and the faceplate is curved, so no matrix fits all of it. The browser only
+    // hit-tests where the pointer is, though, so for a mouse or pen the plane is
+    // the faceplate's tangent plane under the pointer: exact there, and still
+    // well under a pixel off one pointer event later. A finger has no hover, so
+    // a tap lands on the plane at the bulge's average depth (4/9 of the sag),
+    // and its click and focus follow that first hit: measured in Chrome 158,
+    // up to ~10 form px off from the default view and ~25 px from the steepest
+    // allowed angle. The fields and button are big enough for that; once the
+    // finger is down (dragging a text selection, say) the tangent plane is back.
+    const local = new THREE.Matrix4(), toCss = new THREE.Matrix4(), m = new THREE.Matrix4();
+    const screenFront = new THREE.Vector3(), toEye = new THREE.Vector3();
+    let aim = null; // [clientX, clientY] of the pointer, while there is one
+    function track(event) {
+      aim = [event.clientX, event.clientY];
+      updateHitTest(); // before the next event is hit-tested, not just on the next frame
+    }
+    // Capture phase: the form stops some events from bubbling up to the canvas.
+    canvas.addEventListener("pointerdown", track, { capture: true });
+    canvas.addEventListener("pointermove", track, { capture: true });
+    // Fires when a mouse leaves the canvas, and after every pointerup of a finger.
+    canvas.addEventListener("pointerleave", () => { aim = null; });
+
+    function updateHitTest() {
+      if (!canvas.updateElementGeometry) return;
+      // The layout size, not getBoundingClientRect(): once a canvas transform is
+      // set, the bounding rect is the projected quad.
+      const width = form.offsetWidth, height = form.offsetHeight;
+      let x0 = 0, y0 = 0, z0 = 4 / 9 * SAG, gx = 0, gy = 0;
+      if (aim) {
+        const bounds = canvas.getBoundingClientRect();
+        pointer.set(2 * (aim[0] - bounds.left) / bounds.width - 1, 1 - 2 * (aim[1] - bounds.top) / bounds.height);
+        ray.setFromCamera(pointer, camera);
+        const hit = ray.intersectObject(screen)[0];
+        if (hit) {
+          ({ x: x0, y: y0 } = screen.worldToLocal(hit.point));
+          z0 = bulge(x0, y0);
+          [gx, gy] = slope(x0, y0);
+        }
+      }
+      // Element px (ex, ey) -> x = a·ex - HX, y = c·ey + 0.5 on the faceplate, and
+      // z on the plane z0 + gx (x - x0) + gy (y - y0). With gx = gy = z0 = 0
+      // this is the flat plane's mapping.
+      const a = FACE_W / width, c = -1 / height;
+      local.set(
+        a, 0, 0, -HX,
+        0, c, 0, 0.5,
+        gx * a, gy * c, 1, z0 + gx * (-HX - x0) + gy * (0.5 - y0),
+        0, 0, 0, 1);
+      const cw = canvas.clientWidth, ch = canvas.clientHeight;
+      toCss.set(cw / 2, 0, 0, cw / 2, 0, -ch / 2, 0, ch / 2, 0, 0, 1, 0, 0, 0, 0, 1);
+      m.multiplyMatrices(toCss, camera.projectionMatrix)
+        .multiply(camera.matrixWorldInverse).multiply(screen.matrixWorld).multiply(local);
+      const e = m.elements;
+      e[2] = e[6] = e[14] = 0; e[10] = 1;
+      // Seen from behind, the projection is mirrored but still valid, so the
+      // form would take clicks on the back of the housing.
+      screen.getWorldDirection(screenFront);
+      form.inert = screenFront.dot(toEye.subVectors(camera.position, screen.getWorldPosition(toEye))) <= 0;
+      canvas.updateElementGeometry(form, { canvasTransform: DOMMatrix.fromFloat64Array(Float64Array.from(e)) });
+    }
+
+    const textMode = document.querySelector("#text-mode");
+    textMode.addEventListener("click", () => {
+      const double = form.classList.toggle("double");
+      textMode.textContent = double ? "40 × 24" : "2× text";
+      transcript.scrollTop = transcript.scrollHeight;
+    });
+
+    const input = document.querySelector("#command");
+    const prompt = document.querySelector("#prompt");
+    const transcript = document.querySelector("#transcript");
+    const label = input.closest("label");
+    // The BASIC keeps the screen's text; this page shows it. While a program runs
+    // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
+    function refresh() {
+      const { text, prompt: shown } = basic.screen();
+      // A <pre> doesn't show an empty last row; one more newline keeps it.
+      transcript.textContent = text.endsWith("\n") ? text + "\n" : text;
+      transcript.scrollTop = transcript.scrollHeight;
+      prompt.textContent = shown ?? "";
+      form.classList.toggle("running", shown === null);
+      label.style.setProperty("--prompt", [...(shown ?? "")].length);
+    }
+    const basic = createBasic({
+      initial: transcript.textContent,
+      update: refresh,
+      clear: () => document.getElementById("banner")?.remove(),
+    });
+    const history = [];
+    let cursor = 0, draft = "";
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (basic.mode === "running") return;
+      const line = input.value;
+      // Commands go in the history; answers to a game's questions don't.
+      if (basic.mode === "ready" && line.trim()) history.push(line.trim());
+      cursor = history.length;
+      draft = input.value = "";
+      basic.submit(line);
+      refresh();
+    });
+    // Ctrl-C (or Esc) stops a program; Ctrl-C with a selection still copies.
+    input.addEventListener("keydown", event => {
+      const ctrlC = event.ctrlKey && event.key.toLowerCase() === "c" && input.selectionStart === input.selectionEnd;
+      if ((ctrlC || event.key === "Escape") && basic.mode !== "ready") {
+        event.preventDefault();
+        basic.interrupt();
+        input.value = "";
+        refresh();
+      }
+    });
+    input.addEventListener("keydown", event => {
+      if (event.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+      event.preventDefault();
+      if (cursor === history.length) draft = input.value;
+      cursor = Math.max(0, Math.min(history.length, cursor + (event.key === "ArrowUp" ? -1 : 1)));
+      input.value = history[cursor] ?? draft;
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+    // The block cursor sits on the caret's cell. The input's own caret is
+    // transparent; every character is 1ch wide, so the caret index is enough.
+    function placeCursor() {
+      const cells = Math.floor(input.clientWidth / parseFloat(getComputedStyle(input).fontSize) / 0.875);
+      label.style.setProperty("--caret", Math.max(0, Math.min(input.selectionStart ?? input.value.length, cells - 1)));
+    }
+    for (const type of ["input", "keydown", "keyup", "pointerup", "focus", "select"]) {
+      input.addEventListener(type, () => requestAnimationFrame(placeCursor));
+    }
+    form.addEventListener("submit", () => requestAnimationFrame(placeCursor));
+    // Ready to type, as the machine was at its prompt.
+    input.focus({ preventScroll: true });
+    form.addEventListener("keydown", event => event.stopPropagation());
+    form.addEventListener("pointerdown", event => {
+      if (event.target.closest("label, pre")) event.stopPropagation();
+    });
+    transcript.addEventListener("wheel", event => event.stopPropagation());
+
+    addEventListener("resize", () => {
+      const previousFit = fitDistance(camera.aspect);
+      camera.aspect = innerWidth / innerHeight;
+      camera.position.sub(controls.target).multiplyScalar(fitDistance(camera.aspect) / previousFit).add(controls.target);
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight, false);
+    });
+
+    renderer.setAnimationLoop(() => {
+      controls.update(); // Rebuild the orbit orientation before applying screen-space roll.
+      camera.rotateZ(roll);
+      head.worldToLocal(eye.copy(camera.position)).normalize();
+      reflectionX.value = 0.97 - eye.x * 1.65 - eye.y * 0.30;
+      const now = performance.now();
+      touchAge.value = Math.min(1, (now - touchedAt) / 420);
+      renderer.render(scene, camera);
+      updateHitTest();
+    });
+    window.__test = { renderer, texture, form, camera, controls, screen, bulge, get uploads() { return uploads; } };
+  </script>
+</body>
+</html>
