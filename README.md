@@ -234,6 +234,7 @@ Apple IIe era**:
 | `basic.js` | the interpreter; draws nothing, the page shows `screen()` |
 | `disk.js` | programs on the pretend disk |
 | `dot5x7.woff2` | 5 × 7 dot-matrix font, built by `make-font.py` (`pip install fonttools brotli`) |
+| `scripts/stamp.mjs` | `npm run stamp`: puts a hash of `basic.js` and `disk.js` in the page's import map, so browsers holding old copies fetch the new ones; `npm test` fails until it's run |
 | `test/` | `npm test` (Node 20+): interpreter checks, and a bot plays each game |
 
 Split out of [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas),

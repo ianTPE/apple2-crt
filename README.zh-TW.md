@@ -186,6 +186,7 @@ Monitor II 只有綠色，16 種顏色照真機的方式呈現：每種顏色的
 | `basic.js` | 直譯器；本身不畫任何東西，由頁面顯示 `screen()` |
 | `disk.js` | 模擬磁片上的程式 |
 | `dot5x7.woff2` | 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
+| `scripts/stamp.mjs` | `npm run stamp`：把 `basic.js` 和 `disk.js` 的雜湊值寫進頁面的 import map，讓存著舊檔的瀏覽器抓到新版；沒跑的話 `npm test` 會失敗 |
 | `test/` | `npm test`（Node 20+）：直譯器測試，並讓自動玩家把每個遊戲玩完 |
 
 從 [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas) 拆出來，
