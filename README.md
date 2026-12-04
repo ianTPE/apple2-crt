@@ -26,6 +26,57 @@ python3 -m http.server 8000     # or: npm start
 # open http://localhost:8000/
 ```
 
+## New to the Apple II?
+
+A 1983 computer has no mouse, windows or icons. After it starts up there is only
+text: you type a line, press Enter, and the computer answers in text. That's all
+there is to it; type along with the steps below.
+
+**1. Let it boot.** The floppy drive reads for about 6 seconds, then stops at:
+
+```
+]█
+```
+
+`]` is the prompt, meaning "ready, give me a command", and the blinking block
+is the cursor. Click the screen and type. Lowercase turns into capitals, because
+the computers of the time only knew capital letters.
+
+**2. Use it as a calculator.** Type `PRINT 2+3` and Enter; it answers `5`.
+`PRINT` can be shortened to `?`, as in `? 10*7`. Multiply is `*`, divide is `/`.
+
+**3. Play a game.** `CATALOG` lists the programs on the disk; `RUN GUESS` starts
+the number game. At `YOUR GUESS?` type a number and Enter. Ctrl-C or Esc quits.
+
+**4. Write your first program.** A line that starts with a number isn't run at
+once; it's kept as part of the program, which runs in line-number order:
+
+```
+]NEW
+]10 INPUT "WHAT IS YOUR NAME? ";N$
+]20 PRINT "HELLO, ";N$;"!"
+]RUN
+WHAT IS YOUR NAME? ANNA
+HELLO, ANNA!
+```
+
+`NEW` clears the old program, `INPUT` waits for typing and keeps it in the
+variable `N$` (`$` means it holds text), and `RUN` starts it. `LIST` shows the
+program. To change a line, type it again with the same number; type just the
+number (`20`) to delete it. Numbering by tens leaves room to add lines between.
+
+**5. Make it repeat.** Add `30 GOTO 20` and `RUN`: line 30 jumps back to line
+20, so it prints forever. That's a loop. Ctrl-C stops it with `BREAK IN 30`,
+the line it stopped at.
+
+**6. Keep it.** `SAVE NAME` puts the program on the disk (really, in this
+browser), and `CATALOG` now lists `NAME`. Next visit, `RUN NAME` brings it back.
+
+**Mistakes are fine.** `?SYNTAX ERROR` only means "I don't understand", as when
+`PRINT` is typed `PRNT`. Text needs double quotes: `PRINT HELLO` prints `0`,
+because HELLO is taken as a variable with nothing in it yet. If you're stuck,
+the `RESET` button at the top right reboots; saved programs stay.
+
 ## Using it
 
 ```
