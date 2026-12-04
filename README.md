@@ -40,10 +40,10 @@ python3 -m http.server 8000     # or: npm start
 
 Ctrl-C or Esc stops a running program. ↑ / ↓ recall earlier commands. Drag
 outside the text to orbit 360° around the cabinet and rear CRT housing; the
-top-right buttons switch between 40 × 24 / double-size text or trigger a cold
+top-right button triggers a cold
 `RESET` (like `Ctrl-Open-Apple-Reset`, with the 1 kHz speaker beep and Disk II
 Track-0 stepper chatter), and the latching power button on the upper-right bezel
-switches the tube on and off.
+switches only the monitor on and off: the Apple II keeps running behind a dark tube.
 
 ### Games on the disk
 

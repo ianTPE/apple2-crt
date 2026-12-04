@@ -26,7 +26,7 @@
       height: 1em; padding-top: 0.125em; margin: -0.125em 0 0;
       background: repeating-linear-gradient(to bottom, #41ff5f 0 0.09375em, #020a04 0.09375em 0.125em); color: #020a04; }
     /* 23 rows of output above the prompt line; the 24th is the prompt. */
-    /* The start-up banner, centred on the top row in either text size; HOME clears it. */
+    /* The start-up banner, centred on the top row; HOME clears it. */
     #banner { flex-shrink: 0; height: 1lh; text-align: center; }
     #transcript { margin: 0; max-height: calc(768px - 1lh); overflow-y: auto; scrollbar-width: none;
       white-space: pre-wrap; word-break: break-all; font: inherit; }
@@ -42,12 +42,9 @@
     #screen.boot-wait label { margin-top: auto; }
     #prompt { white-space: pre; }
     @keyframes flash { 50% { visibility: hidden; } }
-    /* Double-size text: 20 columns × 12 rows in the same area. */
-    #screen.double { font-size: 64px; line-height: 64px; }
-    #text-mode, #reset { position: fixed; right: 12px; cursor: pointer;
+    #reset { position: fixed; right: 12px; cursor: pointer;
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px; padding: 6px 8px; }
-    #text-mode { top: 108px; }
-    #reset { top: 144px; font-weight: 600; letter-spacing: 0.04em; }
+    #reset { top: 108px; font-weight: 600; letter-spacing: 0.04em; }
     #notice {
       position: fixed; z-index: 10; left: 50%; top: 12px; transform: translateX(-50%);
       max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
@@ -88,7 +85,6 @@
     title="Drag the rim to rotate. Use the arrow keys to fine-tune.">
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
-  <button type="button" id="text-mode" title="Switch terminal character size">2× text</button>
   <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6)">RESET</button>
   <pre id="log" aria-live="polite"></pre>
 
@@ -652,8 +648,8 @@
       powerButton.position.z = poweredOn ? 0.034 : 0.043;
       powerLedMat.color.setHex(poweredOn ? 0x45ff66 : 0x162919);
       powerLedMat.emissive.setHex(poweredOn ? 0x35ff5a : 0x000000);
-      if (poweredOn) boot({ cold: true, sound: true });
-      else clearBoot();
+      // The monitor has its own power: the Apple II keeps running (and booting)
+      // in the dark, and the tube just warms up on whatever is on the screen.
     });
     form.addEventListener("pointerdown", event => {
       // Only presses on the controls; a drag from the board's text or background orbits.
@@ -790,13 +786,6 @@
       if (wasInert && !form.inert && !booting) requestAnimationFrame(() => input.focus({ preventScroll: true }));
       canvas.updateElementGeometry(form, { canvasTransform: DOMMatrix.fromFloat64Array(Float64Array.from(e)) });
     }
-
-    const textMode = document.querySelector("#text-mode");
-    textMode.addEventListener("click", () => {
-      const double = form.classList.toggle("double");
-      textMode.textContent = double ? "40 × 24" : "2× text";
-      transcript.scrollTop = transcript.scrollHeight;
-    });
 
     const banner = document.querySelector("#banner");
     const input = document.querySelector("#command");
