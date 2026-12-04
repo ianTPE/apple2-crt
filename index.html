@@ -31,6 +31,12 @@
     #transcript { margin: 0; max-height: calc(768px - 1lh); overflow-y: auto; scrollbar-width: none;
       white-space: pre-wrap; word-break: break-all; font: inherit; }
     #banner:not([hidden]) + #transcript { max-height: calc(768px - 2lh); }
+    /* Rows under the cursor, when VTAB has moved it up the screen. */
+    #below { margin: 0; white-space: pre; font: inherit; }
+    #below:empty { display: none; }
+    /* FLASH: inverse and normal in turn, about twice a second. */
+    #screen .flash { animation: flash-video 0.5s steps(1) infinite; }
+    @keyframes flash-video { 50% { background: none; color: #41ff5f; } }
     #screen label { position: relative; display: flex; flex-shrink: 0; height: 1lh; cursor: text; }
     #command { flex: 1; min-width: 0; height: 1lh; font: inherit; background: transparent; color: inherit;
       border: 0; padding: 0; outline: none; caret-color: transparent; }
@@ -92,6 +98,7 @@
     <div id="banner" hidden>APPLE ][</div>
     <pre id="transcript" role="log" aria-label="Terminal output"></pre>
     <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
+    <pre id="below" aria-hidden="true"></pre>
   </form>
 
   <script type="module">
@@ -791,6 +798,7 @@
     const input = document.querySelector("#command");
     const prompt = document.querySelector("#prompt");
     const transcript = document.querySelector("#transcript");
+    const below = document.querySelector("#below");
     const label = input.closest("label");
     let booting = false, bootTimers = [], bootAudioNodes = [], audioCtx = null;
 
@@ -910,11 +918,13 @@
     // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
     function refresh() {
       if (booting) return;
-      const { text, html, prompt: shown } = basic.screen();
+      const { text, html, prompt: shown, promptHtml, belowHtml } = basic.screen();
       // A <pre> doesn't show an empty last row; one more newline keeps it.
       transcript.innerHTML = text.endsWith("\n") ? html + "\n" : html;
       transcript.scrollTop = transcript.scrollHeight;
-      prompt.textContent = shown ?? "";
+      // The cursor's row: the prompt and typing, or what a running program has put there.
+      prompt.innerHTML = promptHtml;
+      below.innerHTML = belowHtml;
       form.classList.toggle("running", shown === null);
       label.style.setProperty("--prompt", [...(shown ?? "")].length);
     }
@@ -1015,7 +1025,7 @@
 
     form.addEventListener("submit", event => {
       event.preventDefault();
-      if (booting || basic.mode === "running") return;
+      if (booting || basic.mode === "running" || basic.mode === "get") return;
       const line = input.value;
       // Commands go in the history; answers to a game's questions don't.
       if (basic.mode === "ready" && line.trim()) history.push(line.trim());
@@ -1033,6 +1043,27 @@
         input.value = "";
         refresh();
       }
+    });
+    // GET takes each key as it is pressed, without Enter and without echo. The
+    // arrows and Delete give the codes the Apple IIe's keys did.
+    const GET_KEYS = { Enter: "\r", ArrowLeft: "\b", ArrowRight: "\x15", ArrowUp: "\x0b", ArrowDown: "\n",
+      Backspace: "\x7f", Delete: "\x7f", Tab: "\t" };
+    input.addEventListener("keydown", event => {
+      if (basic.mode !== "get" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      const ch = event.key.length === 1 ? event.key : GET_KEYS[event.key];
+      if (!ch) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      basic.key(ch);
+      refresh();
+    });
+    // Touch keyboards may send no usable key code; take the typed text instead.
+    input.addEventListener("input", () => {
+      if (basic.mode !== "get" || !input.value) return;
+      const ch = input.value.slice(-1);
+      input.value = "";
+      basic.key(ch);
+      refresh();
     });
     input.addEventListener("keydown", event => {
       if (event.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key)) return;

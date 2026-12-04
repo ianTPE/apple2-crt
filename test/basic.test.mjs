@@ -165,3 +165,51 @@ test("MOONDROP ends when touchdown falls exactly on the end of a turn", async ()
   assert.match(text, /CRASH!/);
   assert.equal(prompt, "FLY AGAIN (Y/N)? ");
 });
+
+test("DIM, READ / DATA / RESTORE and their errors", async () => {
+  const { text } = await session([
+    "NEW", "10 DIM A(3),N$(2)", "20 FOR I=0 TO 3: READ A(I): NEXT", "30 READ N$(0),N$(1)",
+    '40 PRINT A(0)+A(3);" ";N$(0);"/";N$(1)', "50 RESTORE: READ X: PRINT X",
+    '60 DATA 5,6,7,8, HELLO WORLD ,"A,B"', "70 B(12)=1", "RUN",
+    "10 DIM A(2): DIM A(3)", "RUN",
+    "NEW", "10 READ X,Y", "20 DATA 1", "RUN",
+    "NEW", "10 READ X", "20 DATA ABC", "RUN",
+  ]);
+  assert.match(text, /\n13 HELLO WORLD\/A,B\n5\n\?BAD SUBSCRIPT ERROR IN 70/);
+  assert.match(text, /\?REDIM'D ARRAY ERROR IN 10/);
+  assert.match(text, /\?OUT OF DATA ERROR IN 10/);
+  assert.match(text, /\?SYNTAX ERROR IN 20/); // the DATA line, as Applesoft reported it
+});
+
+test("ON GOTO / GOSUB, DEF FN, SIN COS ATN LOG EXP, and REM with punctuation", async () => {
+  const { text } = await session([
+    "NEW", "5 REM HELLO! # @", "10 FOR K=0 TO 4", "20 ON K GOTO 100,200", '25 PRINT "NONE";K', "30 NEXT",
+    '35 ON 2 GOSUB 400,500: PRINT "BACK"', "40 DEF FN SQ(X)=X*X+1",
+    '45 X=7: PRINT FN SQ(3);" ";X;" ";FNSQ(2)',
+    '50 PRINT INT(SIN(3.14159/2)*100);" ";COS(0);" ";INT(ATN(1)*4000);" ";LOG(EXP(2))', "60 END",
+    '100 PRINT "ONE": GOTO 30', '200 PRINT "TWO": GOTO 30', '400 PRINT "G4": RETURN', '500 PRINT "G5": RETURN', "RUN",
+  ]);
+  assert.match(text, /NONE0\nONE\nTWO\nNONE3\nNONE4\nG5\nBACK\n10 7 5\n99 1 3141 2$/);
+});
+
+test("VTAB and HTAB overwrite the screen; INPUT shows the rows below", async () => {
+  const { b } = await session([
+    "NEW", "10 HOME", '20 VTAB 5: HTAB 10: PRINT "ROW5"', '30 VTAB 2: PRINT "ROW2"',
+    '40 VTAB 2: HTAB 3: PRINT "X"', '50 VTAB 3: INPUT "NAME? ";N$', "RUN",
+  ]);
+  const s = b.screen();
+  assert.equal(s.text, "\nROX2");
+  assert.equal(s.prompt, "NAME? ");
+  assert.equal(s.below, "\n         ROW5\n"); // and the row PRINT moved on to
+});
+
+test("GET takes single keys without Enter; FLASH marks its text", async () => {
+  const { b } = await session([
+    "NEW", '10 PRINT "PRESS:";', '20 GET K$: PRINT K$;: IF K$ <> "Q" THEN 20', "30 GET N: PRINT N*2",
+    '40 FLASH: PRINT "HI": NORMAL', "RUN",
+  ]);
+  assert.equal(b.mode, "get");
+  for (const k of ["a", "b", "q", "7"]) { b.key(k); await settle(b); }
+  assert.match(b.screen().text, /PRESS:ABQ14\nHI$/);
+  assert.match(b.screen().html, /<span class="inverse flash">HI<\/span>/);
+});

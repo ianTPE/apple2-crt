@@ -108,12 +108,20 @@ All written for this project.
 
 ### The BASIC
 
-`PRINT` (`;` `,` `TAB()` `SPC()`), `INPUT`, `LET`, `IF … THEN`, `GOTO`,
-`GOSUB` / `RETURN`, `FOR … TO … STEP` / `NEXT`, `END`, `STOP`, `REM`, `HOME`,
-`HTAB`, `INVERSE`, `NORMAL`, `SPEED=`, `CALL`, `CLEAR`; numbers and string variables (`A$`);
-`AND OR NOT`, `^`, `MOD`; `RND INT ABS SGN SQR LEN VAL ASC STR$ CHR$ LEFT$ RIGHT$ MID$`.
-`CHR$(7)` and `CALL -198` beep the speaker, `CALL -936` clears the screen.
-No arrays or `DATA` yet.
+`PRINT` (`;` `,` `TAB()` `SPC()`), `INPUT`, `GET`, `LET`, `IF … THEN`, `GOTO`,
+`GOSUB` / `RETURN`, `ON … GOTO` / `ON … GOSUB`, `FOR … TO … STEP` / `NEXT`, `END`,
+`STOP`, `REM`; arrays with `DIM` (up to `A(10)` without one); `READ` / `DATA` /
+`RESTORE`; `DEF FN`; `HOME`, `VTAB`, `HTAB`, `INVERSE`, `FLASH`, `NORMAL`, `TEXT`,
+`SPEED=`, `CALL`, `CLEAR`; numbers and string variables (`A$`); `AND OR NOT`, `^`, `MOD`;
+`RND INT ABS SGN SQR SIN COS TAN ATN LOG EXP LEN VAL ASC STR$ CHR$ LEFT$ RIGHT$ MID$ POS FRE`.
+`CHR$(7)` and `CALL -198` beep the speaker; `CALL -936` clears the screen,
+`CALL -958` clears below the cursor and `CALL -868` the rest of its row.
+
+`VTAB` and `HTAB` move the cursor anywhere on the 24 × 40 screen, and what is
+printed there overwrites what was, as on the machine. `GET` takes one key
+without Enter or echo, for games that react at once; the arrow keys give
+`CHR$(8)`, `CHR$(21)`, `CHR$(11)` and `CHR$(10)`. Not there yet: graphics
+(`GR`, `HGR`), `PEEK` / `POKE`, and paddles.
 
 ### DOS 3.3 commands
 

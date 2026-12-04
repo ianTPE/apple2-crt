@@ -95,12 +95,17 @@ Ctrl-C 或 Esc 中斷執行中的程式，↑ / ↓ 叫回先前的指令。
 
 ### 支援的 BASIC
 
-`PRINT`（`;` `,` `TAB()` `SPC()`）、`INPUT`、`LET`、`IF … THEN`、`GOTO`、
-`GOSUB` / `RETURN`、`FOR … TO … STEP` / `NEXT`、`END`、`STOP`、`REM`、`HOME`、
-`HTAB`、`INVERSE`、`NORMAL`、`SPEED=`、`CALL`、`CLEAR`；數值和字串變數（`A$`）；
-`AND OR NOT`、`^`、`MOD`；`RND INT ABS SGN SQR LEN VAL ASC STR$ CHR$ LEFT$ RIGHT$ MID$`。
-`CHR$(7)` 和 `CALL -198` 讓喇叭嗶一聲，`CALL -936` 清畫面。
-還沒有陣列和 `DATA`。
+`PRINT`（`;` `,` `TAB()` `SPC()`）、`INPUT`、`GET`、`LET`、`IF … THEN`、`GOTO`、
+`GOSUB` / `RETURN`、`ON … GOTO` / `ON … GOSUB`、`FOR … TO … STEP` / `NEXT`、`END`、
+`STOP`、`REM`；`DIM` 陣列（沒宣告時最多到 `A(10)`）；`READ` / `DATA` / `RESTORE`；`DEF FN`；
+`HOME`、`VTAB`、`HTAB`、`INVERSE`、`FLASH`、`NORMAL`、`TEXT`、`SPEED=`、`CALL`、`CLEAR`；
+數值和字串變數（`A$`）；`AND OR NOT`、`^`、`MOD`；
+`RND INT ABS SGN SQR SIN COS TAN ATN LOG EXP LEN VAL ASC STR$ CHR$ LEFT$ RIGHT$ MID$ POS FRE`。
+`CHR$(7)` 和 `CALL -198` 讓喇叭嗶一聲；`CALL -936` 清畫面，`CALL -958` 清掉游標以下，`CALL -868` 清掉這一列剩下的部分。
+
+`VTAB` 和 `HTAB` 可以把游標移到 24 × 40 畫面的任何位置，印出的字會蓋掉原本的字，跟真機一樣。
+`GET` 不用按 Enter、也不顯示，按一個鍵就讀一個，適合要馬上反應的遊戲；方向鍵會給
+`CHR$(8)`、`CHR$(21)`、`CHR$(11)`、`CHR$(10)`。還沒有的：繪圖（`GR`、`HGR`）、`PEEK` / `POKE` 和遊戲搖桿。
 
 ### DOS 3.3 指令
 
