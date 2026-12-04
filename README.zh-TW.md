@@ -69,3 +69,6 @@ Ctrl-C 或 Esc 中斷執行中的程式，↑ / ↓ 叫回先前的指令。
 ## 授權
 
 MIT
+
+Apple 和 Apple ][ 是 Apple Inc. 的商標。本專案與 Apple 無關，也未經 Apple 認可；
+開機字樣是向啟發它的那台電腦致敬。字型、直譯器和遊戲都是從頭自製，沒有使用 Apple 的 ROM 或素材。

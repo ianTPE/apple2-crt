@@ -72,3 +72,7 @@ where the curved kiosk screen started as an experiment.
 ## License
 
 MIT
+
+Apple and Apple ][ are trademarks of Apple Inc. This project is not affiliated with
+or endorsed by Apple; the boot banner is a nod to the machine that inspired it.
+The font, interpreter and games were made from scratch, with no Apple ROMs or assets.
