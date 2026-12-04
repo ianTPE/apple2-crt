@@ -55,6 +55,26 @@ test("long lines wrap at 40 columns without blank rows", async () => {
   assert.match(text, /\nY{40}\nY{5}$/);
 });
 
+test("PR#6 and HELLO print the Jan 1, 1983 DOS 3.3 System Master screen", async () => {
+  const { b, text } = await session(["PR#6"]);
+  assert.equal(text, [
+    "",
+    "               APPLE II",
+    "",
+    "    DOS VERSION 3.3  SYSTEM MASTER",
+    "",
+    "",
+    "           JANUARY 1, 1983",
+    "",
+    "",
+    "COPYRIGHT APPLE COMPUTER, INC. 1980,1982",
+    "",
+    "      BE SURE CAPS LOCK IS DOWN",
+    "",
+  ].join("\n"));
+  assert.match(b.screen().html, /^      <span class="inverse">BE SURE CAPS LOCK IS DOWN<\/span>$/m);
+});
+
 // Play each game on the disk with a simple strategy until it ends.
 const players = {
   GUESS(prompt, text, s) {
@@ -86,3 +106,50 @@ for (const [name, play] of Object.entries(players)) {
     }
   });
 }
+
+// A pretend localStorage, so SAVE / LOCK / DELETE have a disk to write to.
+function withDisk() {
+  const store = {};
+  globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+}
+
+test("DOS 3.3 SAVE, LOCK, RENAME, DELETE", async () => {
+  withDisk();
+  const { text } = await session([
+    "NEW", '10 PRINT "HI"', "SAVE MINE", "LOCK MINE", "CATALOG", "DELETE MINE",
+    "UNLOCK MINE", "RENAME MINE,OURS", "LOAD MINE", "DELETE OURS", "DELETE GUESS", "CATALOG",
+  ]);
+  assert.match(text, /\*A 002 MINE/);
+  assert.match(text, /\]DELETE MINE\n\nFILE LOCKED/);
+  assert.match(text, /\]LOAD MINE\n\nFILE NOT FOUND/);
+  assert.match(text, /\]DELETE GUESS\n\nFILE LOCKED/);
+  assert.doesNotMatch(text.split("]CATALOG").at(-1), /OURS|MINE/);
+  delete globalThis.localStorage;
+});
+
+test("INT switches to Integer BASIC at >, FP back to Applesoft at ]", async () => {
+  withDisk();
+  const { b, text } = await session([
+    "INT", "PRINT 7/2", "PRINT 40000", "10 PRINT 10 MOD 3", "RUN", "SAVE INTPROG",
+    "FP", "PRINT 7/2", "CATALOG", "RUN INTPROG",
+  ]);
+  assert.match(text, />PRINT 7\/2\n3\n/);
+  assert.match(text, /\*\*\* >32767 ERR/);
+  assert.match(text, /\]PRINT 7\/2\n3\.5\n/);
+  assert.match(text, / I 002 INTPROG/);
+  assert.equal(b.dialect, "int"); // RUN of an Integer file switches back
+  assert.equal(b.screen().prompt, ">");
+  delete globalThis.localStorage;
+});
+
+test("PRINT CHR$(4) runs a DOS command; MON C echoes it; CHR$(7) beeps", async () => {
+  let beeps = 0;
+  const b = createBasic({ bell: () => beeps++ });
+  for (const line of ["NEW", 'MON C', '10 PRINT CHR$(4);"CATALOG"', "RUN", "PRINT CHR$(7)", "CALL -198"]) {
+    await settle(b); b.submit(line);
+  }
+  await settle(b);
+  const { text } = b.screen();
+  assert.match(text, /\]RUN\nCATALOG\n\nDISK VOLUME 254/);
+  assert.equal(beeps, 2);
+});

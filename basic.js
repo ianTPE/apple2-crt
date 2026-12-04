@@ -76,26 +76,56 @@ function makeRandom(seed) {
   };
 }
 
-export function createBasic({ initial = "", update = () => {}, clear = () => {} } = {}) {
+export function createBasic({
+  initial = "", update = () => {}, clear = () => {}, reboot = null, bell = () => {},
+} = {}) {
   // --- Screen ---------------------------------------------------------------
   const lines = initial ? initial.split("\n") : [];
-  let partial = "";
+  const invLines = lines.map((l) => "0".repeat(l.length));
+  let partial = "", invPartial = "", inverse = false;
+  let dialect = "fp";            // "fp" = Applesoft ("]"), "int" = Integer BASIC (">")
+  let speed = 255;               // SPEED= 0..255 (255 = full speed)
+  let volume = 254;              // DOS 3.3 disk volume number (1..254)
+  let monCommands = false;       // MON C,I,O echo flag
+  const promptChar = () => (dialect === "int" ? ">" : "]");
+
   // Text wraps at 40 columns, as on the screen. A full row wraps only when the
   // next character comes, so a 40-character PRINT doesn't leave a blank row.
-  function write(text) {
+  function write(text, asInverse = inverse) {
+    const bit = asInverse ? "1" : "0";
     for (const ch of String(text)) {
-      if (ch === "\n") { lines.push(partial); partial = ""; continue; }
-      if (partial.length === WIDTH) { lines.push(partial); partial = ""; }
+      if (ch === "\x07") { bell(); continue; } // CHR$(7): Apple II speaker beep
+      if (ch === "\n") { lines.push(partial); invLines.push(invPartial); partial = ""; invPartial = ""; continue; }
+      if (partial.length === WIDTH) { lines.push(partial); invLines.push(invPartial); partial = ""; invPartial = ""; }
       partial += ch;
+      invPartial += bit;
     }
-    if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+    if (lines.length > MAX_LINES) {
+      invLines.splice(0, lines.length - MAX_LINES);
+      lines.splice(0, lines.length - MAX_LINES);
+    }
   }
-  const newline = () => write("\n");
+  const newline = () => write("\n", false);
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  function renderRowHtml(row, mask) {
+    let out = "", i = 0;
+    while (i < row.length) {
+      const bit = mask[i];
+      let j = i + 1;
+      while (j < row.length && mask[j] === bit) j++;
+      const chunk = esc(row.slice(i, j));
+      out += bit === "1" ? `<span class="inverse">${chunk}</span>` : chunk;
+      i = j;
+    }
+    return out;
+  }
   // The text still to be ended belongs to the prompt line while one is shown.
   function screen() {
-    const prompt = mode === "running" ? null : partial + (mode === "input" ? inputPrompt : "]");
+    const prompt = mode === "running" ? null : partial + (mode === "input" ? inputPrompt : promptChar());
     const rows = mode === "running" && partial ? [...lines, partial] : lines;
-    return { text: rows.join("\n"), prompt };
+    const masks = mode === "running" && partial ? [...invLines, invPartial] : invLines;
+    const html = rows.map((r, idx) => renderRowHtml(r, masks[idx] ?? "0".repeat(r.length))).join("\n");
+    return { text: rows.join("\n"), html, prompt };
   }
 
   // --- Program, variables and the pretend disk ------------------------------------
@@ -113,30 +143,116 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
     return tokens;
   };
 
+  const sectorsOf = (text) => Math.ceil(text.length / 256) + 1;
+  const pad3 = (n) => String(n).padStart(3, "0");
+
   function savedFiles() {
-    try { return JSON.parse(globalThis.localStorage?.getItem(STORE) ?? "{}"); } catch { return {}; }
+    let raw = {};
+    try { raw = JSON.parse(globalThis.localStorage?.getItem(STORE) ?? "{}"); } catch {}
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      out[k] = typeof v === "string"
+        ? { program: v, type: "A", locked: false }
+        : { program: String(v?.program ?? ""), type: v?.type === "I" ? "I" : "A", locked: Boolean(v?.locked) };
+    }
+    return out;
   }
-  function loadFile(name) {
-    const text = DISK[name]?.program ?? savedFiles()[name];
-    if (text === undefined) fail("FILE NOT FOUND");
+  function writeSavedFiles(files) {
+    try { globalThis.localStorage?.setItem(STORE, JSON.stringify(files)); } catch { fail("DISK FULL"); }
+  }
+  function validFileName(name) {
+    if (!name || !/^[A-Z][A-Z0-9 .]{0,29}$/.test(name)) fail("SYNTAX");
+    return name;
+  }
+  function usedSectors(files = savedFiles()) {
+    let total = 3; // DOS tracks
+    for (const f of Object.values(DISK)) total += sectorsOf(f.program);
+    for (const f of Object.values(files)) total += sectorsOf(f.program);
+    return total;
+  }
+  function loadFile(rawName) {
+    const name = rawName.trim();
+    const entry = DISK[name]
+      ? { program: DISK[name].program, type: DISK[name].type ?? "A" }
+      : savedFiles()[name];
+    if (!entry) fail("FILE NOT FOUND");
+    dialect = entry.type === "I" ? "int" : "fp";
+    variables = new Map();
     program.clear();
-    for (const row of text.trim().split("\n")) {
+    for (const row of entry.program.trim().split("\n")) {
       const m = /^(\d+)\s*(.*)$/.exec(row.trim());
       if (m) program.set(Number(m[1]), m[2]);
     }
   }
-  function saveFile(name) {
+  function saveFile(rawName) {
+    const name = validFileName(rawName.trim());
     if (DISK[name]) fail("FILE LOCKED");
     const files = savedFiles();
-    files[name] = [...program].sort(([a], [b]) => a - b).map(([n, s]) => `${n} ${s}`).join("\n");
-    try { globalThis.localStorage?.setItem(STORE, JSON.stringify(files)); } catch { fail("DISK FULL"); }
+    if (files[name]?.locked) fail("FILE LOCKED");
+    const text = [...program].sort(([a], [b]) => a - b).map(([n, s]) => `${n} ${s}`).join("\n");
+    const nextFiles = { ...files, [name]: { program: text, type: dialect === "int" ? "I" : "A", locked: false } };
+    if (usedSectors(nextFiles) > 560) fail("DISK FULL");
+    writeSavedFiles(nextFiles);
+  }
+  function deleteFile(rawName) {
+    const name = rawName.trim();
+    if (!name) fail("SYNTAX");
+    if (DISK[name]) fail("FILE LOCKED");
+    const files = savedFiles();
+    if (!files[name]) fail("FILE NOT FOUND");
+    if (files[name].locked) fail("FILE LOCKED");
+    delete files[name];
+    writeSavedFiles(files);
+  }
+  function lockFile(rawName, locked) {
+    const name = rawName.trim();
+    if (!name) fail("SYNTAX");
+    if (DISK[name]) { if (!locked) fail("WRITE PROTECTED"); return; }
+    const files = savedFiles();
+    if (!files[name]) fail("FILE NOT FOUND");
+    files[name].locked = locked;
+    writeSavedFiles(files);
+  }
+  function renameFile(arg) {
+    const parts = arg.split(",");
+    if (parts.length !== 2) fail("SYNTAX");
+    const oldName = parts[0].trim(), newName = validFileName(parts[1].trim());
+    if (!oldName) fail("SYNTAX");
+    if (DISK[oldName]) fail("FILE LOCKED");
+    if (DISK[newName]) fail("FILE LOCKED");
+    const files = savedFiles();
+    if (!files[oldName]) fail("FILE NOT FOUND");
+    if (files[oldName].locked || files[newName]?.locked) fail("FILE LOCKED");
+    if (oldName !== newName) {
+      files[newName] = files[oldName];
+      delete files[oldName];
+      writeSavedFiles(files);
+    }
+  }
+  function verifyFile(rawName) {
+    const name = rawName.trim();
+    if (!name) fail("SYNTAX");
+    if (!DISK[name] && !savedFiles()[name]) fail("FILE NOT FOUND");
+  }
+  function initDisk(arg) {
+    const m = /^([A-Z][A-Z0-9 .]{0,29}?)(?:\s*,\s*V(\d{1,3}))?$/.exec(arg.trim());
+    if (!m) fail("SYNTAX");
+    if (m[2] !== undefined) {
+      const v = Number(m[2]);
+      if (v < 1 || v > 254) fail("SYNTAX");
+      volume = v;
+    }
+    if (!DISK[m[1]] && program.size > 0) saveFile(m[1]);
   }
   function catalog() {
     newline();
-    write("DISK VOLUME 254\n\n");
-    const sectors = (text) => String(Math.ceil(text.length / 256) + 1).padStart(3, "0");
-    for (const [name, file] of Object.entries(DISK)) write(`*A ${sectors(file.program)} ${name}\n`);
-    for (const [name, text] of Object.entries(savedFiles())) write(` A ${sectors(text)} ${name}\n`);
+    write(`DISK VOLUME ${pad3(volume)}\n\n`);
+    for (const [name, file] of Object.entries(DISK)) {
+      write(`*${file.type ?? "A"} ${pad3(sectorsOf(file.program))} ${name}\n`);
+    }
+    for (const [name, file] of Object.entries(savedFiles())) {
+      write(`${file.locked ? "*" : " "}${file.type} ${pad3(sectorsOf(file.program))} ${name}\n`);
+    }
     newline();
     for (const [name, file] of Object.entries(DISK)) if (file.about) write(`${name.padEnd(9)}${file.about}\n`);
   }
@@ -148,7 +264,15 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
   let current = null;            // line number being run, for error messages
   let loops = [], calls = [];
   let inputPrompt = "", inputTargets = [];
+  let pendingOut = [];           // [{ ch, inv }] when SPEED < 255
   let timer = null;
+
+  function formatError(message, lineNo = null) {
+    if (/^(FILE |DISK |WRITE )/.test(message)) return `\n${message}`;
+    return dialect === "int"
+      ? `*** ${message} ERR${lineNo == null ? "" : " IN " + lineNo}`
+      : `?${message} ERROR${lineNo == null ? "" : " IN " + lineNo}`;
+  }
 
   function compile() {
     return [...program].sort(([a], [b]) => a - b).map(([n, text]) => ({ n, statements: splitStatements(text) }));
@@ -165,6 +289,8 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
     code = programCode;
     variables = new Map();
     loops = []; calls = [];
+    pendingOut = [];
+    inverse = false;
     pc = { li: 0, si: 0 };
     if (fromLine !== undefined) jump(fromLine);
     mode = "running";
@@ -173,16 +299,27 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
   // Back to the prompt, which always starts a fresh line.
   function stop(message) {
     mode = "ready";
+    pendingOut = [];
+    inverse = false;
     clearTimeout(timer);
     if (partial) newline();
     if (message) write(message + "\n");
   }
-  function schedule() {
+  function schedule(delay = 0) {
     clearTimeout(timer);
-    timer = setTimeout(slice, 0);
+    timer = setTimeout(slice, delay);
   }
 
   function slice() {
+    if (mode === "running" && pendingOut.length) {
+      const next = pendingOut.shift();
+      write(next.ch, next.inv);
+      update();
+      if (pendingOut.length) {
+        schedule(Math.max(4, Math.round((255 - speed) * 0.45)));
+        return;
+      }
+    }
     try {
       for (let budget = SLICE; mode === "running" && budget > 0; budget--) {
         const line = code[pc.li];
@@ -192,11 +329,16 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
         const statement = line.statements[pc.si];
         pc = { li: pc.li, si: pc.si + 1 };
         execute(tokensOf(statement), 0);
+        if (pendingOut.length) {
+          schedule(Math.max(4, Math.round((255 - speed) * 0.45)));
+          update();
+          return;
+        }
       }
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
       if (partial) newline();
-      stop(`?${e.message} ERROR${current == null ? "" : " IN " + current}`);
+      stop(formatError(e.message, current));
     }
     if (mode === "running") schedule();
     update();
@@ -211,12 +353,26 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
     const num = (v) => (typeof v === "number" ? v : fail("TYPE MISMATCH"));
     const str = (v) => (typeof v === "string" ? v : fail("TYPE MISMATCH"));
     const truth = (b) => (b ? 1 : 0);
+    const checkNum = (v) => {
+      if (typeof v !== "number" || !Number.isFinite(v)) fail("OVERFLOW");
+      if (dialect === "int") {
+        const k = Math.trunc(v);
+        if (Math.abs(k) > 32767) fail(">32767");
+        return k;
+      }
+      return v;
+    };
     const FUNCTIONS = {
-      INT: (x) => Math.floor(num(x)), ABS: (x) => Math.abs(num(x)), SGN: (x) => Math.sign(num(x)),
-      SQR: (x) => (num(x) < 0 ? fail("ILLEGAL QUANTITY") : Math.sqrt(x)),
+      INT: (x) => checkNum(Math.floor(num(x))), ABS: (x) => checkNum(Math.abs(num(x))), SGN: (x) => Math.sign(num(x)),
+      SQR: (x) => (num(x) < 0 ? fail("ILLEGAL QUANTITY") : checkNum(Math.sqrt(x))),
       RND: (x) => {
-        if (num(x) < 0) { random = makeRandom(Math.round(-x * 1000)); lastRandom = random(); return lastRandom; }
-        return x === 0 ? lastRandom : (lastRandom = random());
+        const n = num(x);
+        if (dialect === "int") {
+          if (n === 0) fail("RANGE");
+          return checkNum(Math.trunc(random() * n));
+        }
+        if (n < 0) { random = makeRandom(Math.round(-n * 1000)); lastRandom = random(); return lastRandom; }
+        return n === 0 ? lastRandom : (lastRandom = random());
       },
       LEN: (s) => str(s).length, VAL: (s) => parseFloat(str(s)) || 0, ASC: (s) => str(s).charCodeAt(0) || fail("ILLEGAL QUANTITY"),
       "STR$": (x) => formatNumber(num(x)), "CHR$": (x) => String.fromCharCode(num(x)),
@@ -245,33 +401,44 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
         if (take("+")) {
           const r = product();
           if (typeof v === "string" && typeof r === "string") v += r;
-          else v = num(v) + num(r);
-        } else if (take("-")) v = num(v) - num(product());
+          else v = checkNum(num(v) + num(r));
+        } else if (take("-")) v = checkNum(num(v) - num(product()));
         else return v;
       }
     }
     function product() {
       let v = unary();
       for (;;) {
-        if (take("*")) v = num(v) * num(unary());
-        else if (take("/")) { const r = num(unary()); if (r === 0) fail("DIVISION BY ZERO"); v = num(v) / r; }
-        else return v;
+        if (take("*")) v = checkNum(num(v) * num(unary()));
+        else if (take("/")) {
+          const r = num(unary());
+          if (r === 0) fail("DIVISION BY ZERO");
+          v = checkNum(dialect === "int" ? Math.trunc(num(v) / r) : num(v) / r);
+        } else if (take("MOD")) {
+          const r = num(unary());
+          if (r === 0) fail("DIVISION BY ZERO");
+          v = checkNum(Math.trunc(num(v)) % Math.trunc(r));
+        } else return v;
       }
     }
     function unary() {
-      if (take("-")) return -num(unary());
-      if (take("+")) return num(unary());
+      if (take("-")) return checkNum(-num(unary()));
+      if (take("+")) return checkNum(num(unary()));
       return power();
     }
     function power() {
       let v = atom();
-      while (take("^")) v = Math.pow(num(v), num(unary()));
+      while (take("^")) v = checkNum(Math.pow(num(v), num(unary())));
       return v;
     }
     function atom() {
       const t = tokens[i++];
       if (!t) fail("SYNTAX");
-      if (t.type === "num" || t.type === "str") return t.value;
+      if (t.type === "str") return t.value;
+      if (t.type === "num") {
+        if (dialect === "int" && !Number.isInteger(t.value)) fail("SYNTAX");
+        return checkNum(t.value);
+      }
       if (t.type === "op" && t.value === "(") { const v = expression(); need(")"); return v; }
       if (t.type === "word") {
         if (FUNCTIONS[t.value]) {
@@ -300,11 +467,16 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
   }
 
   const KEYWORDS = new Set(["PRINT", "INPUT", "LET", "IF", "THEN", "GOTO", "GOSUB", "RETURN", "FOR", "TO", "STEP",
-    "NEXT", "END", "STOP", "REM", "HOME", "HTAB", "AND", "OR", "NOT", "TAB", "SPC", "CLEAR"]);
+    "NEXT", "END", "STOP", "REM", "HOME", "HTAB", "INVERSE", "NORMAL", "SPEED", "CALL", "MOD",
+    "AND", "OR", "NOT", "TAB", "SPC", "CLEAR"]);
   const isKeyword = (word) => KEYWORDS.has(word);
 
   function assign(name, value) {
     if (name.endsWith("$") !== (typeof value === "string")) fail("TYPE MISMATCH");
+    if (typeof value === "number" && dialect === "int") {
+      value = Math.trunc(value);
+      if (Math.abs(value) > 32767) fail(">32767");
+    }
     variables.set(name, value);
   }
 
@@ -321,15 +493,33 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
       case "REM": return;
       case "END": stop(); return;
       case "STOP": stop(`BREAK IN ${current}`); return;
-      case "HOME": lines.length = 0; partial = ""; clear(); return;
-      case "CLEAR": variables = new Map(); loops = []; calls = []; return;
+      case "HOME": lines.length = 0; invLines.length = 0; partial = ""; invPartial = ""; clear(); return;
+      case "CLEAR": variables = new Map(); loops = []; calls = []; inverse = false; return;
+      case "INVERSE": inverse = true; return end(p);
+      case "NORMAL": inverse = false; return end(p);
+      case "SPEED": {
+        p.need("=");
+        const s = Math.floor(p.expression());
+        if (s < 0 || s > 255) fail("ILLEGAL QUANTITY");
+        speed = s;
+        return end(p);
+      }
+      case "CALL": {
+        let addr = Math.trunc(p.expression());
+        end(p);
+        if (addr < 0) addr += 65536;
+        if (addr === 64600) { lines.length = 0; invLines.length = 0; partial = ""; invPartial = ""; clear(); }
+        else if (addr === 64578) { partial = ""; invPartial = ""; }
+        else if (addr === 65338 || addr === 65245) bell();
+        return;
+      }
       case "PRINT": return print(p);
       case "INPUT": return input(p);
       case "HTAB": {
         const col = Math.floor(p.expression());
         if (col < 1 || col > WIDTH) fail("ILLEGAL QUANTITY");
         if (partial.length >= col) { newline(); }
-        write(" ".repeat(col - 1 - partial.length));
+        write(" ".repeat(col - 1 - partial.length), false);
         return end(p);
       }
       case "GOTO": { const n = p.expression(); end(p); jump(n); return; }
@@ -395,15 +585,26 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
   }
   const end = (p) => { if (!p.done()) fail("SYNTAX"); };
 
+  function emitPrint(text, asInverse = inverse) {
+    if (speed < 255 && mode === "running") {
+      for (const ch of String(text)) pendingOut.push({ ch, inv: ch === "\n" ? false : asInverse });
+    } else {
+      write(text, asInverse);
+    }
+  }
+
   function print(p) {
+    const atLineStart = partial.length === 0 && pendingOut.length === 0;
+    let buf = "";
     let newlineAfter = true;
     while (!p.done()) {
       newlineAfter = true;
       if (p.take(";")) { newlineAfter = false; continue; }
       if (p.take(",")) {
         newlineAfter = false;
-        const next = (Math.floor(partial.length / 16) + 1) * 16;
-        if (next >= WIDTH) newline(); else write(" ".repeat(next - partial.length));
+        const col = (partial.length + buf.length) % WIDTH;
+        const next = (Math.floor(col / 16) + 1) * 16;
+        buf += next >= WIDTH ? "\n" : " ".repeat(next - col);
         continue;
       }
       if (p.peek("TAB") || p.peek("SPC")) {
@@ -412,14 +613,20 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
         const n = Math.floor(p.expression());
         p.need(")");
         if (n < 0 || n > 255) fail("ILLEGAL QUANTITY");
-        write(" ".repeat(fn === "SPC" ? n : Math.max(0, n - 1 - partial.length)));
+        const col = (partial.length + buf.length) % WIDTH;
+        buf += " ".repeat(fn === "SPC" ? n : Math.max(0, n - 1 - col));
         newlineAfter = false;
         continue;
       }
       const v = p.expression();
-      write(typeof v === "number" ? formatNumber(v) : v);
+      buf += typeof v === "number" ? formatNumber(v) : v;
     }
-    if (newlineAfter) newline();
+    // DOS 3.3 CHR$(4) (Ctrl-D) hook at the start of a printed line.
+    if (atLineStart && newlineAfter && buf.startsWith("\x04")) {
+      const dosCmd = buf.slice(1).trim().toUpperCase();
+      if (dosCmd && command(dosCmd, true)) return;
+    }
+    emitPrint(buf + (newlineAfter ? "\n" : ""));
   }
 
   // INPUT "PROMPT";A  shows the prompt as is; INPUT A,B  shows "?".
@@ -435,40 +642,71 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
     mode = "input";
   }
 
-  // --- Typed lines ------------------------------------------------------------------
-  function command(line) {
-    const [verb, ...rest] = line.trim().split(/\s+/);
+  // --- Typed lines & DOS 3.3 commands -----------------------------------------------
+  function command(line, fromCtrlD = false) {
+    const trimmed = line.trim();
+    const [verb, ...rest] = trimmed.split(/\s+/);
     const arg = rest.join(" ");
+    const echoDos = () => { if (monCommands && fromCtrlD) write(trimmed + "\n", false); };
     switch (verb) {
       case "LIST": {
+        if (fromCtrlD) return false;
         const m = /^(\d+)?\s*(-)?\s*(\d+)?$/.exec(arg);
         if (!m) fail("SYNTAX");
         const from = m[1] ? Number(m[1]) : 0;
         const to = m[3] ? Number(m[3]) : m[2] || !m[1] ? Infinity : from;
-        for (const [n, text] of [...program].sort(([a], [b]) => a - b)) if (n >= from && n <= to) write(`${n} ${text}\n`);
+        for (const [n, text] of [...program].sort(([a], [b]) => a - b)) {
+          if (n >= from && n <= to) emitPrint(`${n} ${text}\n`, false);
+        }
         return true;
       }
-      case "NEW": program.clear(); variables = new Map(); return true;
+      case "NEW":
+        if (fromCtrlD) return false;
+        program.clear(); variables = new Map(); inverse = false; speed = 255;
+        return true;
+      case "INT":
+        echoDos();
+        dialect = "int"; program.clear(); variables = new Map(); inverse = false; speed = 255;
+        return true;
+      case "FP":
+        echoDos();
+        dialect = "fp"; program.clear(); variables = new Map(); inverse = false; speed = 255;
+        return true;
       case "RUN":
+        echoDos();
         if (/^\d+$/.test(arg)) start(Number(arg));
         else { if (arg) loadFile(arg); start(); }
         return true;
-      case "LOAD": if (!arg) fail("SYNTAX"); loadFile(arg); return true;
-      case "SAVE": if (!arg) fail("SYNTAX"); saveFile(arg); return true;
-      case "CATALOG": catalog(); return true;
+      case "LOAD": if (!arg) fail("SYNTAX"); echoDos(); loadFile(arg); return true;
+      case "SAVE": if (!arg) fail("SYNTAX"); echoDos(); saveFile(arg); return true;
+      case "DELETE": if (!arg) fail("SYNTAX"); echoDos(); deleteFile(arg); return true;
+      case "LOCK": if (!arg) fail("SYNTAX"); echoDos(); lockFile(arg, true); return true;
+      case "UNLOCK": if (!arg) fail("SYNTAX"); echoDos(); lockFile(arg, false); return true;
+      case "RENAME": if (!arg) fail("SYNTAX"); echoDos(); renameFile(arg); return true;
+      case "VERIFY": if (!arg) fail("SYNTAX"); echoDos(); verifyFile(arg); return true;
+      case "INIT": if (!arg) fail("SYNTAX"); echoDos(); initDisk(arg); return true;
+      case "MON": monCommands = true; return true;
+      case "NOMON": monCommands = false; return true;
+      case "CATALOG": echoDos(); catalog(); return true;
       case "HELP":
         write([
-          "CATALOG    LIST THE PROGRAMS ON DISK",
-          "RUN NAME   LOAD AND RUN A PROGRAM",
-          "LOAD NAME  SAVE NAME   LIST  NEW",
-          "CTRL-C STOPS A RUNNING PROGRAM.",
+          "DOS 3.3: CATALOG  RUN  LOAD  SAVE",
+          "  LOCK UNLOCK RENAME DELETE VERIFY",
+          "  INT (>)  FP (])  MON/NOMON  PR#6",
+          "BASIC: LIST  NEW   CTRL-C TO BREAK",
           "",
           "PRINT INPUT LET IF..THEN GOTO GOSUB",
           "RETURN FOR..TO..STEP NEXT END REM",
-          "HOME HTAB  RND INT ABS SGN SQR LEN",
-          "VAL STR$ LEFT$ RIGHT$ MID$ CHR$ ASC",
-        ].join("\n") + "\n");
+          "HOME HTAB INVERSE NORMAL SPEED= CALL",
+          "RND INT ABS SGN SQR MOD LEN VAL STR$",
+          "LEFT$ RIGHT$ MID$ CHR$ ASC",
+        ].join("\n") + "\n", false);
         return true;
+    }
+    if (/^PR#\s*6$/.test(trimmed)) {
+      if (reboot) reboot();
+      else { loadFile("HELLO"); start(); }
+      return true;
     }
     return false;
   }
@@ -477,14 +715,15 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
     const line = typed.toUpperCase().replace(/\s+$/, "");
     if (mode === "running") return;
     if (mode === "input") return answer(line);
-    write("]" + line + "\n");
+    inverse = false;
+    write(promptChar() + line + "\n", false);
     const trimmed = line.trim();
     if (!trimmed) return update();
     const edit = /^(\d+)\s*(.*)$/.exec(trimmed);
     try {
       if (edit) {
         const n = Number(edit[1]);
-        if (n > 63999) fail("SYNTAX");
+        if (n > (dialect === "int" ? 32767 : 63999)) fail(dialect === "int" ? ">32767" : "SYNTAX");
         if (edit[2]) program.set(n, edit[2]); else program.delete(n);
       } else if (!command(trimmed)) {
         // A statement typed without a line number runs at once.
@@ -496,24 +735,29 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
         mode = "running";
         slice();
         return;
+      } else if (pendingOut.length) {
+        mode = "running";
+        slice();
+        return;
       }
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
-      // Disk errors print bare, as DOS did; the rest as BASIC errors.
-      write(/^(FILE |DISK )/.test(e.message) ? `\n${e.message}\n` : `?${e.message} ERROR\n`);
+      write(formatError(e.message) + "\n", false);
     }
     update();
   }
 
   function answer(line) {
-    write(inputPrompt + line + "\n");
+    inverse = false;
+    write(inputPrompt + line + "\n", false);
     const values = inputTargets.length > 1 ? line.split(",") : [line];
     const parsed = [];
     for (let k = 0; k < inputTargets.length; k++) {
       const raw = (values[k] ?? "").trim();
       if (inputTargets[k].endsWith("$")) parsed.push(raw.replace(/^"|"$/g, ""));
-      else if (/^[-+]?(\d+\.?\d*|\.\d+)(E[-+]?\d+)?$/.test(raw)) parsed.push(Number(raw));
-      else { write("?REENTER\n"); update(); return; }
+      else if (dialect === "int" ? /^[-+]?\d+$/.test(raw) && Math.abs(Number(raw)) <= 32767
+        : /^[-+]?(\d+\.?\d*|\.\d+)(E[-+]?\d+)?$/.test(raw)) parsed.push(Number(raw));
+      else { write("?REENTER\n", false); update(); return; }
     }
     if (values.length < inputTargets.length) { write("?REENTER\n"); update(); return; }
     inputTargets.forEach((name, k) => variables.set(name, parsed[k]));
@@ -527,6 +771,42 @@ export function createBasic({ initial = "", update = () => {}, clear = () => {} 
     update();
   }
 
+  function reset(screenText = "") {
+    stop();
+    dialect = "fp";
+    speed = 255;
+    volume = 254;
+    monCommands = false;
+    lines.length = 0;
+    invLines.length = 0;
+    partial = "";
+    invPartial = "";
+    if (screenText) {
+      for (const row of screenText.split("\n")) {
+        lines.push(row);
+        invLines.push("0".repeat(row.length));
+      }
+    }
+    variables = new Map();
+    loadFile("HELLO");
+    update();
+  }
+
+  function bootHello() {
+    stop();
+    dialect = "fp";
+    speed = 255;
+    loadFile("HELLO");
+    programCode = compile();
+    code = programCode;
+    variables = new Map();
+    loops = []; calls = [];
+    inverse = false;
+    pc = { li: 0, si: 0 };
+    mode = "running";
+    while (mode === "running") slice();
+  }
+
   loadFile("HELLO");
-  return { submit, interrupt, screen, get mode() { return mode; } };
+  return { submit, interrupt, reset, bootHello, screen, get mode() { return mode; }, get dialect() { return dialect; } };
 }

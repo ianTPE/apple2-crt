@@ -21,12 +21,16 @@
       display: flex; flex-direction: column;
     }
     #screen ::selection { background: #41ff5f; color: #020a04; } /* inverse video */
+    /* Match dot5x7's 75% lit / 25% scanline gap, framing both top and bottom strokes. */
+    #screen .inverse { display: inline-block; vertical-align: top; box-sizing: content-box;
+      height: 1em; padding-top: 0.125em; margin: -0.125em 0 0;
+      background: repeating-linear-gradient(to bottom, #41ff5f 0 0.09375em, #020a04 0.09375em 0.125em); color: #020a04; }
     /* 23 rows of output above the prompt line; the 24th is the prompt. */
     /* The start-up banner, centred on the top row in either text size; HOME clears it. */
     #banner { flex-shrink: 0; height: 1lh; text-align: center; }
     #transcript { margin: 0; max-height: calc(768px - 1lh); overflow-y: auto; scrollbar-width: none;
       white-space: pre-wrap; word-break: break-all; font: inherit; }
-    #banner + #transcript { max-height: calc(768px - 2lh); }
+    #banner:not([hidden]) + #transcript { max-height: calc(768px - 2lh); }
     #screen label { position: relative; display: flex; flex-shrink: 0; height: 1lh; cursor: text; }
     #command { flex: 1; min-width: 0; height: 1lh; font: inherit; background: transparent; color: inherit;
       border: 0; padding: 0; outline: none; caret-color: transparent; }
@@ -35,12 +39,15 @@
     #cursor { position: absolute; top: 0; left: calc((var(--caret, 0) + var(--prompt, 1)) * 1ch);
       pointer-events: none; animation: flash 1s steps(1) infinite; }
     #screen label:not(:focus-within) #cursor, #screen.running #cursor { visibility: hidden; }
+    #screen.boot-wait label { margin-top: auto; }
     #prompt { white-space: pre; }
     @keyframes flash { 50% { visibility: hidden; } }
     /* Double-size text: 20 columns × 12 rows in the same area. */
     #screen.double { font-size: 64px; line-height: 64px; }
-    #text-mode { position: fixed; top: 108px; right: 12px; cursor: pointer;
-      background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px; padding: 6px; }
+    #text-mode, #reset { position: fixed; right: 12px; cursor: pointer;
+      background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px; padding: 6px 8px; }
+    #text-mode { top: 108px; }
+    #reset { top: 144px; font-weight: 600; letter-spacing: 0.04em; }
     #notice {
       position: fixed; z-index: 10; left: 50%; top: 12px; transform: translateX(-50%);
       max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
@@ -82,14 +89,13 @@
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
   <button type="button" id="text-mode" title="Switch terminal character size">2× text</button>
+  <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6)">RESET</button>
   <pre id="log" aria-live="polite"></pre>
 
-  <form id="screen" autocomplete="off">
-    <div id="banner">APPLE ][</div>
-    <pre id="transcript" role="log" aria-label="Terminal output">
-
-CATALOG / RUN GUESS / HELP</pre>
-    <label><span id="prompt">]</span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
+  <form id="screen" class="running" autocomplete="off">
+    <div id="banner" hidden>APPLE ][</div>
+    <pre id="transcript" role="log" aria-label="Terminal output"></pre>
+    <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
   </form>
 
   <script type="module">
@@ -143,32 +149,36 @@ CATALOG / RUN GUESS / HELP</pre>
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     sun.position.set(3, 5, 4);
     scene.add(sun);
+    const backLight = new THREE.DirectionalLight(0xf6f2e8, 0.85);
+    backLight.position.set(-3, 3, -5);
+    scene.add(backLight);
 
     const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
     // The faceplate is 4:3, like the picture tubes of the time: FACE_W × 1.
     // Everything round it (bezel, reveal, housing) is sized from it.
     const FACE_W = 4 / 3;
-    // Fit the bevelled case ((FACE_W + 0.44) × 1.46) with a narrow margin on its limiting axis.
+    // Fit the wide Apple Monitor II cabinet (1.84 × 1.38) with a narrow margin.
     function fitDistance(aspect) {
-      const halfHeight = Math.max(0.73, (FACE_W + 0.44) / 2 / aspect);
+      const halfHeight = Math.max(0.76, 0.94 / aspect);
       return 0.08 + halfHeight / (0.96 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
     }
     camera.position.z = fitDistance(camera.aspect);
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
     controls.target.set(0, 0, 0);
-    // The faceplate is only convex from the front, and the further round the
-    // camera goes the more the bezel hides and the further hit testing can
-    // drift from the curve on touch (see updateHitTest), so keep it in front.
-    controls.minAzimuthAngle = -1.2; // the screen faces azimuth -0.25 (head.rotation.y)
-    controls.maxAzimuthAngle = 0.75;
-    controls.minPolarAngle = 0.6;
-    controls.maxPolarAngle = 2.2;
+    // Full 360° horizontal orbit so the rear CRT housing, adjustment knobs, and
+    // ports can be inspected; updateHitTest disables the form when seen from behind.
+    controls.minPolarAngle = 0.25;
+    controls.maxPolarAngle = 2.75;
+    controls.minDistance = 1.25;
+    controls.maxDistance = 6;
 
-    // An old CRT monitor, tilted back like a kiosk screen: a chunky plastic
-    // bezel round a bulged glass faceplate, and the tube's housing behind it.
+    // Modelled after the 1983 Apple Monitor II (A2M2010): a wide, crisp-cornered
+    // Apple-beige outer cabinet housing an independently tilted dark earth-brown
+    // inner CRT bezel, with the latching power button and green pilot light at
+    // the upper right and a stepped-in dark-brown rear tube cover.
     const head = new THREE.Group();
-    head.rotation.set(-0.22, -0.25, 0);
+    head.rotation.set(-0.20, -0.25, 0);
     scene.add(head);
     const dial = document.getElementById("view-dial");
     let roll = 0, dragId = null, lastAngle = null;
@@ -182,18 +192,23 @@ CATALOG / RUN GUESS / HELP</pre>
       const y = event.clientY - box.top - box.height / 2;
       return Math.hypot(x, y) < 5 ? null : Math.atan2(y, x);
     }
+    const orbitOffset = new THREE.Vector3(0, -0.02, -0.32);
+    function orbitDistance(aspect) { return fitDistance(aspect) - orbitOffset.z; }
     function straighten() {
-      const distance = camera.position.distanceTo(controls.target);
+      const distance = camera.position.distanceTo(controls.target) || orbitDistance(camera.aspect);
       // Consume any remaining orbit damping before placing the camera.
       controls.enableDamping = false;
       controls.update();
       controls.enableDamping = true;
       setRoll(0);
-      head.getWorldPosition(controls.target);
+      controls.target.copy(orbitOffset).applyMatrix4(head.matrixWorld);
       head.getWorldDirection(camera.position).multiplyScalar(distance).add(controls.target);
       camera.up.set(0, 1, 0).transformDirection(head.matrixWorld);
       controls.update();
     }
+    head.updateMatrixWorld();
+    controls.target.copy(orbitOffset).applyMatrix4(head.matrixWorld);
+    camera.position.copy(controls.target).z += orbitDistance(camera.aspect);
     straighten();
     dial.querySelector("button").addEventListener("click", straighten);
     dial.addEventListener("pointerdown", event => {
@@ -217,10 +232,13 @@ CATALOG / RUN GUESS / HELP</pre>
       else return;
       event.preventDefault();
     });
-    const plastic = new THREE.MeshStandardMaterial({ color: 0xd8ceb4, roughness: 0.62 });
+    const beigePlastic = new THREE.MeshStandardMaterial({ color: 0xd9cfb9, roughness: 0.58 });
+    const brownPlastic = new THREE.MeshStandardMaterial({ color: 0x3d3228, roughness: 0.68 });
+    const brownReveal = new THREE.MeshStandardMaterial({ color: 0x332921, roughness: 0.74 });
+    const darkRecess = new THREE.MeshStandardMaterial({ color: 0x181411, roughness: 0.92 });
 
-    function roundedRect(path, w, h, r) {
-      const x = -w / 2, y = -h / 2;
+    function roundedRect(path, w, h, r, cx = 0, cy = 0) {
+      const x = cx - w / 2, y = cy - h / 2;
       path.moveTo(x + r, y);
       path.lineTo(x + w - r, y); path.quadraticCurveTo(x + w, y, x + w, y + r);
       path.lineTo(x + w, y + h - r); path.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
@@ -228,55 +246,271 @@ CATALOG / RUN GUESS / HELP</pre>
       path.lineTo(x, y + r); path.quadraticCurveTo(x, y, x + r, y);
       return path;
     }
-    // Leave space inside the bezel for the sloping reveal around the glass.
-    const BEVEL = 0.03, DEPTH = 0.05;
-    const outline = roundedRect(new THREE.Shape(), FACE_W + 0.38, 1.4, 0.12);
-    outline.holes.push(roundedRect(new THREE.Path(), FACE_W + 0.10 + 2 * BEVEL, 1.10 + 2 * BEVEL, 0.10 + BEVEL));
-    const bezel = new THREE.Mesh(new THREE.ExtrudeGeometry(outline, {
-      depth: DEPTH, bevelEnabled: true, bevelThickness: BEVEL, bevelSize: BEVEL, bevelSegments: 5, curveSegments: 10,
-    }), plastic);
-    bezel.position.z = 0.050 - DEPTH;
+
+    function loftLoops(loops, outward = false) {
+      const geo = new THREE.BufferGeometry();
+      const vertices = [], indices = [];
+      for (const [width, height, radius, z, cy = 0] of loops) {
+        const loop = roundedRect(new THREE.Path(), width, height, radius, 0, cy).getPoints(12);
+        loop.pop(); // roundedRect returns to its starting point
+        const start = vertices.length / 3;
+        const firstIndex = indices.length;
+        for (let i = 0; i < loop.length; i++) {
+          vertices.push(loop[i].x, loop[i].y, z);
+          if (start === 0) continue;
+          const next = (i + 1) % loop.length;
+          const prev = start - loop.length;
+          if (outward) {
+            indices.push(prev + i, start + i, prev + next, prev + next, start + i, start + next);
+          } else {
+            indices.push(prev + i, prev + next, start + i, prev + next, start + next, start + i);
+          }
+        }
+        if (start) geo.addGroup(firstIndex, indices.length - firstIndex, geo.groups.length);
+      }
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // --- Outer beige cabinet (sits slightly flatter so the inner brown bezel tilts up) ---
+    const outerCabinet = new THREE.Group();
+    outerCabinet.rotation.x = 0.032;
+    outerCabinet.position.y = 0.003;
+    head.add(outerCabinet);
+
+    // 37 × 27 cm (~1.37 : 1) outer proportions with tight moulded corners and a taller lower chin.
+    const CASE_W = 1.816, CASE_H = 1.324, CASE_CY = -0.036, SHROUD_BEVEL = 0.012, SHROUD_DEPTH = 0.22;
+    const shroudShape = roundedRect(new THREE.Shape(), CASE_W, CASE_H, 0.026, 0, CASE_CY);
+    shroudShape.holes.push(roundedRect(new THREE.Path(), 1.630 + 2 * SHROUD_BEVEL, 1.084 + 2 * SHROUD_BEVEL, 0.020 + SHROUD_BEVEL));
+    const frontShroud = new THREE.Mesh(new THREE.ExtrudeGeometry(shroudShape, {
+      depth: SHROUD_DEPTH, bevelEnabled: true, bevelThickness: SHROUD_BEVEL, bevelSize: SHROUD_BEVEL, bevelSegments: 3, curveSegments: 10,
+    }), beigePlastic);
+    frontShroud.position.z = 0.068 - SHROUD_DEPTH - SHROUD_BEVEL;
+    outerCabinet.add(frontShroud);
+
+    // Rear half of the main beige cabinet, separated by a subtle moulded parting line.
+    const rearBodyShape = roundedRect(new THREE.Shape(), CASE_W, CASE_H, 0.026, 0, CASE_CY);
+    const rearShroud = new THREE.Mesh(new THREE.ExtrudeGeometry(rearBodyShape, {
+      depth: 0.26, bevelEnabled: true, bevelThickness: SHROUD_BEVEL, bevelSize: SHROUD_BEVEL, bevelSegments: 3, curveSegments: 10,
+    }), beigePlastic);
+    rearShroud.position.z = -0.438;
+    outerCabinet.add(rearShroud);
+
+    // Dark shadow liner along the inner walls of the tilt clearance cavity.
+    const linerShape = roundedRect(new THREE.Shape(), 1.636, 1.090, 0.022);
+    linerShape.holes.push(roundedRect(new THREE.Path(), 1.628, 1.082, 0.019));
+    const cavityLiner = new THREE.Mesh(new THREE.ExtrudeGeometry(linerShape, {
+      depth: 0.212, bevelEnabled: false, curveSegments: 8,
+    }), darkRecess);
+    cavityLiner.position.z = -0.156;
+    outerCabinet.add(cavityLiner);
+    const cavityBack = new THREE.Mesh(new THREE.PlaneGeometry(1.66, 1.12), darkRecess);
+    cavityBack.position.z = -0.152;
+    outerCabinet.add(cavityBack);
+
+    // Cooling louver slots flush with the top rear deck and lower side flanks of the beige shroud.
+    const topSlotGeo = new THREE.BoxGeometry(0.015, 0.003, 0.14);
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 9; i++) {
+        const slot = new THREE.Mesh(topSlotGeo, darkRecess);
+        slot.position.set(side * (0.25 + i * 0.040), 0.6372, -0.29);
+        outerCabinet.add(slot);
+      }
+    }
+    const sideSlotGeo = new THREE.BoxGeometry(0.003, 0.014, 0.15);
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 7; i++) {
+        const slot = new THREE.Mesh(sideSlotGeo, darkRecess);
+        slot.position.set(side * 0.9192, -0.44 + i * 0.040, -0.29);
+        outerCabinet.add(slot);
+      }
+    }
+
+    // Recessed lower plinth / desk foot under the beige chin.
+    const plinthShape = roundedRect(new THREE.Shape(), 1.70, 0.38, 0.022);
+    const plinth = new THREE.Mesh(new THREE.ExtrudeGeometry(plinthShape, {
+      depth: 0.034, bevelEnabled: false, curveSegments: 6,
+    }), brownPlastic);
+    plinth.rotation.x = Math.PI / 2;
+    plinth.position.set(0, -0.708, -0.18);
+    outerCabinet.add(plinth);
+
+    // Left-aligned chin nameplate plaque (aligned with the left edge of the recessed bezel).
+    const badgePocket = new THREE.Mesh(new THREE.BoxGeometry(0.162, 0.042, 0.008),
+      new THREE.MeshStandardMaterial({ color: 0xbcae96, roughness: 0.7 }));
+    badgePocket.position.set(-0.734, -0.626, 0.066);
+    outerCabinet.add(badgePocket);
+    const badgePlate = new THREE.Mesh(new THREE.BoxGeometry(0.152, 0.034, 0.008),
+      new THREE.MeshStandardMaterial({ color: 0xeae4d3, roughness: 0.36, metalness: 0.2 }));
+    badgePlate.position.set(-0.734, -0.626, 0.068);
+    outerCabinet.add(badgePlate);
+    const badgeMark = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.020, 0.006), brownPlastic);
+    badgeMark.position.set(-0.788, -0.626, 0.071);
+    outerCabinet.add(badgeMark);
+    const badgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.007, 0.006), brownPlastic);
+    badgeBar.position.set(-0.719, -0.626, 0.071);
+    outerCabinet.add(badgeBar);
+
+    // Stepped-in dark earth-brown rear CRT tube cover and electron-gun neck cap,
+    // shifted slightly upward to leave the lower rear chassis apron for ports and knobs.
+    const rearCover = new THREE.Mesh(loftLoops([
+      [1.46, 0.98, 0.042, -0.440, 0.035],
+      [1.42, 0.94, 0.042, -0.600, 0.035],
+      [1.14, 0.78, 0.046, -0.772, 0.035],
+    ], true), brownPlastic);
+    outerCabinet.add(rearCover);
+    const rearCap = new THREE.Mesh(new THREE.ExtrudeGeometry(
+      roundedRect(new THREE.Shape(), 1.116, 0.756, 0.034, 0, 0.035),
+      { depth: 0.020, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 3, curveSegments: 10 }
+    ), brownPlastic);
+    rearCap.position.z = -0.774;
+    outerCabinet.add(rearCap);
+
+    const neckCap = new THREE.Mesh(new THREE.ExtrudeGeometry(
+      roundedRect(new THREE.Shape(), 0.45, 0.39, 0.032, 0, 0.035),
+      { depth: 0.115, bevelEnabled: true, bevelThickness: 0.016, bevelSize: 0.016, bevelSegments: 3, curveSegments: 10 }
+    ), brownPlastic);
+    neckCap.position.z = -0.895;
+    outerCabinet.add(neckCap);
+
+    // Moulded cooling louvers flush on the top deck, rear face, and neck cap of the CRT cover.
+    const rearTopSlotGeo = new THREE.BoxGeometry(0.015, 0.003, 0.11);
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 8; i++) {
+        const slot = new THREE.Mesh(rearTopSlotGeo, darkRecess);
+        slot.position.set(side * (0.14 + i * 0.040), 0.514, -0.52);
+        slot.rotation.x = -0.125;
+        outerCabinet.add(slot);
+      }
+    }
+    const rearFaceSlotGeo = new THREE.BoxGeometry(0.16, 0.014, 0.004);
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 9; i++) {
+        const slot = new THREE.Mesh(rearFaceSlotGeo, darkRecess);
+        slot.position.set(side * 0.39, -0.14 + i * 0.044, -0.785);
+        outerCabinet.add(slot);
+      }
+    }
+    const neckCapSlotGeo = new THREE.BoxGeometry(0.24, 0.012, 0.004);
+    for (let i = 0; i < 5; i++) {
+      const slot = new THREE.Mesh(neckCapSlotGeo, darkRecess);
+      slot.position.set(0, -0.045 + i * 0.040, -0.910);
+      outerCabinet.add(slot);
+    }
+
+    // Four recessed case-assembly screw wells near the corners of the beige rear face.
+    const screwWellGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.014, 14);
+    screwWellGeo.rotateX(Math.PI / 2);
+    for (const sx of [-0.82, 0.82]) {
+      for (const sy of [0.54, -0.60]) {
+        const well = new THREE.Mesh(screwWellGeo, darkRecess);
+        well.position.set(sx, sy, -0.446);
+        outerCabinet.add(well);
+      }
+    }
+
+    // Lower rear connector, rating-label, and picture-calibration bay (A2M2010 layout).
+    const rearBay = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.165, 0.010), brownReveal);
+    rearBay.position.set(0, -0.578, -0.449);
+    outerCabinet.add(rearBay);
+
+    // Recessed 3-prong AC power inlet.
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0xcfd3d4, roughness: 0.32, metalness: 0.72 });
+    const acWell = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.098, 0.016), darkRecess);
+    acWell.position.set(0.55, -0.578, -0.451);
+    outerCabinet.add(acWell);
+    const prongGeo = new THREE.BoxGeometry(0.008, 0.028, 0.022);
+    for (const [px, py] of [[0.518, -0.586], [0.582, -0.586], [0.550, -0.562]]) {
+      const prong = new THREE.Mesh(prongGeo, metalMat);
+      prong.position.set(px, py, -0.456);
+      outerCabinet.add(prong);
+    }
+
+    // Specification & serial rating plate in the centre of the lower rear bay.
+    const specPlate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.122, 0.008),
+      new THREE.MeshStandardMaterial({ color: 0xdad5c7, roughness: 0.48, metalness: 0.12 }));
+    specPlate.position.set(0.08, -0.578, -0.453);
+    outerCabinet.add(specPlate);
+    const specHeader = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.022, 0.006), brownPlastic);
+    specHeader.position.set(0.08, -0.540, -0.456);
+    outerCabinet.add(specHeader);
+    for (let i = 0; i < 3; i++) {
+      const lineBar = new THREE.Mesh(new THREE.BoxGeometry(0.34 - i * 0.05, 0.008, 0.006),
+        new THREE.MeshStandardMaterial({ color: 0x6b6357, roughness: 0.7 }));
+      lineBar.position.set(0.08 + i * 0.025, -0.568 - i * 0.022, -0.456);
+      outerCabinet.add(lineBar);
+    }
+
+    // Three rear calibration knobs (V-SIZE, V-HOLD, SUB-BRIGHT).
+    const knobGeo = new THREE.CylinderGeometry(0.025, 0.027, 0.032, 18);
+    knobGeo.rotateX(Math.PI / 2);
+    const knobSlotGeo = new THREE.BoxGeometry(0.034, 0.006, 0.008);
+    for (let i = 0; i < 3; i++) {
+      const kx = -0.26 - i * 0.095;
+      const knob = new THREE.Mesh(knobGeo, darkRecess);
+      knob.position.set(kx, -0.578, -0.464);
+      outerCabinet.add(knob);
+      const notch = new THREE.Mesh(knobSlotGeo, brownPlastic);
+      notch.position.set(kx, -0.578, -0.479);
+      notch.rotation.z = -0.35 + i * 0.45;
+      outerCabinet.add(notch);
+    }
+
+    // Composite video RCA phono input jack.
+    const rcaBase = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.068, 0.012), darkRecess);
+    rcaBase.position.set(-0.60, -0.578, -0.452);
+    outerCabinet.add(rcaBase);
+    const rcaBarrelGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.038, 18);
+    rcaBarrelGeo.rotateX(Math.PI / 2);
+    const rcaBarrel = new THREE.Mesh(rcaBarrelGeo, metalMat);
+    rcaBarrel.position.set(-0.60, -0.578, -0.468);
+    outerCabinet.add(rcaBarrel);
+    const rcaCoreGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.040, 14);
+    rcaCoreGeo.rotateX(Math.PI / 2);
+    const rcaCore = new THREE.Mesh(rcaCoreGeo, darkRecess);
+    rcaCore.position.set(-0.60, -0.578, -0.469);
+    outerCabinet.add(rcaCore);
+
+    // --- Wide dark earth-brown tilting inner bezel (aligned with the CRT faceplate) ---
+    const BROWN_BEVEL = 0.006, BROWN_DEPTH = 0.15;
+    const brownOutline = roundedRect(new THREE.Shape(), 1.602, 1.052, 0.014);
+    brownOutline.holes.push(roundedRect(new THREE.Path(), 1.364 + 2 * BROWN_BEVEL, 1.016 + 2 * BROWN_BEVEL, 0.058 + BROWN_BEVEL));
+    const bezel = new THREE.Mesh(new THREE.ExtrudeGeometry(brownOutline, {
+      depth: BROWN_DEPTH, bevelEnabled: true, bevelThickness: BROWN_BEVEL, bevelSize: BROWN_BEVEL, bevelSegments: 3, curveSegments: 10,
+    }), brownPlastic);
+    bezel.position.z = 0.048 - BROWN_DEPTH - BROWN_BEVEL;
     head.add(bezel);
 
-    // The reveal slopes back from the moulded bezel to a narrow charcoal gasket.
-    const reveal = new THREE.BufferGeometry();
-    const vertices = [], indices = [];
-    for (const [width, height, radius, z] of [
-      [FACE_W + 0.11, 1.11, 0.105, 0.050],
-      [FACE_W - 0.01, 0.99, 0.08, 0.012],
-      [FACE_W - 0.03, 0.97, 0.07, 0.010],
-    ]) {
-      const loop = roundedRect(new THREE.Path(), width, height, radius).getPoints(10);
-      loop.pop(); // roundedRect returns to its starting point
-      const start = vertices.length / 3;
-      const firstIndex = indices.length;
-      for (let i = 0; i < loop.length; i++) {
-        vertices.push(loop[i].x, loop[i].y, z);
-        if (start === 0) continue;
-        const next = (i + 1) % loop.length;
-        const prev = start - loop.length;
-        indices.push(prev+i, prev+next, start+i, prev+next, start+next, start+i);
-      }
-      if (start) reveal.addGroup(firstIndex, indices.length - firstIndex, reveal.groups.length);
-    }
-    reveal.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
-    reveal.setIndex(indices);
-    reveal.computeVertexNormals();
-    head.add(new THREE.Mesh(reveal, [
-      new THREE.MeshStandardMaterial({ color: 0x756f60, roughness: 0.8 }),
-      new THREE.MeshStandardMaterial({ color: 0x302f2b, roughness: 0.9 }),
-    ]));
+    // The reveal slopes back from the wide brown inner bezel to a dark charcoal CRT gasket.
+    const reveal = loftLoops([
+      [1.384, 1.036, 0.064, 0.048],
+      [1.336, 1.000, 0.070, 0.020],
+      [FACE_W - 0.01, 0.99, 0.071, 0.012],
+      [FACE_W - 0.03, 0.97, 0.070, 0.010],
+    ]);
+    head.add(new THREE.Mesh(reveal, [brownReveal, brownReveal, darkRecess]));
 
-    // The housing: a box whose back end narrows, like the tube inside it.
-    const housingGeometry = new THREE.BoxGeometry(FACE_W + 0.3, 1.32, 0.9);
-    const hp = housingGeometry.attributes.position;
-    for (let i = 0; i < hp.count; i++) {
-      if (hp.getZ(i) < 0) { hp.setX(i, hp.getX(i) * 0.62); hp.setY(i, hp.getY(i) * 0.66 + 0.04); }
-    }
-    housingGeometry.computeVertexNormals();
-    const housing = new THREE.Mesh(housingGeometry, plastic);
-    housing.position.z = -0.03 - 0.45;
-    head.add(housing);
+    // Upper-right latching square power push-button and green pilot light.
+    const switchWell = new THREE.Mesh(new THREE.BoxGeometry(0.074, 0.090, 0.012), darkRecess);
+    switchWell.position.set(0.748, 0.434, 0.044);
+    head.add(switchWell);
+
+    const powerButtonMat = new THREE.MeshStandardMaterial({ color: 0x4b3e32, roughness: 0.58 });
+    const powerButtonShape = roundedRect(new THREE.Shape(), 0.054, 0.048, 0.005);
+    const powerButton = new THREE.Mesh(new THREE.ExtrudeGeometry(powerButtonShape, {
+      depth: 0.022, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 2, curveSegments: 6,
+    }), powerButtonMat);
+    powerButton.position.set(0.748, 0.420, 0.034); // latched ON (depressed); 0.043 when popped out OFF
+    head.add(powerButton);
+
+    const powerLedMat = new THREE.MeshStandardMaterial({
+      color: 0x45ff66, emissive: 0x35ff5a, emissiveIntensity: 1.5, roughness: 0.25,
+    });
+    const powerLed = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.014, 0.010), powerLedMat);
+    powerLed.position.set(0.748, 0.466, 0.046);
+    head.add(powerLed);
 
     // --- html-in-canvas on WebGPU -------------------------------------------
     // The form becomes a drawable child of the WebGPU canvas. three.js r187's
@@ -390,15 +624,37 @@ CATALOG / RUN GUESS / HELP</pre>
     const radius = xy.distance(touchPoint);
     const ring = smoothstep(0.002, 0.016, radius.sub(touchAge.mul(0.31)).abs())
       .oneMinus().mul(touchAge.oneMinus()).mul(0.75);
+    const powerLevel = uniform(1);
     const crt = new THREE.MeshBasicNodeMaterial();
-    crt.colorNode = mix(picture.add(glare), mix(color(0xe9ffff), color(0x76ffce), ring), reflection.add(ring).clamp());
+    crt.colorNode = mix(picture.mul(powerLevel).add(glare), mix(color(0xe9ffff), color(0x76ffce), ring), reflection.add(ring).clamp());
     const screen = new THREE.Mesh(geometry, crt);
     head.add(screen);
 
     const ray = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const eye = new THREE.Vector3();
-    let touchedAt = -Infinity;
+    let touchedAt = -Infinity, poweredOn = true, powerDownAt = null;
+    const powerControls = new Set([powerButton, switchWell, powerLed]);
+    canvas.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      const bounds = canvas.getBoundingClientRect();
+      pointer.set(2 * (event.clientX - bounds.left) / bounds.width - 1,
+        1 - 2 * (event.clientY - bounds.top) / bounds.height);
+      ray.setFromCamera(pointer, camera);
+      const firstHit = ray.intersectObject(head, true)[0];
+      powerDownAt = firstHit && powerControls.has(firstHit.object)
+        ? [event.clientX, event.clientY] : null;
+    });
+    canvas.addEventListener("pointerup", event => {
+      if (!powerDownAt || Math.hypot(event.clientX - powerDownAt[0], event.clientY - powerDownAt[1]) > 6) return;
+      powerDownAt = null;
+      poweredOn = !poweredOn;
+      powerButton.position.z = poweredOn ? 0.034 : 0.043;
+      powerLedMat.color.setHex(poweredOn ? 0x45ff66 : 0x162919);
+      powerLedMat.emissive.setHex(poweredOn ? 0x35ff5a : 0x000000);
+      if (poweredOn) boot({ cold: true, sound: true });
+      else clearBoot();
+    });
     form.addEventListener("pointerdown", event => {
       // Only presses on the controls; a drag from the board's text or background orbits.
       if (!event.target.closest("label")) return;
@@ -528,7 +784,10 @@ CATALOG / RUN GUESS / HELP</pre>
       // Seen from behind, the projection is mirrored but still valid, so the
       // form would take clicks on the back of the housing.
       screen.getWorldDirection(screenFront);
-      form.inert = screenFront.dot(toEye.subVectors(camera.position, screen.getWorldPosition(toEye))) <= 0;
+      const behind = screenFront.dot(toEye.subVectors(camera.position, screen.getWorldPosition(toEye))) <= 0;
+      const wasInert = form.inert;
+      form.inert = !poweredOn || behind;
+      if (wasInert && !form.inert && !booting) requestAnimationFrame(() => input.focus({ preventScroll: true }));
       canvas.updateElementGeometry(form, { canvasTransform: DOMMatrix.fromFloat64Array(Float64Array.from(e)) });
     }
 
@@ -539,32 +798,235 @@ CATALOG / RUN GUESS / HELP</pre>
       transcript.scrollTop = transcript.scrollHeight;
     });
 
+    const banner = document.querySelector("#banner");
     const input = document.querySelector("#command");
     const prompt = document.querySelector("#prompt");
     const transcript = document.querySelector("#transcript");
     const label = input.closest("label");
+    let booting = false, bootTimers = [], bootAudioNodes = [], audioCtx = null;
+
+    function stopBootAudio() {
+      for (const node of bootAudioNodes) { try { node.stop(); } catch {} }
+      bootAudioNodes = [];
+    }
+
+    // Synthesise the 1 kHz Autostart ROM beep, 300 RPM floppy spindle hum,
+    // SA-390 Track-0 head recalibrate chatter, and DOS / HELLO track-seek steps.
+    function playBootAudio({ cold = true } = {}) {
+      stopBootAudio();
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        audioCtx ??= new Ctx();
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+        const t0 = audioCtx.currentTime;
+        const track = (node) => (bootAudioNodes.push(node), node);
+        const stepClick = (when, strength = 0.05, pitch = 195) => {
+          const osc = track(audioCtx.createOscillator());
+          const gain = audioCtx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(pitch, when);
+          osc.frequency.exponentialRampToValueAtTime(75, when + 0.004);
+          gain.gain.setValueAtTime(strength, when);
+          gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.0045);
+          osc.connect(gain).connect(audioCtx.destination);
+          osc.start(when);
+          osc.stop(when + 0.005);
+        };
+        let driveStart = t0 + 0.06;
+        const driveDuration = 5.80;
+        if (cold) {
+          const beepAt = t0 + 0.30;
+          const osc = track(audioCtx.createOscillator());
+          const filter = audioCtx.createBiquadFilter();
+          const gain = audioCtx.createGain();
+          osc.type = "square";
+          osc.frequency.setValueAtTime(1000, beepAt);
+          filter.type = "lowpass";
+          filter.frequency.setValueAtTime(2600, beepAt);
+          gain.gain.setValueAtTime(0.055, beepAt);
+          gain.gain.setValueAtTime(0.055, beepAt + 0.095);
+          gain.gain.exponentialRampToValueAtTime(0.0001, beepAt + 0.105);
+          osc.connect(filter).connect(gain).connect(audioCtx.destination);
+          osc.start(beepAt);
+          osc.stop(beepAt + 0.11);
+          driveStart = beepAt + 0.15;
+        }
+        // Subtle 300 RPM Disk II spindle motor hum while the red IN USE lamp would be lit.
+        const spindle = track(audioCtx.createOscillator());
+        const spindleFilter = audioCtx.createBiquadFilter();
+        const spindleGain = audioCtx.createGain();
+        spindle.type = "sawtooth";
+        spindle.frequency.setValueAtTime(98, driveStart);
+        spindleFilter.type = "lowpass";
+        spindleFilter.frequency.setValueAtTime(240, driveStart);
+        spindleGain.gain.setValueAtTime(0.0001, driveStart);
+        spindleGain.gain.linearRampToValueAtTime(0.011, driveStart + 0.12);
+        spindleGain.gain.setValueAtTime(0.011, driveStart + driveDuration - 0.08);
+        spindleGain.gain.exponentialRampToValueAtTime(0.0001, driveStart + driveDuration);
+        spindle.connect(spindleFilter).connect(spindleGain).connect(audioCtx.destination);
+        spindle.start(driveStart);
+        spindle.stop(driveStart + driveDuration + 0.02);
+
+        // Track-0 recalibrate chatter (~36 rapid stepper pulses against the stop).
+        for (let i = 0; i < 36; i++) stepClick(driveStart + i * 0.0048, 0.052, 185 + (i % 4) * 18);
+        // Tracks 0 -> 1 -> 2 reading DOS 3.3 into high RAM.
+        for (const dt of [0.62, 1.15, 1.68]) stepClick(driveStart + dt, 0.042, 210);
+        // Seek across to Track 17 (VTOC / catalog) and locate HELLO.
+        for (let i = 0; i < 14; i++) stepClick(driveStart + 2.20 + i * 0.016, 0.036, 205 + (i % 2) * 20);
+        stepClick(driveStart + 2.82, 0.040, 215);
+        // BLOAD LOADER.OBJ0, then step across tracks reading INTBASIC into upper RAM.
+        for (let i = 0; i < 5; i++) stepClick(driveStart + 3.30 + i * 0.018, 0.036, 210);
+        for (const dt of [3.95, 4.35, 4.75, 5.15, 5.52]) stepClick(driveStart + dt, 0.040, 218);
+      } catch {}
+    }
+
+    function clearBoot() {
+      for (const id of bootTimers) clearTimeout(id);
+      bootTimers = [];
+      stopBootAudio();
+      booting = false;
+      form.classList.remove("boot-wait");
+    }
+
+    const HELLO_PART_1 = [
+      "",
+      "               APPLE II",
+      "",
+      "    DOS VERSION 3.3  SYSTEM MASTER",
+      "",
+      "",
+      "           JANUARY 1, 1983",
+    ].join("\n");
+
+    const HELLO_LOADING_INT = [
+      HELLO_PART_1,
+      "",
+      "",
+      "   LOADING INTEGER BASIC INTO MEMORY",
+    ].join("\n");
+
+    function vramGarbage() {
+      const glyphs = "@█?@[█_#";
+      const rows = [];
+      for (let r = 0; r < 23; r++) {
+        let row = "";
+        for (let c = 0; c < 40; c++) row += glyphs[((r * 5 + c * 3 + (c >> 1)) & 7)];
+        rows.push(row);
+      }
+      return rows.join("\n");
+    }
+
     // The BASIC keeps the screen's text; this page shows it. While a program runs
     // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
     function refresh() {
-      const { text, prompt: shown } = basic.screen();
+      if (booting) return;
+      const { text, html, prompt: shown } = basic.screen();
       // A <pre> doesn't show an empty last row; one more newline keeps it.
-      transcript.textContent = text.endsWith("\n") ? text + "\n" : text;
+      transcript.innerHTML = text.endsWith("\n") ? html + "\n" : html;
       transcript.scrollTop = transcript.scrollHeight;
       prompt.textContent = shown ?? "";
       form.classList.toggle("running", shown === null);
       label.style.setProperty("--prompt", [...(shown ?? "")].length);
     }
+
     const basic = createBasic({
-      initial: transcript.textContent,
+      initial: "",
       update: refresh,
-      clear: () => document.getElementById("banner")?.remove(),
+      clear: () => { banner.hidden = true; },
+      reboot: () => boot({ cold: false, sound: true }),
+      bell: speakerBeep,
     });
+
+    // CHR$(7) / CALL -198: the Apple II speaker's ~1 kHz, 0.1 s beep.
+    function speakerBeep() {
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        audioCtx ??= new Ctx();
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+        const t = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "square";
+        osc.frequency.setValueAtTime(1000, t);
+        gain.gain.setValueAtTime(0.05, t);
+        gain.gain.setValueAtTime(0.05, t + 0.095);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.105);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + 0.11);
+      } catch {}
+    }
+
+    // Simulate the slow (~6.2 s) January 1, 1983 DOS 3.3 System Master floppy boot:
+    // 1. Cold DRAM checkerboard (0.3 s)
+    // 2. Autostart "APPLE ][" on row 1 + "]" at bottom-left row 24 while Disk II
+    //    spins up, recalibrates Track 0, and reads DOS + VTOC (~3.2 s)
+    // 3. HELLO prints title & date, BLOADs LOADER.OBJ0 (~0.65 s), then CALL 4096
+    //    shows "LOADING INTEGER BASIC INTO MEMORY" on row 10 while reading INTBASIC (~2.0 s)
+    // 4. VTAB 10 : CALL -958 overwrites row 10 with the copyright line, prints the
+    //    inverse "BE SURE CAPS LOCK IS DOWN" notice, and drops to the "]" prompt.
+    function boot({ cold = true, sound = false } = {}) {
+      clearBoot();
+      basic.reset("");
+      booting = true;
+      input.value = "";
+      prompt.textContent = "";
+      form.classList.add("running");
+      if (sound) playBootAudio({ cold });
+
+      const showStage = (delay, fn) => bootTimers.push(setTimeout(fn, delay));
+      let t = 0;
+      if (cold) {
+        banner.hidden = true;
+        transcript.textContent = vramGarbage();
+        t = 300;
+      }
+      showStage(t, () => {
+        banner.hidden = false;
+        transcript.textContent = "";
+        prompt.textContent = "]";
+        form.classList.add("boot-wait");
+      });
+      showStage(t + 3200, () => {
+        banner.hidden = true;
+        prompt.textContent = "";
+        form.classList.remove("boot-wait");
+        transcript.textContent = HELLO_PART_1 + "\n";
+      });
+      showStage(t + 3850, () => {
+        banner.hidden = true;
+        prompt.textContent = "";
+        form.classList.remove("boot-wait");
+        transcript.textContent = HELLO_LOADING_INT + "\n";
+      });
+      showStage(t + 5850, () => {
+        booting = false;
+        banner.hidden = true;
+        form.classList.remove("boot-wait");
+        basic.bootHello();
+        placeCursor();
+        if (poweredOn && !form.inert) requestAnimationFrame(() => input.focus({ preventScroll: true }));
+      });
+    }
+
+    document.querySelector("#reset").addEventListener("click", () => {
+      if (!poweredOn) {
+        poweredOn = true;
+        powerButton.position.z = 0.034;
+        powerLedMat.color.setHex(0x45ff66);
+        powerLedMat.emissive.setHex(0x35ff5a);
+      }
+      boot({ cold: true, sound: true });
+    });
+    boot({ cold: true, sound: false });
     const history = [];
     let cursor = 0, draft = "";
 
     form.addEventListener("submit", event => {
       event.preventDefault();
-      if (basic.mode === "running") return;
+      if (booting || basic.mode === "running") return;
       const line = input.value;
       // Commands go in the history; answers to a game's questions don't.
       if (basic.mode === "ready" && line.trim()) history.push(line.trim());
@@ -610,9 +1072,9 @@ CATALOG / RUN GUESS / HELP</pre>
     transcript.addEventListener("wheel", event => event.stopPropagation());
 
     addEventListener("resize", () => {
-      const previousFit = fitDistance(camera.aspect);
+      const previousOrbit = orbitDistance(camera.aspect);
       camera.aspect = innerWidth / innerHeight;
-      camera.position.sub(controls.target).multiplyScalar(fitDistance(camera.aspect) / previousFit).add(controls.target);
+      camera.position.sub(controls.target).multiplyScalar(orbitDistance(camera.aspect) / previousOrbit).add(controls.target);
       camera.updateProjectionMatrix();
       renderer.setSize(innerWidth, innerHeight, false);
     });
@@ -624,6 +1086,7 @@ CATALOG / RUN GUESS / HELP</pre>
       reflectionX.value = 0.97 - eye.x * 1.65 - eye.y * 0.30;
       const now = performance.now();
       touchAge.value = Math.min(1, (now - touchedAt) / 420);
+      powerLevel.value += ((poweredOn ? 1 : 0) - powerLevel.value) * 0.22;
       renderer.render(scene, camera);
       updateHitTest();
     });
