@@ -153,3 +153,15 @@ test("PRINT CHR$(4) runs a DOS command; MON C echoes it; CHR$(7) beeps", async (
   assert.match(text, /\]RUN\nCATALOG\n\nDISK VOLUME 254/);
   assert.equal(beeps, 2);
 });
+
+// Burns that touch down exactly at the end of a 5-second turn: rounding used to
+// leave the lander at 0 m (or -1 m) still asking BURN?.
+test("MOONDROP ends when touchdown falls exactly on the end of a turn", async () => {
+  const b = createBasic({});
+  for (const line of ["RUN MOONDROP", "0", "0", "12", "10", "10"]) { await settle(b); b.submit(line); }
+  await settle(b);
+  const { text, prompt } = b.screen();
+  assert.match(text, /TOUCHDOWN AFTER 25 SECONDS\nAT 58 M\/S/);
+  assert.match(text, /CRASH!/);
+  assert.equal(prompt, "FLY AGAIN (Y/N)? ");
+});

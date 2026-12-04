@@ -116,6 +116,7 @@ export const DISK = {
 180 IF ABS(A) <= .0001 AND V > 0 THEN S = H / V
 190 IF S >= 0 AND S <= 5 THEN 300
 200 H = H - V * 5 - A * 12.5: V = V + A * 5: T = T + 5
+205 IF H < .01 THEN S = 0: GOTO 300
 210 IF F = 0 THEN PRINT "OUT OF FUEL!"
 220 GOTO 100
 300 V = V + A * S: T = T + S
