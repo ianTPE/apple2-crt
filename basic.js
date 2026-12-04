@@ -103,13 +103,15 @@ export function createBasic({
   let speed = 255;               // SPEED= 0..255 (255 = full speed)
   let volume = 254;              // DOS 3.3 disk volume number (1..254)
   let monCommands = false;       // MON C,I,O echo flag
-  const promptChar = () => (dialect === "int" ? ">" : "]");
+  let monitor = false;           // in the Monitor, after CALL -151: "*"
+  const promptChar = () => (monitor ? "*" : dialect === "int" ? ">" : "]");
   // The text window (32-35): scrolling and HOME stay inside rows top to bottom - 1.
   const windowTop = () => Math.min(ram[34], ROWS - 1);
   const windowBottom = () => Math.max(windowTop() + 1, Math.min(ram[35] || ROWS, ROWS));
 
   // Lo-res colour for PLOT; hi-res colour, the page HPLOT draws on, and its last point.
   let plotColor = 0, hcolor = 3, hpage = 1, lastPoint = null;
+  let rot = 0, scale = 1;        // ROT= and SCALE= for DRAW and XDRAW
   // The display soft switches ($C050-$C057), which GR, HGR, HGR2, TEXT and POKE set.
   const display = { graphics: false, mixed: true, page2: false, hires: false };
   let gfxVersion = 0;            // goes up whenever what graphics show may have changed
@@ -662,6 +664,7 @@ export function createBasic({
     "NEXT", "END", "STOP", "REM", "HOME", "HTAB", "VTAB", "INVERSE", "NORMAL", "FLASH", "TEXT", "SPEED", "CALL", "MOD",
     "DIM", "DATA", "READ", "RESTORE", "ON", "DEF", "FN", "GET",
     "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT", "HGR", "HGR2", "HCOLOR", "HPLOT", "POKE",
+    "DRAW", "XDRAW", "ROT", "SCALE",
     "AND", "OR", "NOT", "TAB", "SPC", "CLEAR"]);
   const isKeyword = (word) => KEYWORDS.has(word);
 
@@ -791,6 +794,28 @@ export function createBasic({
         });
         return;
       }
+      case "ROT": case "SCALE": {
+        p.need("=");
+        const v = Math.floor(p.expression());
+        if (v < 0 || v > 255) fail("ILLEGAL QUANTITY");
+        end(p);
+        if (word === "ROT") rot = v; else scale = v;
+        return;
+      }
+      case "DRAW": case "XDRAW": {
+        const n = Math.floor(p.expression());
+        let at = lastPoint ?? [0, 0];
+        if (p.take("AT")) {
+          const x = Math.floor(p.expression()); p.need(","); const y = Math.floor(p.expression());
+          if (x < 0 || x > 279 || y < 0 || y > 191) fail("ILLEGAL QUANTITY");
+          at = [x, y];
+        }
+        end(p);
+        const dots = shapeDots(n, at), c = hcolor, page = hpage, xor = word === "XDRAW";
+        lastPoint = at;
+        screenOp(() => { for (const [x, y] of dots) (xor ? hflip : hplot)(page, x, y, c); gfxVersion++; });
+        return;
+      }
       case "HCOLOR": {
         p.need("=");
         const c = Math.floor(p.expression());
@@ -859,6 +884,16 @@ export function createBasic({
         else if (addr === 64578) screenOp(clearToEnd);                   // CALL -958
         else if (addr === 64668) screenOp(clearToEol);                   // CALL -868
         else if (addr === 65338 || addr === 65245) bell();               // CALL -198 / -291
+        else if (addr === 62450 || addr === 62454) {                     // HGR's clear, and fill with HCOLOR
+          const page = hpage, c = addr === 62454 ? hcolor : 0;
+          screenOp(() => {
+            for (let y = 0; y < 192; y++) for (let x = 0; x < 280; x++) hplot(page, x, y, c);
+            gfxVersion++;
+          });
+        } else if (addr === 65385 || addr === 65392) {                    // CALL -151: the Monitor
+          stop();
+          monitor = true;
+        }
         return;
       }
       case "PRINT": return print(p);
@@ -1019,6 +1054,54 @@ export function createBasic({
     const lit = bits === 3 || (bits === 1 && x % 2 === 1) || (bits === 2 && x % 2 === 0);
     const a = hiresRow(y, page) + Math.floor(x / 7), bit = 1 << (x % 7);
     ram[a] = ((lit ? ram[a] | bit : ram[a] & ~bit) & 0x7f) | (c >= 4 ? 0x80 : 0);
+  }
+
+  // XDRAW's dot: the dot HCOLOR c would light is flipped, so drawing twice
+  // puts the screen back.
+  function hflip(page, x, y, c) {
+    const bits = c & 3;
+    const lit = bits === 3 || (bits === 1 && x % 2 === 1) || (bits === 2 && x % 2 === 0);
+    if (!lit) return;
+    const a = hiresRow(y, page) + Math.floor(x / 7);
+    ram[a] ^= 1 << (x % 7);
+  }
+  // Shape n of the table at 232-233: a count, a spare byte, then each shape's
+  // offset. A shape is bytes of up to three moves, bits 0-2, 3-5 and 6-7:
+  // the low two bits of a move go up, right, down or left, and its third bit
+  // plots the dot before moving (the 2-bit last move never plots). A byte of
+  // 0 ends the shape; trailing zero moves in a byte are skipped. SCALE=
+  // repeats each move (0 = 256 times) and ROT= turns it, 64 to the circle.
+  function shapeDots(n, [x, y]) {
+    const table = ram[232] | (ram[233] << 8);
+    if (n < 1 || n > ram[table]) fail("ILLEGAL QUANTITY");
+    let at = table + (ram[(table + 2 * n) & 0xffff] | (ram[(table + 2 * n + 1) & 0xffff] << 8));
+    const angle = (rot % 64) * Math.PI / 32, steps = scale || 256;
+    const turn = [0, 1, 2, 3].map((d) => {
+      const a = angle + d * Math.PI / 2;   // 0 up, 1 right, 2 down, 3 left, turned clockwise
+      return [Math.round(Math.sin(a) * 1e6) / 1e6, Math.round(-Math.cos(a) * 1e6) / 1e6];
+    });
+    const dots = [];
+    let fx = x, fy = y;
+    for (let guard = 0; guard < 65536; guard++) {
+      const byte = ram[at & 0xffff];
+      if (byte === 0) break;
+      const a = byte & 7, b = (byte >> 3) & 7, c = byte >> 6;
+      const moves = [a];
+      if (b || c) moves.push(b);
+      if (c) moves.push(c);
+      for (const m of moves) {
+        const [dx, dy] = turn[m & 3];
+        for (let k = 0; k < steps; k++) {
+          if (m & 4) {
+            const px = Math.round(fx), py = Math.round(fy);
+            if (px >= 0 && px < 280 && py >= 0 && py < 192) dots.push([px, py]);
+          }
+          fx += dx; fy += dy;
+        }
+      }
+      at++;
+    }
+    return dots;
   }
 
   // --- Memory: PEEK, POKE and the soft switches ----------------------------------
@@ -1201,6 +1284,8 @@ export function createBasic({
           "GR COLOR= PLOT HLIN VLIN SCRN TEXT",
           "HGR HGR2 HCOLOR= HPLOT X,Y TO X,Y",
           "PEEK POKE PDL   PEEK(-16336) CLICKS",
+          "DRAW XDRAW N AT X,Y  ROT= SCALE=",
+          "CALL -151: MONITOR (3D0G TO LEAVE)",
         ].join("\n") + "\n", false);
         return true;
     }
@@ -1215,6 +1300,7 @@ export function createBasic({
   function submit(typed) {
     const line = typed.toUpperCase().replace(/\s+$/, "");
     if (mode === "running") return;
+    if (monitor) return monitorLine(line);
     if (mode === "input") return answer(line);
     if (mode === "get") return key(typed[0] ?? "\r");
     video = "0";
@@ -1247,6 +1333,33 @@ export function createBasic({
       if (!(e instanceof BasicError)) throw e;
       write(formatError(e.message) + "\n", false);
     }
+    update();
+  }
+
+  // The Monitor's prompt. It knows enough to look at memory and change it:
+  //   300        one byte          300.30F   a range, 8 bytes a row
+  //   300:A9 1   store from 300    3D0G      back to BASIC (so does Ctrl-C)
+  // Anything else beeps, as the Monitor did at what it couldn't read.
+  function monitorLine(line) {
+    write("*" + line + "\n", "0");
+    const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
+    const hex4 = (n) => n.toString(16).toUpperCase().padStart(4, "0");
+    const t = line.replace(/\s+/g, " ").trim();
+    let m;
+    if (!t) { /* nothing */ }
+    else if (/^(3D0|3D3|E003|E000)G$/.test(t.replace(/ /g, ""))) { monitor = false; dialect = "fp"; }
+    else if ((m = /^([0-9A-F]{1,4})(?:\.([0-9A-F]{1,4}))?$/.exec(t))) {
+      const from = parseInt(m[1], 16), to = m[2] ? parseInt(m[2], 16) : from;
+      let out = "";
+      for (let a = from; a <= to; a++) {
+        if (a === from || a % 8 === 0) out += (a === from ? "" : "\n") + hex4(a) + "-";
+        out += " " + hex2(readMemory(a));
+      }
+      write(out + "\n", "0");
+    } else if ((m = /^([0-9A-F]{1,4}) ?: ?((?:[0-9A-F]{1,2} ?)+)$/.exec(t))) {
+      let a = parseInt(m[1], 16);
+      for (const v of m[2].trim().split(" ")) writeMemory(a++ & 0xffff, parseInt(v, 16));
+    } else bell();
     update();
   }
 
@@ -1298,6 +1411,7 @@ export function createBasic({
   }
 
   function interrupt() {
+    if (monitor) { write("*\n", "0"); monitor = false; update(); return; } // Ctrl-C, Return: back to BASIC
     if (mode === "ready") return;
     stop(current == null ? "BREAK" : `BREAK IN ${current}`);
     update();
@@ -1306,6 +1420,7 @@ export function createBasic({
   function reset(screenText = "") {
     stop();
     plotColor = 0; hcolor = 3; hpage = 1; lastPoint = null; kbd = 0; clicks = [];
+    rot = 0; scale = 1; monitor = false;
     ram.fill(0); ram[35] = ROWS;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
@@ -1321,6 +1436,7 @@ export function createBasic({
 
   function bootHello() {
     stop();
+    monitor = false;
     dialect = "fp";
     speed = 255;
     loadFile("HELLO");
@@ -1335,5 +1451,5 @@ export function createBasic({
   }
 
   loadFile("HELLO");
-  return { submit, key, press, interrupt, reset, bootHello, screen, get mode() { return mode; }, get dialect() { return dialect; } };
+  return { submit, key, press, interrupt, reset, bootHello, screen, get mode() { return mode; }, get monitor() { return monitor; }, get dialect() { return dialect; } };
 }

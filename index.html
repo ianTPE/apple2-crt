@@ -88,8 +88,8 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=6dd1878674",
-      "./disk.js": "./disk.js?v=6dd1878674",
+      "./basic.js": "./basic.js?v=59adc8e148",
+      "./disk.js": "./disk.js?v=59adc8e148",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -1181,7 +1181,7 @@
     // Ctrl-C (or Esc) stops a program; Ctrl-C with a selection still copies.
     input.addEventListener("keydown", event => {
       const ctrlC = event.ctrlKey && event.key.toLowerCase() === "c" && input.selectionStart === input.selectionEnd;
-      if ((ctrlC || event.key === "Escape") && basic.mode !== "ready") {
+      if ((ctrlC || event.key === "Escape") && (basic.mode !== "ready" || basic.monitor)) {
         event.preventDefault();
         basic.interrupt();
         silenceSpeaker();

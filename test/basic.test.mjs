@@ -307,3 +307,47 @@ test("with pace, a program keeps the machine's time: about a millisecond a state
   const ms = performance.now() - t0;
   assert.ok(ms > 130 && ms < 500, `${ms} ms`);                    // 151 statements: NEXT is one a time round
 });
+
+// A shape table at 768 ($300): one shape, a 2 x 2 square drawn clockwise
+// from its top left: plot+right, plot+down, plot+left, plot+up.
+const SQUARE = "POKE 768,1: POKE 769,0: POKE 770,4: POKE 771,0: POKE 772,53: POKE 773,39: POKE 774,0: POKE 232,0: POKE 233,3";
+
+test("DRAW, XDRAW, SCALE= and ROT= follow the shape table at 232-233", async () => {
+  const dot = (b, x, y) => b.screen().graphics.pixels[y * 280 + x];
+  const { b } = await session(["NEW", `10 HGR: ${SQUARE}`, "20 DRAW 1 AT 10,10", "RUN"]);
+  // 53 = plot right, plot down; 39 = plot left, plot up: the dots of a 2 x 2 square.
+  assert.deepEqual([dot(b, 10, 10), dot(b, 11, 10), dot(b, 11, 11), dot(b, 10, 11), dot(b, 12, 10)], [1, 1, 1, 1, 0]);
+  b.submit("XDRAW 1 AT 10,10"); await settle(b);
+  assert.deepEqual([dot(b, 10, 10), dot(b, 11, 10), dot(b, 11, 11), dot(b, 10, 11)], [0, 0, 0, 0]); // erased
+  b.submit("SCALE= 3: ROT= 16: DRAW 1 AT 50,50"); await settle(b);   // 3 times as big, turned a quarter right
+  assert.deepEqual([dot(b, 50, 50), dot(b, 50, 52), dot(b, 48, 53), dot(b, 47, 50)], [1, 1, 1, 1]);
+  b.submit("DRAW 2"); await settle(b);
+  assert.match(b.screen().text, /\?ILLEGAL QUANTITY ERROR$/);
+});
+
+test("CALL 62454 fills the hi-res page in HCOLOR=, CALL 62450 clears it", async () => {
+  const { b } = await session(["NEW", "10 HGR: HCOLOR= 3: CALL 62454", "RUN"]);
+  assert.ok(b.screen().graphics.pixels.every((v) => v === 1));
+  b.submit("CALL 62450"); await settle(b);
+  assert.ok(b.screen().graphics.pixels.every((v) => v === 0));
+});
+
+test("CALL -151 opens the Monitor: look, change, and 3D0G back to BASIC", async () => {
+  const { b } = await session(["NEW", "10 PRINT 1", "POKE 768,169: CALL -151"]);
+  assert.equal(b.screen().prompt, "*");
+  for (const line of ["300", "301:1 2 3", "300.30A", "XYZ", "3D0G"]) b.submit(line);
+  assert.match(b.screen().text, /\*300\n0300- A9\n\*301:1 2 3\n\*300\.30A\n0300- A9 01 02 03 00 00 00 00\n0308- 00 00 00\n\*XYZ\n\*3D0G$/);
+  assert.equal(b.screen().prompt, "]");
+  b.submit("LIST"); await settle(b);
+  assert.match(b.screen().text, /\n10 PRINT 1$/);                  // the program is still there
+  b.submit("CALL -151"); await settle(b);
+  b.interrupt();                                                    // Ctrl-C also leaves
+  assert.equal(b.screen().prompt, "]");
+});
+
+test("ROCKET flies, flies again, and says BYE", async () => {
+  const { b } = await session(["RUN ROCKET"]);
+  assert.equal(b.mode, "get");
+  for (const k of ["Y", "N"]) { b.key(k); await settle(b); }
+  assert.match(b.screen().text, /BYE\.$/);
+});

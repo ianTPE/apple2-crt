@@ -121,6 +121,7 @@ All written for this project.
 |---|---|
 | `GUESS` | find a number from 1 to 100 in 7 tries |
 | `ORCHARD` | run an apple farm for 8 years: weather, prices, when to sell and plant |
+| `ROCKET` | steer a rocket through the stars with the mouse: `XDRAW` animation |
 | `MOONDROP` | burn fuel in 5-second turns and touch down under 5 m/s |
 
 ### The BASIC
@@ -132,7 +133,8 @@ All written for this project.
 `SPEED=`, `CALL`, `CLEAR`; numbers and string variables (`A$`); `AND OR NOT`, `^`, `MOD`;
 `RND INT ABS SGN SQR SIN COS TAN ATN LOG EXP LEN VAL ASC STR$ CHR$ LEFT$ RIGHT$ MID$ POS FRE`.
 `CHR$(7)` and `CALL -198` beep the speaker; `CALL -936` clears the screen,
-`CALL -958` clears below the cursor and `CALL -868` the rest of its row.
+`CALL -958` clears below the cursor and `CALL -868` the rest of its row;
+`CALL 62450` clears the hi-res page and `CALL 62454` fills it with the `HCOLOR=`.
 
 `VTAB` and `HTAB` move the cursor anywhere on the 24 × 40 screen, and what is
 printed there overwrites what was, as on the machine. `GET` takes one key
@@ -184,8 +186,20 @@ Programs run at the old pace: each statement takes about a millisecond, so
 timed with empty loops move as they did. Speaker clicks are played at the
 machine's times, so tones have the right pitch and length. (Browsers play
 sound only after a click or key on the page.)
-Not there yet: shape tables (`DRAW`, `XDRAW`) and machine code (`CALL` knows
-only the few ROM addresses above).
+Shape tables: `DRAW N AT X,Y` draws shape N of the table that 232–233 point
+to, in `HCOLOR=`; `XDRAW` flips the dots instead, so a second `XDRAW` erases the
+shape, the usual way BASIC programs animated. `SCALE=` 1–255 (0 is 256) and
+`ROT=` 0–63 (16 a quarter turn). `DRAW N` alone draws at the last point. A table
+is a count, a spare byte, 2-byte offsets, then the shapes: each byte holds up to
+three moves (bits 0–2, 3–5, 6–7); the low 2 bits go up, right, down or left, the
+third bit plots first, and a 0 byte ends the shape. `ROCKET` on the disk
+`POKE`s one in from `DATA`.
+
+`CALL -151` opens the Monitor at a `*` prompt: `300` shows a byte, `300.30F` a
+range, `300:A9 01` stores bytes, and `3D0G` (or Ctrl-C) goes back to BASIC with
+the program still there.
+Not there yet: running machine code (`CALL` knows only the ROM addresses above,
+and the Monitor only looks at memory and changes it).
 
 ### DOS 3.3 commands
 
