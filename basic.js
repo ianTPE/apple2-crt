@@ -17,6 +17,9 @@
 import { DISK } from "./disk.js";
 
 const WIDTH = 40, MAX_LINES = 200, SLICE = 2000;
+// The page loads this file as basic.js?v=<hash of basic.js and disk.js>
+// (npm run stamp); VERSION shows it. Without one, as under npm test: LOCAL.
+const VERSION = (new URL(import.meta.url).searchParams.get("v") ?? "local").toUpperCase();
 const STORE = "apple2-crt-disk";
 
 class BasicError extends Error {}
@@ -1084,12 +1087,17 @@ export function createBasic({
       case "MON": monCommands = true; return true;
       case "NOMON": monCommands = false; return true;
       case "CATALOG": echoDos(); catalog(); return true;
+      case "VERSION":
+        if (fromCtrlD || arg) return false;
+        write(`APPLE ][ CRT  VERSION ${VERSION}\n`, "0");
+        return true;
       case "HELP":
         write([
           "DOS 3.3: CATALOG  RUN  LOAD  SAVE",
           "  LOCK UNLOCK RENAME DELETE VERIFY",
           "  INT (>)  FP (])  MON/NOMON  PR#6",
           "BASIC: LIST  NEW   CTRL-C TO BREAK",
+          "VERSION: WHICH COPY OF THIS PAGE",
           "",
           "PRINT INPUT GET LET IF..THEN GOTO",
           "GOSUB RETURN ON..GOTO FOR..NEXT END",

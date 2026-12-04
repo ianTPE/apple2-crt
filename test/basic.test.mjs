@@ -267,3 +267,8 @@ test("PEEK, POKE, the keyboard latch, the speaker and the paddles", async () => 
   assert.equal(times.length, 10);
   assert.ok(times.slice(1).every((t, k) => Math.abs(t - times[k] - 2.02) < 0.01)); // ~250 Hz
 });
+
+test("VERSION names the copy of the page (LOCAL without ?v=)", async () => {
+  const { text } = await session(["VERSION"]);
+  assert.match(text, /\]VERSION\nAPPLE \]\[ CRT  VERSION LOCAL$/);
+});

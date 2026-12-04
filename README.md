@@ -102,6 +102,7 @@ the `RESET` button at the top right reboots; saved programs stay.
 ]10 PRINT "HI"     add or replace a line;  ]10  deletes it
 ]SAVE MINE         save to this browser (localStorage)
 ]PR#6              reboot the DOS 3.3 System Master disk
+]VERSION           which copy of the page this is (after an update, reload until it changes)
 ]HELP
 ```
 

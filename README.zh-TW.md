@@ -92,6 +92,7 @@ HELLO, ANNA!
 ]10 PRINT "HI"     新增或取代一行；打 ]10 刪除
 ]SAVE MINE         存在這個瀏覽器（localStorage）
 ]PR#6              重新啟動 DOS 3.3 System Master 磁片
+]VERSION           顯示這份頁面的版本（更新後重新整理，直到版本號改變）
 ]HELP
 ```
 
