@@ -9,6 +9,8 @@ browser's own), drawn into a WebGPU texture with
 pillow-shaped glass faceplate with three.js. Clicks on the curved glass land on
 the right character.
 
+**Try it: https://iantpe.github.io/apple2-crt/**
+
 ## Browsers
 
 html-in-canvas with WebGPU: Chrome 158+ and the latest Edge, desktop and
@@ -17,7 +19,7 @@ and the screen stays blank.
 
 ## Run
 
-Any static file server, since the page uses ES modules:
+Or run it locally with any static file server, since the page uses ES modules:
 
 ```sh
 python3 -m http.server 8000     # or: npm start

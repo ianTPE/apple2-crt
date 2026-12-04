@@ -7,6 +7,8 @@
 用 [html-in-canvas](https://github.com/WICG/html-in-canvas) 畫進 WebGPU 材質，
 再用 three.js 貼到微微鼓起的玻璃面板上。點在曲面上也會點到正確的字。
 
+**線上試玩：https://iantpe.github.io/apple2-crt/**
+
 ## 瀏覽器
 
 需要 html-in-canvas 加 WebGPU：Chrome 158 以上和最新版 Edge，桌機和 Android 都可以。
@@ -14,7 +16,7 @@ Safari / iOS 和 Firefox 目前還不支援，頁面會說明原因，螢幕保�
 
 ## 執行
 
-頁面用 ES module，要透過靜態伺服器開：
+也可以在本機跑。頁面用 ES module，要透過靜態伺服器開：
 
 ```sh
 python3 -m http.server 8000     # 或 npm start
