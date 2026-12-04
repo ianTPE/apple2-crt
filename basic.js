@@ -16,7 +16,7 @@
 
 import { DISK } from "./disk.js";
 
-const WIDTH = 40, MAX_LINES = 200, SLICE = 2000;
+const WIDTH = 40, SLICE = 2000;
 // The page loads this file as basic.js?v=<hash of basic.js and disk.js>
 // (npm run stamp); VERSION shows it. Without one, as under npm test: LOCAL.
 const VERSION = (new URL(import.meta.url).searchParams.get("v") ?? "local").toUpperCase();
@@ -84,81 +84,113 @@ function makeRandom(seed) {
 export function createBasic({
   initial = "", update = () => {}, clear = () => {}, reboot = null, bell = () => {},
   speaker = null, paddles = () => ({ paddle: [0, 0, 0, 0], buttons: [false, false, false] }),
+  pace = false, log = () => {},
 } = {}) {
-  // --- Screen ---------------------------------------------------------------
-  // Rows of up to 40 characters, with the cursor at row cy, column cx. Output
-  // overwrites what is under the cursor, as on the machine; normally the cursor
-  // row is the last one, but VTAB can move it back up the 24-row screen.
-  // Each row has a mask of the same length: "0" normal, "1" INVERSE, "2" FLASH.
-  const rows = initial ? [...initial.split("\n"), ""] : [""];
-  const masks = rows.map((r) => "0".repeat(r.length));
-  let cy = rows.length - 1, cx = 0;
-  let video = "0";               // what PRINT writes: NORMAL, INVERSE or FLASH
+  // --- Screen and display memory -----------------------------------------------
+  // The screen is memory, as on the machine. Text page 1 is $400-$7FF (page 2
+  // $800-$BFF): 24 rows of 40 bytes, interleaved, a byte a character with
+  // $80-$FF normal, $40-$7F flashing and $00-$3F inverse. Lo-res graphics use
+  // the same bytes, a block per nibble. Hi-res page 1 is $2000-$3FFF (page 2
+  // $4000-$5FFF), 7 dots a byte with the high bit shifting them half a dot.
+  // PRINT, PLOT and HPLOT write there and POKE can too; the page draws from it.
+  const ram = new Uint8Array(65536);
+  const ROWS = 24, HEIGHT = ROWS;
+  const textRow = (row, page = 1) => (page === 1 ? 0x400 : 0x800) + (row % 8) * 0x80 + Math.floor(row / 8) * 0x28;
+  const hiresRow = (y, page = 1) => (page === 1 ? 0x2000 : 0x4000) + (y % 8) * 0x400 + (Math.floor(y / 8) % 8) * 0x80 + Math.floor(y / 64) * 0x28;
+  let cx = 0, cy = 0;            // the cursor: column and row (CH and CV, 36 and 37)
+  let video = "0";               // what PRINT writes: "0" NORMAL, "1" INVERSE, "2" FLASH
   let dialect = "fp";            // "fp" = Applesoft ("]"), "int" = Integer BASIC (">")
   let speed = 255;               // SPEED= 0..255 (255 = full speed)
   let volume = 254;              // DOS 3.3 disk volume number (1..254)
   let monCommands = false;       // MON C,I,O echo flag
   const promptChar = () => (dialect === "int" ? ">" : "]");
-  const HEIGHT = 24;
-  const screenTop = () => Math.max(0, rows.length - HEIGHT);
+  // The text window (32-35): scrolling and HOME stay inside rows top to bottom - 1.
+  const windowTop = () => Math.min(ram[34], ROWS - 1);
+  const windowBottom = () => Math.max(windowTop() + 1, Math.min(ram[35] || ROWS, ROWS));
 
-  // Low-resolution graphics: 40 x 48 blocks of 16 colours. GR shows the top 40
-  // block rows over the text, leaving 4 rows of text below ("mixed" mode).
-  const lores = new Uint8Array(40 * 48);
-  let plotColor = 0;
-  // High-resolution graphics: two pages of 280 x 192 dots, a lit bit per dot,
-  // and per 7-dot byte the high bit that shifts its dots half a dot right
-  // (HCOLOR= 4-7). HGR shows page 1 mixed with text; HGR2 page 2, full screen.
-  const hires = [new Uint8Array(280 * 192), new Uint8Array(280 * 192)];
-  const hiBits = [new Uint8Array(40 * 192), new Uint8Array(40 * 192)];
-  let hcolor = 3, hpage = 0, lastPoint = null;
+  // Lo-res colour for PLOT; hi-res colour, the page HPLOT draws on, and its last point.
+  let plotColor = 0, hcolor = 3, hpage = 1, lastPoint = null;
   // The display soft switches ($C050-$C057), which GR, HGR, HGR2, TEXT and POKE set.
   const display = { graphics: false, mixed: true, page2: false, hires: false };
-  let gfxVersion = 0;
+  let gfxVersion = 0;            // goes up whenever what graphics show may have changed
   const setDisplay = (changes) => { Object.assign(display, changes); gfxVersion++; };
+  const inDisplayMemory = (a) => (a >= 0x400 && a < 0xc00) || (a >= 0x2000 && a < 0x6000);
 
-  function lineFeed() {
-    cy++; cx = 0;
-    if (cy === rows.length) { rows.push(""); masks.push(""); }
-    if (rows.length > MAX_LINES) {
-      const drop = rows.length - MAX_LINES;
-      rows.splice(0, drop); masks.splice(0, drop); cy -= drop;
+  // Characters to screen codes and back. Lower case shows as upper case.
+  function encode(ch, bit) {
+    let c = ch.charCodeAt(0) & 0x7f;
+    if (c >= 0x60) c -= 0x20;
+    if (bit === "0") return c | 0x80;
+    const six = c & 0x3f;              // inverse and flash have 64 characters: @A-Z[\]^_ !"#...?
+    return bit === "1" ? six : six | 0x40;
+  }
+  function decode(code) {
+    const c = code & 0x3f;
+    const ch = String.fromCharCode(c < 0x20 ? c + 0x40 : c);
+    if (code >= 0x80) {
+      const n = code & 0x7f;
+      return [String.fromCharCode(n < 0x20 ? n + 0x40 : n), "0"];
     }
+    return [ch, code < 0x40 ? "1" : "2"];
+  }
+  function putCode(row, col, code) { ram[textRow(row) + col] = code; if (display.graphics) gfxVersion++; }
+  function clearRow(row, from = 0) {
+    const a = textRow(row);
+    ram.fill(0xa0, a + from, a + WIDTH);
+    if (display.graphics) gfxVersion++;
+  }
+  function scrollWindow() {
+    const top = windowTop(), bottom = windowBottom();
+    for (let r = top; r < bottom - 1; r++) ram.copyWithin(textRow(r), textRow(r + 1), textRow(r + 1) + WIDTH);
+    clearRow(bottom - 1);
+  }
+  function lineFeed() {
+    cx = 0;
+    if (cy < windowBottom() - 1) cy++; else scrollWindow();
   }
   // Text wraps at 40 columns, as on the screen. A full row wraps only when the
   // next character comes, so a 40-character PRINT doesn't leave a blank row.
   function write(text, bit = video) {
     if (bit === false || bit == null) bit = "0";
     for (const ch of String(text)) {
+      log(ch);
       if (ch === "\x07") { bell(); continue; } // CHR$(7): Apple II speaker beep
       if (ch === "\n") { lineFeed(); continue; }
-      if (cx === WIDTH) lineFeed();
-      const row = rows[cy].padEnd(cx), mask = masks[cy].padEnd(cx, "0");
-      rows[cy] = row.slice(0, cx) + ch + row.slice(cx + 1);
-      masks[cy] = mask.slice(0, cx) + bit + mask.slice(cx + 1);
+      if (cx >= WIDTH) lineFeed();
+      putCode(cy, cx, encode(ch, bit));
       cx++;
     }
   }
   const newline = () => write("\n", "0");
   // Back to the left edge of a fresh row, as the prompt and error messages are.
   const freshLine = () => { if (cx > 0) lineFeed(); };
+  // HOME: clear the text window and go to its top.
   function clearScreen() {
-    rows.length = 0; masks.length = 0; rows.push(""); masks.push("");
-    cy = 0; cx = 0;
+    for (let r = windowTop(); r < windowBottom(); r++) clearRow(r);
+    cy = windowTop(); cx = 0;
   }
-  // VTAB n: row n of the 24 on screen, adding blank rows below if need be.
-  function moveToRow(n) {
-    const target = screenTop() + n - 1;
-    while (rows.length <= target) { rows.push(""); masks.push(""); }
-    cy = target;
-  }
-  // CALL -958: clear from the cursor to the end of the screen.
+  // VTAB n: row n of the 24.
+  function moveToRow(n) { cy = n - 1; }
+  // CALL -958: clear from the cursor to the end of the window.
   function clearToEnd() {
-    rows[cy] = rows[cy].slice(0, cx); masks[cy] = masks[cy].slice(0, cx);
-    rows.length = cy + 1; masks.length = cy + 1;
+    clearRow(cy, cx);
+    for (let r = cy + 1; r < windowBottom(); r++) clearRow(r);
   }
   // CALL -868: clear from the cursor to the end of the row.
-  function clearToEol() { rows[cy] = rows[cy].slice(0, cx); masks[cy] = masks[cy].slice(0, cx); }
+  function clearToEol() { clearRow(cy, cx); }
+  // A text row as text and a mask of "0" normal, "1" inverse, "2" flash.
+  function readRow(row, page) {
+    let text = "", mask = "";
+    const a = textRow(row, page);
+    for (let k = 0; k < WIDTH; k++) { const [ch, bit] = decode(ram[a + k]); text += ch; mask += bit; }
+    return { text, mask };
+  }
+  // Trailing normal spaces are no part of what a row says.
+  const trimRow = ({ text, mask }) => {
+    let n = text.length;
+    while (n > 0 && text[n - 1] === " " && mask[n - 1] === "0") n--;
+    return { text: text.slice(0, n), mask: mask.slice(0, n) };
+  };
 
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const CLASSES = { 1: "inverse", 2: "inverse flash" };
@@ -176,27 +208,61 @@ export function createBasic({
   }
   // The page shows three parts: the rows above the cursor (text), the cursor
   // row with the prompt and the typing on it (prompt; null while a program
-  // runs, when row is that row's text), and any rows below it (below).
+  // runs, when row is that row's text), and the rows below it (below).
+  // Text page 2 shows instead when the switches say so.
   function screen() {
-    const hasBelow = cy < rows.length - 1;
-    const from = hasBelow ? screenTop() : 0;
-    const html = (a, b) => rows.slice(a, b).map((r, k) => renderRowHtml(r, masks[a + k])).join("\n");
-    const before = rows[cy].slice(0, cx), beforeMask = masks[cy].slice(0, cx);
+    const page = display.page2 && !display.graphics ? 2 : 1;
+    const all = Array.from({ length: ROWS }, (_, r) => trimRow(readRow(r, page)));
+    const html = (list) => list.map((r) => renderRowHtml(r.text, r.mask)).join("\n");
+    const here = readRow(cy, page);
+    const before = { text: here.text.slice(0, cx), mask: here.mask.slice(0, cx) };
+    let last = ROWS;
+    while (last > cy + 1 && !all[last - 1].text) last--;
+    const below = all.slice(cy + 1, last);
     const tail = { ready: promptChar(), input: inputPrompt, get: "" }[mode];
     return {
-      text: rows.slice(from, cy).join("\n"),
-      html: html(from, cy),
-      prompt: mode === "running" ? null : before + tail,
-      promptHtml: mode === "running" ? renderRowHtml(rows[cy], masks[cy]) : renderRowHtml(before, beforeMask) + esc(tail),
-      row: rows[cy],
-      below: rows.slice(cy + 1).join("\n"),
-      belowHtml: hasBelow ? html(cy + 1, rows.length) : "",
-      graphics: !display.graphics ? null : display.hires
-        ? { mode: "hires", mixed: display.mixed, pixels: hires[display.page2 ? 1 : 0],
-            high: hiBits[display.page2 ? 1 : 0], version: gfxVersion }
-        : { mode: "lores", mixed: display.mixed, pixels: lores, version: gfxVersion },
+      text: all.slice(0, cy).map((r) => r.text).join("\n"),
+      html: html(all.slice(0, cy)),
+      prompt: mode === "running" ? null : before.text + tail,
+      promptHtml: mode === "running" ? renderRowHtml(all[cy].text, all[cy].mask) : renderRowHtml(before.text, before.mask) + esc(tail),
+      row: all[cy].text,
+      below: below.map((r) => r.text).join("\n"),
+      belowHtml: html(below),
+      graphics: display.graphics ? graphics() : null,
     };
   }
+  // What the graphics show, from display memory.
+  let graphicsCache = null;
+  function graphics() {
+    const page = display.page2 ? 2 : 1;
+    const key = `${gfxVersion} ${page} ${display.hires} ${display.mixed}`;
+    if (graphicsCache?.key === key) return graphicsCache.value;
+    let value;
+    if (!display.hires) {
+      const pixels = new Uint8Array(40 * 48);
+      for (let by = 0; by < 48; by++) {
+        const a = textRow(by >> 1, page);
+        for (let bx = 0; bx < 40; bx++) pixels[by * 40 + bx] = by & 1 ? ram[a + bx] >> 4 : ram[a + bx] & 15;
+      }
+      value = { mode: "lores", mixed: display.mixed, pixels, version: gfxVersion };
+    } else {
+      const pixels = new Uint8Array(280 * 192), high = new Uint8Array(40 * 192);
+      for (let y = 0; y < 192; y++) {
+        const a = hiresRow(y, page);
+        for (let b = 0; b < 40; b++) {
+          const byte = ram[a + b];
+          high[y * 40 + b] = byte >> 7;
+          for (let k = 0; k < 7; k++) pixels[y * 280 + b * 7 + k] = (byte >> k) & 1;
+        }
+      }
+      value = { mode: "hires", mixed: display.mixed, pixels, high, version: gfxVersion };
+    }
+    graphicsCache = { key, value };
+    return value;
+  }
+  ram[35] = ROWS;
+  clearScreen();
+  if (initial) { write(initial, "0"); newline(); }
 
   // --- Program, variables and the pretend disk ------------------------------------
   const program = new Map();
@@ -337,6 +403,7 @@ export function createBasic({
   let getTarget = null;          // GET's variable while waiting for a key
   let pendingOut = [];           // [{ ch, inv }] when SPEED < 255
   let timer = null;
+  let paceAnchor = null;         // with pace: performance.now() when vtime was 0
 
   function formatError(message, lineNo = null) {
     if (/^(FILE |DISK |WRITE )/.test(message)) return `\n${message}`;
@@ -393,12 +460,23 @@ export function createBasic({
       }
     }
     const sliceStart = vtime;
+    // With pace, the machine's time keeps to the clock: a slice runs until it
+    // is 16 ms ahead of it, so drawing the page between slices costs nothing.
+    // A program over 0.25 s behind (it waited for INPUT, or the tab slept)
+    // starts again from now rather than racing to catch up.
+    let paceUntil = Infinity;
+    if (pace) {
+      const now = performance.now();
+      if (paceAnchor === null || now - paceAnchor - vtime > 250) paceAnchor = now - vtime;
+      paceUntil = now - paceAnchor + 16;
+    }
     try {
       for (let budget = SLICE; mode === "running" && budget > 0; budget--) {
-        // About a millisecond a statement, as Applesoft took; a slice with sound
-        // stops after 50 ms of it, so the page can keep the sound in time.
+        // About a millisecond a statement, as Applesoft took. Without pace, a
+        // slice with sound stops after 50 ms of it, so the page can keep the
+        // sound in time.
+        if (vtime >= paceUntil || (clicks.length && vtime - sliceStart >= 50)) break;
         vtime += 1;
-        if (clicks.length && vtime - sliceStart > 50) break;
         const line = code[pc.li];
         if (!line) { stop(); break; }
         if (pc.si >= line.statements.length) { pc = { li: pc.li + 1, si: 0 }; continue; }
@@ -419,7 +497,8 @@ export function createBasic({
       freshLine();
       stop(formatError(e.message, current));
     }
-    const wait = flushClicks();
+    let wait = flushClicks();
+    if (pace) wait = Math.max(wait, vtime - (performance.now() - paceAnchor));
     if (mode === "running") schedule(wait);
     update();
   }
@@ -462,7 +541,7 @@ export function createBasic({
       ATN: (x) => Math.atan(num(x)), EXP: (x) => checkNum(Math.exp(num(x))),
       LOG: (x) => (num(x) <= 0 ? fail("ILLEGAL QUANTITY") : Math.log(x)),
       POS: () => cx, FRE: () => 35000,
-      SCRN: (x, y) => lores[blockAt(num(x), num(y))],
+      SCRN: (x, y) => { const [a, high] = blockAt(num(x), num(y)); return high ? ram[a] >> 4 : ram[a] & 15; },
       PEEK: (a) => readMemory(address(num(a))),
       PDL: (n) => {
         n = Math.floor(num(n));
@@ -689,19 +768,26 @@ export function createBasic({
       case "INVERSE": video = "1"; return end(p);
       case "FLASH": video = "2"; return end(p);
       case "NORMAL": video = "0"; return end(p);
-      case "TEXT": end(p); screenOp(() => setDisplay({ graphics: false, page2: false })); return;
+      case "TEXT": end(p); screenOp(() => { ram[34] = 0; setDisplay({ graphics: false, page2: false }); cy = 23; cx = 0; }); return;
       case "GR":
         end(p);
         plotColor = 0;
-        screenOp(() => { lores.fill(0); setDisplay({ graphics: true, mixed: true, page2: false, hires: false }); });
+        screenOp(() => {
+          // GR clears the top 20 rows to black and keeps text to the bottom 4.
+          for (let r = 0; r < 20; r++) ram.fill(0, textRow(r), textRow(r) + WIDTH);
+          ram[34] = 20;
+          if (cy < 20) { cy = 23; cx = 0; }
+          setDisplay({ graphics: true, mixed: true, page2: false, hires: false });
+        });
         return;
       case "HGR": case "HGR2": {
         end(p);
-        const page = word === "HGR" ? 0 : 1;
+        const page = word === "HGR" ? 1 : 2;
         hpage = page;
         screenOp(() => {
-          hires[page].fill(0); hiBits[page].fill(0);
-          setDisplay({ graphics: true, mixed: page === 0, page2: page === 1, hires: true });
+          ram.fill(0, hiresRow(0, page), hiresRow(0, page) + 0x2000);
+          if (page === 1) { ram[34] = 20; if (cy < 20) { cy = 23; cx = 0; } }
+          setDisplay({ graphics: true, mixed: page === 1, page2: page === 2, hires: true });
         });
         return;
       }
@@ -897,15 +983,19 @@ export function createBasic({
   }
   const end = (p) => { if (!p.done()) fail("SYNTAX"); };
 
-  // The index of block (x, y), x 0-39 and y 0-47.
+  // Where block (x, y) is, x 0-39 and y 0-47: the text page byte, and whether
+  // it is the byte's high nibble (odd y) or low one.
   function blockAt(x, y) {
     x = Math.floor(x); y = Math.floor(y);
     if (x < 0 || x > 39 || y < 0 || y > 47) fail("ILLEGAL QUANTITY");
-    return y * 40 + x;
+    return [textRow(y >> 1) + x, y & 1];
   }
   function plot(cells) {
     const c = plotColor;
-    screenOp(() => { for (const k of cells) lores[k] = c; gfxVersion++; });
+    screenOp(() => {
+      for (const [a, high] of cells) ram[a] = high ? (ram[a] & 0x0f) | (c << 4) : (ram[a] & 0xf0) | c;
+      gfxVersion++;
+    });
   }
 
   // The dots from a to b, b included and a not, as HPLOT ... TO draws them.
@@ -927,13 +1017,13 @@ export function createBasic({
   function hplot(page, x, y, c) {
     const bits = c & 3;
     const lit = bits === 3 || (bits === 1 && x % 2 === 1) || (bits === 2 && x % 2 === 0);
-    hires[page][y * 280 + x] = lit ? 1 : 0;
-    hiBits[page][y * 40 + Math.floor(x / 7)] = c >= 4 ? 1 : 0;
+    const a = hiresRow(y, page) + Math.floor(x / 7), bit = 1 << (x % 7);
+    ram[a] = ((lit ? ram[a] | bit : ram[a] & ~bit) & 0x7f) | (c >= 4 ? 0x80 : 0);
   }
 
   // --- Memory: PEEK, POKE and the soft switches ----------------------------------
-  // Plain RAM, except the I/O page ($C000-$C0FF) and the cursor position (36, 37).
-  const ram = new Uint8Array(65536);
+  // RAM (with the screen in it, above), except the I/O page ($C000-$C0FF) and
+  // the cursor position (36, 37).
   let kbd = 0;                   // keyboard latch: the last key, + 128 until read
   let clicks = [], vtime = 0;    // speaker clicks, in ms of the machine's time
   function address(a) {
@@ -960,12 +1050,14 @@ export function createBasic({
     const v = io(a);
     if (v !== undefined) return v;
     if (a === 36) return cx;
-    if (a === 37) return cy - screenTop();
+    if (a === 37) return cy;
     return ram[a];
   }
   function writeMemory(a, v) {
     if (io(a) !== undefined) return;
     if (a === 36) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
+    if (a === 37) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
+    if (inDisplayMemory(a)) { screenOp(() => { ram[a] = v; gfxVersion++; }); return; }
     ram[a] = v;
   }
   // A key pressed while a program runs: it waits in the latch for PEEK or GET.
@@ -1213,20 +1305,15 @@ export function createBasic({
 
   function reset(screenText = "") {
     stop();
-    lores.fill(0); plotColor = 0;
-    for (const page of [0, 1]) { hires[page].fill(0); hiBits[page].fill(0); }
-    hcolor = 3; hpage = 0; lastPoint = null; kbd = 0; clicks = []; ram.fill(0);
+    plotColor = 0; hcolor = 3; hpage = 1; lastPoint = null; kbd = 0; clicks = [];
+    ram.fill(0); ram[35] = ROWS;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
     speed = 255;
     volume = 254;
     monCommands = false;
     clearScreen();
-    if (screenText) {
-      rows.splice(0, rows.length, ...screenText.split("\n"), "");
-      masks.splice(0, masks.length, ...rows.map((r) => "0".repeat(r.length)));
-      cy = rows.length - 1;
-    }
+    if (screenText) { write(screenText, "0"); newline(); }
     variables = new Map();
     loadFile("HELLO");
     update();

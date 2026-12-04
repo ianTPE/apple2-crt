@@ -163,17 +163,27 @@ their 7-dot byte half a dot right; so a green dot at an even X doesn't show.
 | `PEEK(-16384)`, `POKE -16368,0` | the last key pressed (+ 128 until cleared), and clear it |
 | `POKE -16304,0` … `-16297,0` | graphics / text, full screen / mixed, page 1 / 2, lo-res / hi-res |
 | `PEEK(-16287)`, `PEEK(-16286)` | paddle buttons: 128 when pressed |
-| `PEEK(36)`, `PEEK(37)`, `POKE 36,X` | the cursor's column and row |
+| `PEEK(36)`, `PEEK(37)`, `POKE 36,X`, `POKE 37,Y` | the cursor's column and row |
+| `POKE 34,T`, `POKE 35,B` | the text window: rows T to B − 1 scroll, the rest stay |
+| 1024–2047 (2048–3071) | text page 1 (2): a byte a character; 128 + code normal, 64 + flashing, 0 + inverse |
+| 8192–16383 (16384–24575) | hi-res page 1 (2): 7 dots a byte, the high bit shifting them |
+
+The screen is that memory, as on the machine: `PRINT`, `PLOT` and `HPLOT`
+write there, and `POKE 1024,193` puts an A in the top left corner. The rows
+are interleaved the Apple way: row 1 starts at 1152, row 8 at 1064. Lo-res
+graphics use the text page too, so text printed in the graphics area shows as
+coloured blocks, and after `GR` then `TEXT` the blocks show as characters until
+`HOME`. The screen keeps 24 rows; what scrolls off the top is gone.
 
 `PDL(0)` and `PDL(1)` are the game paddles, 0–255: here the pointer's position
 across and down the window. Button 0 is the mouse button or left Alt, button 1
 right Alt. Keys pressed while a program runs wait for `PEEK(-16384)` or `GET`.
 
-Sound keeps the old pace: each statement counts as about a millisecond of the
-machine's time, the clicks are played at those times, and a program making
-sound waits for its sound to catch up, so tones have the right pitch and
-length. (Browsers play sound only after a click or key on the page.) Without
-sound, programs run as fast as the browser can.
+Programs run at the old pace: each statement takes about a millisecond, so
+`FOR I = 1 TO 3000: NEXT` waits about 3 seconds, and games and animations
+timed with empty loops move as they did. Speaker clicks are played at the
+machine's times, so tones have the right pitch and length. (Browsers play
+sound only after a click or key on the page.)
 Not there yet: shape tables (`DRAW`, `XDRAW`) and machine code (`CALL` knows
 only the few ROM addresses above).
 

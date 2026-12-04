@@ -88,8 +88,8 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=c1acde2ac8",
-      "./disk.js": "./disk.js?v=c1acde2ac8",
+      "./basic.js": "./basic.js?v=6dd1878674",
+      "./disk.js": "./disk.js?v=6dd1878674",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -1012,6 +1012,7 @@
       bell: speakerBeep,
       speaker: speakerClicks,
       paddles: () => ({ paddle: [pad.x, pad.y, 0, 0], buttons: [pad.mouse || pad.leftAlt, pad.rightAlt, false] }),
+      pace: true,   // programs run at the machine's speed: about a millisecond a statement
     });
 
     // PEEK(-16336) clicks the speaker. The BASIC times each click in the

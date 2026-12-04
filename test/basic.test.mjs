@@ -5,12 +5,14 @@ import { createBasic } from "../basic.js";
 
 const settle = (b) => new Promise((r) => { const t = () => (b.mode === "running" ? setTimeout(t, 0) : r()); t(); });
 
-// Type lines one after another, waiting for each program step; return the screen text.
+// Type lines one after another, waiting for each program step; return all
+// that was printed (the screen keeps only the last 24 rows).
 async function session(lines) {
-  const b = createBasic({});
+  let printed = "";
+  const b = createBasic({ log: (ch) => { printed += ch; } });
   for (const line of lines) { await settle(b); b.submit(line); }
   await settle(b);
-  return { b, text: b.screen().text };
+  return { b, text: printed.replace(/\n$/, "") };
 }
 
 test("expressions and PRINT separators", async () => {
@@ -50,14 +52,15 @@ test("INPUT waits and Ctrl-C breaks a loop", async () => {
 });
 
 test("long lines wrap at 40 columns without blank rows", async () => {
-  const { text } = await session(['PRINT "' + "X".repeat(40) + '"', 'PRINT "' + "Y".repeat(45) + '"']);
+  const { b } = await session(['PRINT "' + "X".repeat(40) + '"', 'PRINT "' + "Y".repeat(45) + '"']);
+  const text = b.screen().text;
   assert.match(text, /\nX{40}\n\]PRINT/);   // no blank row after a full one
   assert.match(text, /\nY{40}\nY{5}$/);
 });
 
 test("PR#6 and HELLO print the Jan 1, 1983 DOS 3.3 System Master screen", async () => {
-  const { b, text } = await session(["PR#6"]);
-  assert.equal(text, [
+  const { b } = await session(["PR#6"]);
+  assert.equal(b.screen().text, [
     "",
     "               APPLE II",
     "",
@@ -200,7 +203,7 @@ test("VTAB and HTAB overwrite the screen; INPUT shows the rows below", async () 
   const s = b.screen();
   assert.equal(s.text, "\nROX2");
   assert.equal(s.prompt, "NAME? ");
-  assert.equal(s.below, "\n         ROW5\n"); // and the row PRINT moved on to
+  assert.equal(s.below, "\n         ROW5");
 });
 
 test("GET takes single keys without Enter; FLASH marks its text", async () => {
@@ -216,13 +219,13 @@ test("GET takes single keys without Enter; FLASH marks its text", async () => {
 
 test("GR, COLOR=, PLOT, HLIN, VLIN, SCRN and TEXT", async () => {
   const { b, text } = await session([
-    "NEW", "10 GR", "20 COLOR= 13: PLOT 3,4", "30 COLOR= 6: HLIN 10,12 AT 47", "40 COLOR= 17: VLIN 5,1 AT 39",
-    '50 PRINT SCRN(3,4);" ";SCRN(11,47);" ";SCRN(39,3);" ";SCRN(0,0)', "60 PLOT 40,0", "RUN",
+    "NEW", "10 GR", "20 COLOR= 13: PLOT 3,4", "30 COLOR= 6: HLIN 10,12 AT 39", "40 COLOR= 17: VLIN 5,1 AT 39",
+    '50 PRINT SCRN(3,4);" ";SCRN(11,39);" ";SCRN(39,3);" ";SCRN(0,0)', "60 PLOT 40,0", "RUN",
   ]);
   assert.match(text, /\n13 6 1 0\n\?ILLEGAL QUANTITY ERROR IN 60/);
   const g = b.screen().graphics;
   assert.equal(g.pixels[4 * 40 + 3], 13);
-  assert.deepEqual([...g.pixels.slice(47 * 40 + 10, 47 * 40 + 13)], [6, 6, 6]);
+  assert.deepEqual([...g.pixels.slice(39 * 40 + 10, 39 * 40 + 13)], [6, 6, 6]);
   b.submit("TEXT");
   await settle(b);
   assert.equal(b.screen().graphics, null);
@@ -271,4 +274,36 @@ test("PEEK, POKE, the keyboard latch, the speaker and the paddles", async () => 
 test("VERSION names the copy of the page (LOCAL without ?v=)", async () => {
   const { text } = await session(["VERSION"]);
   assert.match(text, /\]VERSION\nAPPLE \]\[ CRT  VERSION LOCAL$/);
+});
+
+test("the text page is memory: POKE shows, PRINT and HOME change PEEK", async () => {
+  const { b, text } = await session([
+    "HOME", "POKE 1024,193: POKE 1025,1: POKE 1026,65", "PRINT PEEK(1024)",
+  ]);
+  assert.match(b.screen().text, /^AAA/);                         // normal A, inverse A, flashing A
+  assert.match(b.screen().html, /^A<span class="inverse">A<\/span><span class="inverse flash">A<\/span>/);
+  assert.match(text, /\n193$/);
+  b.submit("HOME: P = PEEK(1024): Q = PEEK(1152): VTAB 5: PRINT P;\" \";Q"); await settle(b);
+  assert.match(b.screen().text, /\n160 160$/);                   // HOME blanked rows 0 (1024) and 1 (1152)
+});
+
+test("the hi-res page is memory: HPLOT shows in PEEK, POKE shows on screen", async () => {
+  const { b, text } = await session([
+    "NEW", "10 HGR: HPLOT 0,1: HPLOT 6,0", "20 POKE 8192 + 40,129", "30 PRINT PEEK(9216);\" \";PEEK(8192)", "RUN",
+  ]);
+  assert.match(text, /\n1 64$/);                                 // y = 1 is at $2400; x = 6 is bit 6
+  const g = b.screen().graphics;
+  assert.equal(g.pixels[64 * 280], 1);                           // $2028 is the row y = 64
+  assert.equal(g.high[64 * 40], 1);
+});
+
+test("with pace, a program keeps the machine's time: about a millisecond a statement", async () => {
+  const b = createBasic({ pace: true });
+  b.bootHello();                                                 // runs HELLO at once, paced or not
+  assert.match(b.screen().text, /BE SURE CAPS LOCK IS DOWN/);
+  const t0 = performance.now();
+  b.submit("FOR I = 1 TO 150: NEXT");
+  await settle(b);
+  const ms = performance.now() - t0;
+  assert.ok(ms > 130 && ms < 500, `${ms} ms`);                    // 151 statements: NEXT is one a time round
 });
