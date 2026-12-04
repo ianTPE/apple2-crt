@@ -1,8 +1,8 @@
-# Green Screen BASIC
+# Apple ][ CRT
 
 [English](README.md)
 
-在瀏覽器裡的曲面綠色磷光 CRT 上，跑一個 70 年代末風格的 BASIC。
+在瀏覽器裡的曲面綠色磷光 CRT 上，跑一個 Apple ][ 風格的 BASIC。
 螢幕上是真的 HTML 表單（打字、選取、焦點、游標都是瀏覽器原生的），
 用 [html-in-canvas](https://github.com/WICG/html-in-canvas) 畫進 WebGPU 材質，
 再用 three.js 貼到微微鼓起的玻璃面板上。點在曲面上也會點到正確的字。

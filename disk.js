@@ -7,7 +7,7 @@ export const DISK = {
     program: `
 10 HOME
 20 FOR I = 1 TO 5
-30 PRINT "HELLO FROM GREEN SCREEN BASIC"
+30 PRINT "HELLO FROM APPLE II"
 40 NEXT I
 `,
   },

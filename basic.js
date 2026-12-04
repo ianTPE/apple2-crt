@@ -1,4 +1,4 @@
-// Green Screen BASIC: a small BASIC for a 40-column text screen, in the style of
+// Apple ][ CRT: a small BASIC for a 40-column text screen, in the style of
 // the late-70s home computers' ROM BASICs: line-numbered programs, a "]" prompt,
 // INPUT that waits for the user, a pretend disk with CATALOG / LOAD / RUN / SAVE,
 // and Ctrl-C to stop a running program. The games on the disk were written for
@@ -15,7 +15,7 @@
 import { DISK } from "./disk.js";
 
 const WIDTH = 40, MAX_LINES = 200, SLICE = 2000;
-const STORE = "green-screen-basic-disk";
+const STORE = "apple2-crt-disk";
 
 class BasicError extends Error {}
 const fail = (message) => { throw new BasicError(message); };

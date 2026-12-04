@@ -1,4 +1,4 @@
-"""Build dot5x7.woff2, Green Screen BASIC's dot-matrix font.
+"""Build dot5x7.woff2, Apple ][ CRT's dot-matrix font.
 
 A 5 x 7 dot glyph in a 7 x 8 dot cell, like the character generators of late-70s
 home computers: 40 columns x 24 rows of these make a 280 x 192 dot text screen.

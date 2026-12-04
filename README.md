@@ -1,8 +1,8 @@
-# Green Screen BASIC
+# Apple ][ CRT
 
 [繁體中文](README.zh-TW.md)
 
-A late-70s style BASIC running on a curved green-phosphor CRT in the browser.
+An Apple ][-style BASIC running on a curved green-phosphor CRT in the browser.
 The screen is a real HTML form (typing, selection, focus and the caret are the
 browser's own), drawn into a WebGPU texture with
 [html-in-canvas](https://github.com/WICG/html-in-canvas) and bent onto a
