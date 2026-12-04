@@ -32,10 +32,15 @@
       white-space: pre-wrap; word-break: break-all; font: inherit; }
     #banner:not([hidden]) + #transcript { max-height: calc(768px - 2lh); }
     /* GR: the top 40 of 48 block rows (20 text rows) over the 4 rows of text left
-       below. Each block is 7 x 4 dots; the canvas has a column per half dot and a
-       row per CSS px, so it can draw the scanline gaps as the font does. */
+       below. Each block is 7 x 4 dots; the picture has a column per half dot and a
+       row per CSS px, so it can draw the scanline gaps as the font does. It is an
+       <img>: html-in-canvas draws a <canvas> nested in the form scaled and cropped. */
     #lores { display: block; flex-shrink: 0; width: 1120px; height: 640px; image-rendering: pixelated; }
     #lores[hidden] { display: none; }
+    /* Full-screen graphics (HGR2, or POKE -16302,0) cover the text as well. */
+    #screen { position: relative; }
+    #screen.full-graphics #lores { position: absolute; top: 96px; left: 80px; z-index: 1; }
+    #screen.full-graphics #cursor { visibility: hidden; }
     /* Rows under the cursor, when VTAB has moved it up the screen. */
     #below { margin: 0; white-space: pre; font: inherit; }
     #below:empty { display: none; }
@@ -101,7 +106,7 @@
 
   <form id="screen" class="running" autocomplete="off">
     <div id="banner" hidden>APPLE ][</div>
-    <canvas id="lores" width="560" height="640" hidden aria-hidden="true"></canvas>
+    <img id="lores" hidden alt="" aria-hidden="true">
     <pre id="transcript" role="log" aria-label="Terminal output"></pre>
     <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
     <pre id="below" aria-hidden="true"></pre>
@@ -806,32 +811,66 @@
     const transcript = document.querySelector("#transcript");
     const below = document.querySelector("#below");
     const lores = document.querySelector("#lores");
+    const loresCanvas = document.createElement("canvas"); // drawn here, shown in the <img>
+    loresCanvas.width = 560;
 
     // The Monitor II shows no colour. The Apple II sends each lo-res colour as a
     // 4-bit pattern repeated along the row, a bit per half dot, so on a green
     // screen the 16 colours come out as 16 textures of stripes: black (0) dark,
     // white (15) solid, grey (5, 10) every other half dot, the rest in between.
-    let loresDrawn = -1;
+    // Hi-res is a dot per bit, each two half dots wide, shifted half a dot right
+    // where the byte's high bit is set. The canvas has a column per half dot and
+    // a row per CSS px, 4 to a dot row, the last left dark as the font's gap.
+    let graphicsDrawn = "";
     function showGraphics(graphics, belowRows = 0) {
       lores.hidden = !graphics;
+      form.classList.toggle("full-graphics", Boolean(graphics && !graphics.mixed));
       // Mixed mode: 4 rows of text, the cursor's row and any below it included.
-      transcript.style.maxHeight = graphics ? `calc(${Math.max(0, 3 - belowRows)} * 1lh)` : "";
-      if (!graphics || graphics.version === loresDrawn) return;
-      loresDrawn = graphics.version;
-      const ctx = lores.getContext("2d");
-      const image = ctx.createImageData(lores.width, lores.height);
-      const data = image.data;
-      for (let y = 0; y < lores.height; y++) {
-        const by = y >> 4, gap = (y & 3) === 3; // 16 px a block row, 1 px gap a dot row
-        for (let x = 0; x < lores.width; x++) {
-          const color = graphics.pixels[by * 40 + Math.floor(x / 14)];
-          const lit = !gap && (color >> (x & 3)) & 1;
-          const k = (y * lores.width + x) * 4;
+      transcript.style.maxHeight = graphics?.mixed ? `calc(${Math.max(0, 3 - belowRows)} * 1lh)` : "";
+      if (!graphics) return;
+      const height = (graphics.mixed ? 160 : 192) * 4;
+      lores.style.height = `${height}px`;
+      const drawn = `${graphics.version} ${graphics.mode} ${height}`;
+      if (drawn === graphicsDrawn) return;
+      graphicsDrawn = drawn;
+      // At most one picture a frame, however often a program plots.
+      pendingGraphics = graphics;
+      graphicsFrame ||= requestAnimationFrame(() => {
+        graphicsFrame = 0;
+        drawGraphics(pendingGraphics, height);
+      });
+    }
+    let pendingGraphics = null, graphicsFrame = 0;
+    function drawGraphics(graphics, height) {
+      if (loresCanvas.height !== height) loresCanvas.height = height;
+      const ctx = loresCanvas.getContext("2d");
+      const image = ctx.createImageData(loresCanvas.width, loresCanvas.height);
+      const data = image.data, row = new Uint8Array(loresCanvas.width);
+      for (let y = 0; y < loresCanvas.height; y++) {
+        row.fill(0);
+        if ((y & 3) !== 3) {
+          if (graphics.mode === "lores") {
+            const by = y >> 4; // 16 px a block row
+            for (let x = 0; x < row.length; x++) row[x] = (graphics.pixels[by * 40 + Math.floor(x / 14)] >> (x & 3)) & 1;
+          } else {
+            const dy = y >> 2;
+            for (let x = 0; x < 280; x++) {
+              if (!graphics.pixels[dy * 280 + x]) continue;
+              const h = 2 * x + graphics.high[dy * 40 + Math.floor(x / 7)];
+              row[h] = 1;
+              if (h + 1 < row.length) row[h + 1] = 1;
+            }
+          }
+        }
+        for (let x = 0; x < row.length; x++) {
+          const k = (y * row.length + x) * 4, lit = row[x];
           data[k] = lit ? 0x41 : 0x02; data[k + 1] = lit ? 0xff : 0x0a; data[k + 2] = lit ? 0x5f : 0x04; data[k + 3] = 255;
         }
       }
       ctx.putImageData(image, 0, 0);
+      lores.src = loresCanvas.toDataURL();
     }
+
     const label = input.closest("label");
     let booting = false, bootTimers = [], bootAudioNodes = [], audioCtx = null;
 
@@ -969,7 +1008,73 @@
       clear: () => { banner.hidden = true; },
       reboot: () => boot({ cold: false, sound: true }),
       bell: speakerBeep,
+      speaker: speakerClicks,
+      paddles: () => ({ paddle: [pad.x, pad.y, 0, 0], buttons: [pad.mouse || pad.leftAlt, pad.rightAlt, false] }),
     });
+
+    // PEEK(-16336) clicks the speaker. The BASIC times each click in the
+    // machine's milliseconds; here they become a square wave, scheduled from a
+    // base time so the pitch holds, and the BASIC waits while the sound is
+    // more than 0.1 s ahead, so a program with sound runs at the old pace.
+    let speakerBase = null, speakerNodes = [];
+    function speakerClicks(times) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return 0;
+      audioCtx ??= new Ctx();
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      // Not allowed to play yet (no click or key so far): no sound, and no waiting.
+      if (audioCtx.state !== "running") return 0;
+      const now = audioCtx.currentTime, rate = audioCtx.sampleRate;
+      if (speakerBase === null || speakerBase + times[0] / 1000 < now + 0.02) speakerBase = now + 0.05 - times[0] / 1000;
+      // A gap of over 50 ms ends a run of clicks; each run is one buffer.
+      let first = 0;
+      for (let k = 1; k <= times.length; k++) {
+        if (k < times.length && times[k] - times[k - 1] <= 50) continue;
+        const run = times.slice(first, k);
+        first = k;
+        const length = Math.ceil(((run.at(-1) - run[0]) / 1000 + 0.012) * rate);
+        const buffer = audioCtx.createBuffer(1, length, rate);
+        const samples = buffer.getChannelData(0);
+        let level = 0.06, next = 1;
+        for (let i = 0; i < length; i++) {
+          const t = run[0] + (i / rate) * 1000;
+          while (next < run.length && run[next] <= t) { level = -level; next++; }
+          samples[i] = level * Math.min(1, (length - i) / 96); // no click at the end
+        }
+        const source = audioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioCtx.destination);
+        source.start(speakerBase + run[0] / 1000);
+        source.onended = () => { speakerNodes = speakerNodes.filter((n) => n !== source); };
+        speakerNodes.push(source);
+      }
+      const ahead = speakerBase + times.at(-1) / 1000 - now;
+      return Math.max(0, Math.round((ahead - 0.1) * 1000));
+    }
+    function silenceSpeaker() {
+      for (const node of speakerNodes) { try { node.stop(); } catch {} }
+      speakerNodes = [];
+      speakerBase = null;
+    }
+
+    // The game paddles: the pointer across and down the window gives PDL(0) and
+    // PDL(1), 0-255; the mouse button or left Alt is button 0 (Open Apple),
+    // right Alt button 1 (Solid Apple), for PEEK(-16287) and PEEK(-16286).
+    const pad = { x: 0, y: 0, mouse: false, leftAlt: false, rightAlt: false };
+    window.addEventListener("pointermove", (e) => {
+      pad.x = (e.clientX / innerWidth) * 255; pad.y = (e.clientY / innerHeight) * 255;
+    }, { capture: true });
+    window.addEventListener("pointerdown", (e) => { if (e.button === 0) pad.mouse = true; }, { capture: true });
+    window.addEventListener("pointerup", (e) => { if (e.button === 0) pad.mouse = false; }, { capture: true });
+    for (const type of ["keydown", "keyup"]) {
+      window.addEventListener(type, (e) => {
+        if (e.code === "AltLeft") pad.leftAlt = type === "keydown";
+        else if (e.code === "AltRight") pad.rightAlt = type === "keydown";
+        else return;
+        if (basic.mode === "running") e.preventDefault(); // no menu bar while a game reads it
+      }, { capture: true });
+    }
+    window.addEventListener("blur", () => { pad.mouse = pad.leftAlt = pad.rightAlt = false; });
 
     // CHR$(7) / CALL -198: the Apple II speaker's ~1 kHz, 0.1 s beep.
     function speakerBeep() {
@@ -1003,6 +1108,7 @@
     function boot({ cold = true, sound = false } = {}) {
       clearBoot();
       basic.reset("");
+      silenceSpeaker();
       showGraphics(null);
       booting = true;
       input.value = "";
@@ -1075,6 +1181,7 @@
       if ((ctrlC || event.key === "Escape") && basic.mode !== "ready") {
         event.preventDefault();
         basic.interrupt();
+        silenceSpeaker();
         input.value = "";
         refresh();
       }
@@ -1083,14 +1190,15 @@
     // arrows and Delete give the codes the Apple IIe's keys did.
     const GET_KEYS = { Enter: "\r", ArrowLeft: "\b", ArrowRight: "\x15", ArrowUp: "\x0b", ArrowDown: "\n",
       Backspace: "\x7f", Delete: "\x7f", Tab: "\t" };
+    // While a program runs, a key waits in the keyboard latch for PEEK(-16384) or GET.
     input.addEventListener("keydown", event => {
-      if (basic.mode !== "get" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!["get", "running"].includes(basic.mode) || booting) return;
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
       const ch = event.key.length === 1 ? event.key : GET_KEYS[event.key];
       if (!ch) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      basic.key(ch);
-      refresh();
+      if (basic.mode === "get") { basic.key(ch); refresh(); } else basic.press(ch);
     });
     // Touch keyboards may send no usable key code; take the typed text instead.
     input.addEventListener("input", () => {

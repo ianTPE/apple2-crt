@@ -227,3 +227,43 @@ test("GR, COLOR=, PLOT, HLIN, VLIN, SCRN and TEXT", async () => {
   await settle(b);
   assert.equal(b.screen().graphics, null);
 });
+
+test("HGR, HCOLOR=, HPLOT ... TO, and the colour columns", async () => {
+  const { b } = await session([
+    "NEW", "10 HGR: HCOLOR= 3: HPLOT 0,0 TO 3,3", "20 HCOLOR= 1: HPLOT 10,5: HPLOT 11,5",
+    "30 HCOLOR= 6: HPLOT 20,7 TO 22,7", "40 HCOLOR= 3: HPLOT TO 22,9", "RUN",
+  ]);
+  const g = b.screen().graphics;
+  assert.equal(g.mode, "hires");
+  assert.equal(g.mixed, true);
+  for (let k = 0; k <= 3; k++) assert.equal(g.pixels[k * 280 + k], 1);       // the diagonal
+  assert.deepEqual([g.pixels[5 * 280 + 10], g.pixels[5 * 280 + 11]], [0, 1]); // green: odd columns only
+  assert.deepEqual([...g.pixels.slice(7 * 280 + 20, 7 * 280 + 23)], [1, 0, 1]); // blue: even columns only
+  assert.equal(g.high[7 * 40 + 2], 1);                                        // and the half-dot shift
+  assert.equal(g.pixels[9 * 280 + 22], 1);                                    // HPLOT TO goes on from there
+  b.submit("HGR2");
+  await settle(b);
+  assert.equal(b.screen().graphics.mixed, false);
+});
+
+test("PEEK, POKE, the keyboard latch, the speaker and the paddles", async () => {
+  const times = [];
+  const b = createBasic({
+    speaker: (clicks) => { times.push(...clicks); return 0; },
+    paddles: () => ({ paddle: [128, 300, 0, 0], buttons: [true, false, false] }),
+  });
+  const lines = [
+    "NEW", '10 POKE 768,42: PRINT PEEK(768);" ";PDL(0);" ";PDL(1);" ";PEEK(-16287);" ";PEEK(-16286)',
+    "20 FOR I = 1 TO 10: S = PEEK(-16336): NEXT", "30 K = PEEK(-16384): POKE -16368,0: PRINT K;\" \";PEEK(-16384)",
+    "40 GET A$: PRINT A$", "RUN",
+  ];
+  for (const line of lines) { await settle(b); b.submit(line); }
+  b.press("x"); // pressed while it runs: PEEK(-16384) sees it, then GET waits for another
+  await settle(b);
+  assert.equal(b.mode, "get");
+  b.key("q");
+  await settle(b);
+  assert.match(b.screen().text, /\n42 128 255 128 0\n216 88\nQ$/);
+  assert.equal(times.length, 10);
+  assert.ok(times.slice(1).every((t, k) => Math.abs(t - times[k] - 2.02) < 0.01)); // ~250 Hz
+});

@@ -7,6 +7,7 @@
 //   const basic = createBasic({ initial, update, clear });
 //   basic.submit(line)     // a typed line: a command, a program line, or INPUT's answer
 //   basic.key(ch)          // one key for GET
+//   basic.press(ch)        // a key pressed while a program runs (PEEK(-16384))
 //   basic.interrupt()      // Ctrl-C
 //   basic.screen()         // { text, prompt, row, below, ...Html }: prompt is null while a program runs
 //   basic.mode             // "ready" | "input" | "get" | "running"
@@ -79,6 +80,7 @@ function makeRandom(seed) {
 
 export function createBasic({
   initial = "", update = () => {}, clear = () => {}, reboot = null, bell = () => {},
+  speaker = null, paddles = () => ({ paddle: [0, 0, 0, 0], buttons: [false, false, false] }),
 } = {}) {
   // --- Screen ---------------------------------------------------------------
   // Rows of up to 40 characters, with the cursor at row cy, column cx. Output
@@ -100,7 +102,17 @@ export function createBasic({
   // Low-resolution graphics: 40 x 48 blocks of 16 colours. GR shows the top 40
   // block rows over the text, leaving 4 rows of text below ("mixed" mode).
   const lores = new Uint8Array(40 * 48);
-  let graphicsOn = false, loresVersion = 0, plotColor = 0;
+  let plotColor = 0;
+  // High-resolution graphics: two pages of 280 x 192 dots, a lit bit per dot,
+  // and per 7-dot byte the high bit that shifts its dots half a dot right
+  // (HCOLOR= 4-7). HGR shows page 1 mixed with text; HGR2 page 2, full screen.
+  const hires = [new Uint8Array(280 * 192), new Uint8Array(280 * 192)];
+  const hiBits = [new Uint8Array(40 * 192), new Uint8Array(40 * 192)];
+  let hcolor = 3, hpage = 0, lastPoint = null;
+  // The display soft switches ($C050-$C057), which GR, HGR, HGR2, TEXT and POKE set.
+  const display = { graphics: false, mixed: true, page2: false, hires: false };
+  let gfxVersion = 0;
+  const setDisplay = (changes) => { Object.assign(display, changes); gfxVersion++; };
 
   function lineFeed() {
     cy++; cx = 0;
@@ -176,7 +188,10 @@ export function createBasic({
       row: rows[cy],
       below: rows.slice(cy + 1).join("\n"),
       belowHtml: hasBelow ? html(cy + 1, rows.length) : "",
-      graphics: graphicsOn ? { pixels: lores, version: loresVersion } : null,
+      graphics: !display.graphics ? null : display.hires
+        ? { mode: "hires", mixed: display.mixed, pixels: hires[display.page2 ? 1 : 0],
+            high: hiBits[display.page2 ? 1 : 0], version: gfxVersion }
+        : { mode: "lores", mixed: display.mixed, pixels: lores, version: gfxVersion },
     };
   }
 
@@ -374,8 +389,13 @@ export function createBasic({
         return;
       }
     }
+    const sliceStart = vtime;
     try {
       for (let budget = SLICE; mode === "running" && budget > 0; budget--) {
+        // About a millisecond a statement, as Applesoft took; a slice with sound
+        // stops after 50 ms of it, so the page can keep the sound in time.
+        vtime += 1;
+        if (clicks.length && vtime - sliceStart > 50) break;
         const line = code[pc.li];
         if (!line) { stop(); break; }
         if (pc.si >= line.statements.length) { pc = { li: pc.li + 1, si: 0 }; continue; }
@@ -396,7 +416,8 @@ export function createBasic({
       freshLine();
       stop(formatError(e.message, current));
     }
-    if (mode === "running") schedule();
+    const wait = flushClicks();
+    if (mode === "running") schedule(wait);
     update();
   }
 
@@ -439,6 +460,12 @@ export function createBasic({
       LOG: (x) => (num(x) <= 0 ? fail("ILLEGAL QUANTITY") : Math.log(x)),
       POS: () => cx, FRE: () => 35000,
       SCRN: (x, y) => lores[blockAt(num(x), num(y))],
+      PEEK: (a) => readMemory(address(num(a))),
+      PDL: (n) => {
+        n = Math.floor(num(n));
+        if (n < 0 || n > 3) fail("ILLEGAL QUANTITY");
+        return Math.max(0, Math.min(255, Math.round(paddles().paddle[n] ?? 0)));
+      },
     };
 
     function expression() { return or(); }
@@ -552,7 +579,7 @@ export function createBasic({
   const KEYWORDS = new Set(["PRINT", "INPUT", "LET", "IF", "THEN", "GOTO", "GOSUB", "RETURN", "FOR", "TO", "STEP",
     "NEXT", "END", "STOP", "REM", "HOME", "HTAB", "VTAB", "INVERSE", "NORMAL", "FLASH", "TEXT", "SPEED", "CALL", "MOD",
     "DIM", "DATA", "READ", "RESTORE", "ON", "DEF", "FN", "GET",
-    "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT",
+    "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT", "HGR", "HGR2", "HCOLOR", "HPLOT", "POKE",
     "AND", "OR", "NOT", "TAB", "SPC", "CLEAR"]);
   const isKeyword = (word) => KEYWORDS.has(word);
 
@@ -659,12 +686,53 @@ export function createBasic({
       case "INVERSE": video = "1"; return end(p);
       case "FLASH": video = "2"; return end(p);
       case "NORMAL": video = "0"; return end(p);
-      case "TEXT": end(p); screenOp(() => { graphicsOn = false; }); return;
+      case "TEXT": end(p); screenOp(() => setDisplay({ graphics: false, page2: false })); return;
       case "GR":
         end(p);
         plotColor = 0;
-        screenOp(() => { lores.fill(0); graphicsOn = true; loresVersion++; });
+        screenOp(() => { lores.fill(0); setDisplay({ graphics: true, mixed: true, page2: false, hires: false }); });
         return;
+      case "HGR": case "HGR2": {
+        end(p);
+        const page = word === "HGR" ? 0 : 1;
+        hpage = page;
+        screenOp(() => {
+          hires[page].fill(0); hiBits[page].fill(0);
+          setDisplay({ graphics: true, mixed: page === 0, page2: page === 1, hires: true });
+        });
+        return;
+      }
+      case "HCOLOR": {
+        p.need("=");
+        const c = Math.floor(p.expression());
+        if (c < 0 || c > 7) fail("ILLEGAL QUANTITY");
+        hcolor = c;
+        return end(p);
+      }
+      case "HPLOT": {
+        const point = () => {
+          const x = Math.floor(p.expression()); p.need(","); const y = Math.floor(p.expression());
+          if (x < 0 || x > 279 || y < 0 || y > 191) fail("ILLEGAL QUANTITY");
+          return [x, y];
+        };
+        const dots = [];
+        let from;
+        if (p.peek("TO")) from = lastPoint ?? [0, 0];
+        else { from = point(); dots.push(from); }
+        while (p.take("TO")) { const to = point(); dots.push(...lineDots(from, to)); from = to; }
+        end(p);
+        lastPoint = from;
+        const c = hcolor, page = hpage;
+        screenOp(() => { for (const [x, y] of dots) hplot(page, x, y, c); gfxVersion++; });
+        return;
+      }
+      case "POKE": {
+        const a = address(p.expression()); p.need(",");
+        const v = Math.floor(p.expression()); end(p);
+        if (v < 0 || v > 255) fail("ILLEGAL QUANTITY");
+        writeMemory(a, v);
+        return;
+      }
       case "COLOR": {
         p.need("=");
         const c = Math.floor(p.expression());
@@ -810,6 +878,8 @@ export function createBasic({
       case "GET": {
         getTarget = p.target();
         end(p);
+        // A key already in the latch is taken at once.
+        if (kbd & 0x80) { const ch = String.fromCharCode(kbd & 0x7f); kbd &= 0x7f; setGet(ch); return; }
         mode = "get";
         return;
       }
@@ -832,7 +902,78 @@ export function createBasic({
   }
   function plot(cells) {
     const c = plotColor;
-    screenOp(() => { for (const k of cells) lores[k] = c; loresVersion++; });
+    screenOp(() => { for (const k of cells) lores[k] = c; gfxVersion++; });
+  }
+
+  // The dots from a to b, b included and a not, as HPLOT ... TO draws them.
+  function lineDots([x0, y0], [x1, y1]) {
+    const dots = [], dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy, x = x0, y = y0;
+    while (x !== x1 || y !== y1) {
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x += sx; }
+      if (e2 <= dx) { err += dx; y += sy; }
+      dots.push([x, y]);
+    }
+    return dots;
+  }
+  // One dot in HCOLOR c. Green and orange (1, 5) light only odd columns, violet
+  // and blue (2, 6) only even ones, as the colour patterns did; 4-7 also set the
+  // byte's high bit, shifting its dots half a dot.
+  function hplot(page, x, y, c) {
+    const bits = c & 3;
+    const lit = bits === 3 || (bits === 1 && x % 2 === 1) || (bits === 2 && x % 2 === 0);
+    hires[page][y * 280 + x] = lit ? 1 : 0;
+    hiBits[page][y * 40 + Math.floor(x / 7)] = c >= 4 ? 1 : 0;
+  }
+
+  // --- Memory: PEEK, POKE and the soft switches ----------------------------------
+  // Plain RAM, except the I/O page ($C000-$C0FF) and the cursor position (36, 37).
+  const ram = new Uint8Array(65536);
+  let kbd = 0;                   // keyboard latch: the last key, + 128 until read
+  let clicks = [], vtime = 0;    // speaker clicks, in ms of the machine's time
+  function address(a) {
+    a = Math.floor(a);
+    if (a < -65535 || a > 65535) fail("ILLEGAL QUANTITY");
+    return a < 0 ? a + 65536 : a;
+  }
+  // Reading or writing a soft switch does the same; undefined if a isn't one.
+  function io(a) {
+    if (a === 0xc000) return kbd;                            // -16384 keyboard
+    if (a === 0xc010) { kbd &= 0x7f; return kbd; }            // -16368 clear strobe
+    if (a === 0xc030) { clicks.push(vtime += 0.02); return 0; } // -16336 speaker
+    if (a >= 0xc050 && a <= 0xc057) {
+      const k = a - 0xc050;
+      screenOp(() => setDisplay([{ graphics: true }, { graphics: false }, { mixed: false }, { mixed: true },
+        { page2: false }, { page2: true }, { hires: false }, { hires: true }][k]));
+      return 0;
+    }
+    if (a >= 0xc061 && a <= 0xc063) return paddles().buttons[a - 0xc061] ? 128 : 0; // -16287 PB0...
+    if (a >= 0xc000 && a <= 0xc0ff) return 0;
+    return undefined;
+  }
+  function readMemory(a) {
+    const v = io(a);
+    if (v !== undefined) return v;
+    if (a === 36) return cx;
+    if (a === 37) return cy - screenTop();
+    return ram[a];
+  }
+  function writeMemory(a, v) {
+    if (io(a) !== undefined) return;
+    if (a === 36) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
+    ram[a] = v;
+  }
+  // A key pressed while a program runs: it waits in the latch for PEEK or GET.
+  function press(ch) { kbd = (ch.toUpperCase().charCodeAt(0) & 0x7f) | 0x80; }
+  // The clicks so far go to the page to be heard; it says how long to wait
+  // before running on, so a program with sound keeps the machine's pace.
+  function flushClicks() {
+    if (!clicks.length) return 0;
+    const wait = speaker?.(clicks) ?? 0;
+    clicks = [];
+    return wait;
   }
 
   // HTAB, VTAB, HOME and the like move the cursor; with SPEED= slowing the text
@@ -958,6 +1099,8 @@ export function createBasic({
           "SIN COS TAN ATN LOG EXP LEN VAL STR$",
           "LEFT$ RIGHT$ MID$ CHR$ ASC POS",
           "GR COLOR= PLOT HLIN VLIN SCRN TEXT",
+          "HGR HGR2 HCOLOR= HPLOT X,Y TO X,Y",
+          "PEEK POKE PDL   PEEK(-16336) CLICKS",
         ].join("\n") + "\n", false);
         return true;
     }
@@ -1032,15 +1175,19 @@ export function createBasic({
     slice();
   }
 
+  function setGet(ch) {
+    if (getTarget.name.endsWith("$")) getTarget.set(ch);
+    else if (/^\d$/.test(ch)) getTarget.set(Number(ch));
+    else fail("SYNTAX");
+  }
   // GET: one key, without Enter and without echo.
   function key(ch) {
     if (mode !== "get") return;
     ch = ch.toUpperCase();
+    kbd = ch.charCodeAt(0) & 0x7f;
     mode = "running";
     try {
-      if (getTarget.name.endsWith("$")) getTarget.set(ch);
-      else if (/^\d$/.test(ch)) getTarget.set(Number(ch));
-      else fail("SYNTAX");
+      setGet(ch);
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
       stop(formatError(e.message, current));
@@ -1058,7 +1205,10 @@ export function createBasic({
 
   function reset(screenText = "") {
     stop();
-    graphicsOn = false; lores.fill(0); loresVersion++; plotColor = 0;
+    lores.fill(0); plotColor = 0;
+    for (const page of [0, 1]) { hires[page].fill(0); hiBits[page].fill(0); }
+    hcolor = 3; hpage = 0; lastPoint = null; kbd = 0; clicks = []; ram.fill(0);
+    setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
     speed = 255;
     volume = 254;
@@ -1090,5 +1240,5 @@ export function createBasic({
   }
 
   loadFile("HELLO");
-  return { submit, key, interrupt, reset, bootHello, screen, get mode() { return mode; }, get dialect() { return dialect; } };
+  return { submit, key, press, interrupt, reset, bootHello, screen, get mode() { return mode; }, get dialect() { return dialect; } };
 }

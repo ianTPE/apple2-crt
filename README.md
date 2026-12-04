@@ -145,8 +145,36 @@ bottom), `COLOR=` 0–15, `PLOT X,Y`, `HLIN X1,X2 AT Y`, `VLIN Y1,Y2 AT X`,
 The Monitor II is green only, and shows the 16 colours as the real one did:
 each colour's 4-bit pattern repeats along the row a bit per half dot, so they
 come out as 16 textures of stripes, from black (0) through grey (5, 10) to
-solid (15). Not there yet: `HGR` high-resolution graphics, `PEEK` / `POKE`,
-and paddles.
+solid (15).
+
+High-resolution graphics: `HGR` shows page 1, 280 × 160 dots over 4 rows of
+text; `HGR2` page 2, all 280 × 192 and no text. `HCOLOR=` 0–7, `HPLOT X,Y`,
+`HPLOT X1,Y1 TO X2,Y2 TO …`, and `HPLOT TO X,Y` from the last point. On the
+green screen the colours behave as on the real one: green and orange (1, 5)
+light only odd columns, violet and blue (2, 6) only even ones, and 4–7 shift
+their 7-dot byte half a dot right; so a green dot at an even X doesn't show.
+
+`PEEK` and `POKE` reach 64K of memory and the soft switches:
+
+| | |
+|---|---|
+| `PEEK(-16336)` | click the speaker; a loop of them is a tone |
+| `PEEK(-16384)`, `POKE -16368,0` | the last key pressed (+ 128 until cleared), and clear it |
+| `POKE -16304,0` … `-16297,0` | graphics / text, full screen / mixed, page 1 / 2, lo-res / hi-res |
+| `PEEK(-16287)`, `PEEK(-16286)` | paddle buttons: 128 when pressed |
+| `PEEK(36)`, `PEEK(37)`, `POKE 36,X` | the cursor's column and row |
+
+`PDL(0)` and `PDL(1)` are the game paddles, 0–255: here the pointer's position
+across and down the window. Button 0 is the mouse button or left Alt, button 1
+right Alt. Keys pressed while a program runs wait for `PEEK(-16384)` or `GET`.
+
+Sound keeps the old pace: each statement counts as about a millisecond of the
+machine's time, the clicks are played at those times, and a program making
+sound waits for its sound to catch up, so tones have the right pitch and
+length. (Browsers play sound only after a click or key on the page.) Without
+sound, programs run as fast as the browser can.
+Not there yet: shape tables (`DRAW`, `XDRAW`) and machine code (`CALL` knows
+only the few ROM addresses above).
 
 ### DOS 3.3 commands
 
