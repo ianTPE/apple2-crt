@@ -182,6 +182,10 @@ export function createBasic({
   // The text window (32-35): scrolling and HOME stay inside rows top to bottom - 1.
   const windowTop = () => Math.min(ram[34], ROWS - 1);
   const windowBottom = () => Math.max(windowTop() + 1, Math.min(ram[35] || ROWS, ROWS));
+  // The window's left edge and width (WNDLFT $20, WNDWDTH $21): the cursor's
+  // column (CH) counts from the left edge, as the Monitor's BASCALC added it.
+  const windowLeft = () => ram[32];
+  const windowWidth = () => ram[33] || WIDTH;
 
   // PLOT's colour is at $30, as the Monitor keeps it; HPLOT's colour byte, page
   // and last point are Applesoft's, at $E4, $E6 and $E0-$E2 (see below).
@@ -191,11 +195,11 @@ export function createBasic({
   let gfxVersion = 0;            // goes up whenever what graphics show may have changed
   const setDisplay = (changes) => { Object.assign(display, changes); gfxVersion++; };
   // TEXT, GR and HGR / HGR2, shared by the statements and the ROM's entry points.
-  function textMode() { ram[34] = 0; ram[35] = ROWS; setDisplay({ graphics: false, page2: false }); cy = 23; cx = 0; }
+  function textMode() { ram[32] = 0; ram[33] = WIDTH; ram[34] = 0; ram[35] = ROWS; setDisplay({ graphics: false, page2: false }); cy = 23; cx = 0; }
   // GR clears the top 20 rows to black and keeps text to the bottom 4.
   function grMode() {
     for (let r = 0; r < 20; r++) ram.fill(0, textRow(r), textRow(r) + WIDTH);
-    ram[34] = 20; ram[35] = ROWS;
+    ram[32] = 0; ram[33] = WIDTH; ram[34] = 20; ram[35] = ROWS;     // SETGR's SETWND
     if (cy < 20) { cy = 23; cx = 0; }
     setDisplay({ graphics: true, mixed: true, page2: false, hires: false });
   }
@@ -240,19 +244,30 @@ export function createBasic({
     return [ch, code < 0x40 ? "1" : "2"];
   }
   function putCode(row, col, code) { ram[textRow(row) + col] = code; if (display.graphics) gfxVersion++; }
-  function clearRow(row, from = 0) {
+  function clearRow(row, from = 0, to = WIDTH) {
     const a = textRow(row);
-    ram.fill(0xa0, a + from, a + WIDTH);
+    ram.fill(0xa0, a + from, a + to);
     if (display.graphics) gfxVersion++;
   }
+  // The Monitor's SCROLL: each row of the window from WNDTOP up a row, within
+  // its left edge and width, and the last one cleared (WNDTOP itself if the
+  // window has no rows).
   function scrollWindow() {
-    const top = windowTop(), bottom = windowBottom();
-    for (let r = top; r < bottom - 1; r++) ram.copyWithin(textRow(r), textRow(r + 1), textRow(r + 1) + WIDTH);
-    clearRow(bottom - 1);
+    const top = windowTop(), bottom = Math.min(ram[35] || ROWS, ROWS), left = windowLeft(), width = windowWidth();
+    for (let r = top; r + 1 < bottom; r++) ram.copyWithin(textRow(r) + left, textRow(r + 1) + left, textRow(r + 1) + left + width);
+    clearRow(Math.max(top, bottom - 1), left, left + width);
+  }
+  // LF: down a row; at or past WNDBTM the cursor stays on its row and the
+  // window scrolls, as the Monitor's LF did. A window with no rows (WNDTOP =
+  // WNDBTM, Mystery House's title) so keeps printing on one row.
+  function lineDown() {
+    if (++cy < Math.min(ram[35] || ROWS, ROWS)) return;
+    cy--;
+    scrollWindow();
   }
   function lineFeed() {
     cx = 0;
-    if (cy < windowBottom() - 1) cy++; else scrollWindow();
+    lineDown();
   }
   // Text wraps at 40 columns, as on the screen. A full row wraps only when the
   // next character comes, so a 40-character PRINT doesn't leave a blank row.
@@ -264,7 +279,7 @@ export function createBasic({
     if (bit === false || bit == null) bit = "0";
     for (const ch of String(text)) {
       if (ch === "\n" || ch === "\r") { log("\n"); lineFeed(); continue; }
-      if (ch === LF) { log("\n"); if (cy < windowBottom() - 1) cy++; else scrollWindow(); continue; }
+      if (ch === LF) { log("\n"); lineDown(); continue; }
       const c = ch.charCodeAt(0);
       if (c < 0x20 || c === 0x7f) {
         if (c === 7) bell();
@@ -278,8 +293,8 @@ export function createBasic({
   const LF = "\u240a";           // a printed CHR$(10), told apart from the "\n" ending a line
   // One screen code at the cursor, wrapping at 40 columns.
   function putChar(code) {
-    if (cx >= WIDTH) lineFeed();
-    putCode(cy, cx, code);
+    if (cx >= windowWidth()) lineFeed();
+    putCode(cy, windowLeft() + cx, code);
     cx++;
   }
   const newline = () => write("\n", "0");
@@ -287,18 +302,20 @@ export function createBasic({
   const freshLine = () => { if (cx > 0) { log("\n"); lineFeed(); } };
   // HOME: clear the text window and go to its top.
   function clearScreen() {
-    for (let r = windowTop(); r < windowBottom(); r++) clearRow(r);
+    const left = windowLeft(), right = left + windowWidth();
+    for (let r = windowTop(); r < windowBottom(); r++) clearRow(r, left, right);
     cy = windowTop(); cx = 0;
   }
   // VTAB n: row n of the 24.
   function moveToRow(n) { cy = n - 1; }
   // CALL -958: clear from the cursor to the end of the window.
   function clearToEnd() {
-    clearRow(cy, cx);
-    for (let r = cy + 1; r < windowBottom(); r++) clearRow(r);
+    const left = windowLeft(), right = left + windowWidth();
+    clearRow(cy, left + cx, right);
+    for (let r = cy + 1; r < windowBottom(); r++) clearRow(r, left, right);
   }
   // CALL -868: clear from the cursor to the end of the row.
-  function clearToEol() { clearRow(cy, cx); }
+  function clearToEol() { clearRow(cy, windowLeft() + cx, windowLeft() + windowWidth()); }
   // A text row as text and a mask of "0" normal, "1" inverse, "2" flash.
   function readRow(row, page) {
     let text = "", mask = "";
@@ -336,7 +353,7 @@ export function createBasic({
     const all = Array.from({ length: ROWS }, (_, r) => trimRow(readRow(r, page)));
     const html = (list) => list.map((r) => renderRowHtml(r.text, r.mask)).join("\n");
     const here = readRow(cy, page);
-    const before = { text: here.text.slice(0, cx), mask: here.mask.slice(0, cx) };
+    const before = { text: here.text.slice(0, windowLeft() + cx), mask: here.mask.slice(0, windowLeft() + cx) };
     let last = ROWS;
     while (last > cy + 1 && !all[last - 1].text) last--;
     // With graphics above, only rows 20-23 are text; the rest is the picture.
@@ -385,7 +402,7 @@ export function createBasic({
     graphicsCache = { key, value };
     return value;
   }
-  ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+  ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
   clearScreen();
   if (initial) { write(initial, "0"); newline(); }
 
@@ -1680,7 +1697,7 @@ export function createBasic({
       if (c === 0x0d) newline();
       else if (c === 0x07) bell();
       else if (c === 0x08) { if (cx > 0) cx--; }
-      else if (c === 0x0a) { if (cy < windowBottom() - 1) cy++; else scrollWindow(); }
+      else if (c === 0x0a) lineDown();
       return;
     }
     log(String.fromCharCode(c));
@@ -2318,7 +2335,7 @@ export function createBasic({
     kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
     cpu.p = 0x24; cpu.s = 0xff; cpu.a = cpu.x = cpu.y = 0;   // RESET: the ROM's handler does CLD first
-    ram.fill(0); ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+    ram.fill(0); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
     placeProgram("fp");

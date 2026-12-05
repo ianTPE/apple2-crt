@@ -793,3 +793,20 @@ test("ONERR: Ctrl-C while the program runs is error 255", async () => {
   assert.equal(b.mode, "ready");
   assert.doesNotMatch(b.screen().text, /BREAK/);
 });
+
+test("a window with no rows keeps printing on one row, from WNDLFT, as the Monitor's LF did", async () => {
+  const { b } = await session([
+    "NEW", '10 HOME: POKE 34,7: POKE 35,7: POKE 32,7: VTAB 7: PRINT "AB": PRINT "CD"', "20 TEXT: VTAB 20", "RUN",
+  ]);
+  const rows = b.screen().text.split("\n");
+  assert.equal(rows[6], "       CD");
+  assert.equal(rows[7], "");
+});
+
+test("WNDLFT and WNDWDTH: text starts at the left edge and wraps at the width; TEXT resets them", async () => {
+  const { b } = await session([
+    "NEW", '10 HOME: POKE 32,5: POKE 33,10: PRINT "ABCDEFGHIJKL"', '20 TEXT: VTAB 3: PRINT "X": VTAB 20', "RUN",       // TEXT (SETWND) puts the cursor on row 24
+  ]);
+  const rows = b.screen().text.split("\n");
+  assert.deepEqual(rows.slice(0, 3), ["     ABCDEFGHIJ", "     KL", "X"]);
+});
