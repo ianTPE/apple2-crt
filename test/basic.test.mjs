@@ -578,3 +578,15 @@ test("errors ring the bell, as both BASICs did; ?REENTER, ?EXTRA IGNORED and DOS
   assert.equal(await beeps(["INT", "NEW", "10 INPUT A", "RUN", "X", "1"]), 1); // *** SYNTAX ERR, RETYPE LINE
   delete globalThis.localStorage;
 });
+
+test("Integer BASIC: an error in a program says STOPPED AT, and so does Ctrl-C", async () => {
+  const { text } = await session(["INT", "NEW", "10 PRNT", "RUN", "PRNT"]);
+  assert.match(text, />RUN\n\*\*\* SYNTAX ERR\nSTOPPED AT 10\n>PRNT\n\*\*\* SYNTAX ERR$/);
+  let printed = "", beeps = 0;
+  const b = createBasic({ log: (ch) => { printed += ch; }, bell: () => beeps++ });
+  for (const line of ["INT", "10 GOTO 10", "RUN"]) { await settle(b); b.submit(line); }
+  await new Promise((r) => setTimeout(r, 20));
+  b.interrupt(); await settle(b);
+  assert.match(printed, />RUN\nSTOPPED AT 10\n$/);
+  assert.equal(beeps, 0);                                   // Ctrl-C in Integer BASIC is quiet
+});

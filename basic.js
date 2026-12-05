@@ -463,8 +463,10 @@ export function createBasic({
   const isDosError = (message) => /^(FILE |DISK |WRITE )/.test(message);
   function formatError(message, lineNo = null) {
     if (isDosError(message)) return `\n${message}`;
+    // Integer BASIC: "*** SYNTAX ERR", and in a program "STOPPED AT 10" on
+    // the next row, as its ROM printed them.
     return dialect === "int"
-      ? `*** ${message} ERR${lineNo == null ? "" : " IN " + lineNo}`
+      ? `*** ${message} ERR${lineNo == null ? "" : "\nSTOPPED AT " + lineNo}`
       : `?${message} ERROR${lineNo == null ? "" : " IN " + lineNo}`;
   }
 
@@ -475,8 +477,12 @@ export function createBasic({
     if (!isDosError(message)) bell();
     return formatError(message, lineNo);
   }
-  // Applesoft's "BREAK" ends in a bell as well. (Integer BASIC's is unknown here.)
+  // Ctrl-C: Applesoft's "BREAK IN 10" ends in a bell; Integer BASIC goes
+  // straight to "STOPPED AT 10", without one.
   const breakBell = () => { if (dialect !== "int") bell(); };
+  const breakLine = () => (dialect === "int"
+    ? (current == null ? "" : `STOPPED AT ${current}`)
+    : (current == null ? "BREAK" : `BREAK IN ${current}`));
   function compile() {
     return [...program].sort(([a], [b]) => a - b).map(([n, text]) => ({ n, statements: splitStatements(text) }));
   }
@@ -837,7 +843,7 @@ export function createBasic({
       // NEW is a statement like any other, after a colon or in a program, and
       // nothing after it runs.
       case "NEW": end(p); scratch(); stop(); return;
-      case "STOP": breakBell(); stop(`BREAK IN ${current}`); return;
+      case "STOP": breakBell(); stop(breakLine()); return;
       case "HOME": screenOp(() => { clearScreen(); clear(); }); return end(p);
       case "CLEAR": variables = new Map(); loops = []; calls = []; dataNext = 0; return;
       case "INVERSE": setVideo("1"); return end(p);
@@ -1749,7 +1755,7 @@ export function createBasic({
     if (monitor) { write("*\n", "0"); monitor = false; update(); return; } // Ctrl-C, Return: back to BASIC
     if (mode === "ready") return;
     breakBell();
-    stop(current == null ? "BREAK" : `BREAK IN ${current}`);
+    stop(breakLine());
     update();
   }
 
