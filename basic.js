@@ -54,6 +54,72 @@ function tokenize(source) {
   return tokens;
 }
 
+// --- Applesoft's keywords, found as its ROM found them ------------------------------
+// Applesoft turned a typed line into tokens by trying its keyword table, in
+// this order, at every place outside quotes, REM and DATA, skipping spaces: so
+// FORI=1TO3 is FOR I=1 TO 3, and a name holding a keyword (SCORE: SC OR E)
+// splits just as it did on the machine.
+const APPLESOFT_TOKENS = ("END FOR NEXT DATA INPUT DEL DIM READ GR TEXT PR# IN# CALL PLOT HLIN VLIN HGR2 HGR " +
+  "HCOLOR= HPLOT DRAW XDRAW HTAB HOME ROT= SCALE= SHLOAD TRACE NOTRACE NORMAL INVERSE FLASH COLOR= POP VTAB " +
+  "HIMEM: LOMEM: ONERR RESUME RECALL STORE SPEED= LET GOTO RUN IF RESTORE & GOSUB RETURN REM STOP ON WAIT LOAD " +
+  "SAVE DEF POKE PRINT CONT LIST CLEAR GET NEW TAB( TO FN SPC( THEN AT NOT STEP + - * / ^ AND OR > = < SGN INT " +
+  "ABS USR FRE SCRN( PDL POS SQR RND LOG EXP COS SIN TAN ATN PEEK LEN STR$ VAL ASC CHR$ LEFT$ RIGHT$ MID$").split(" ");
+
+// The line again with each keyword spaced apart (text in quotes, after REM and
+// in DATA kept as typed), for the tokenizer below.
+export function crunchApplesoft(text) {
+  let out = "", i = 0;
+  const word = (w) => { out += (out === "" || out.endsWith(" ") ? "" : " ") + w + " "; };
+  // Does keyword k start at i, spaces skipped? The index after it, or -1.
+  const match = (k, at) => {
+    let j = at;
+    for (const ch of k) {
+      while (text[j] === " ") j++;
+      if (text[j] !== ch) return -1;
+      j++;
+    }
+    return j;
+  };
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === " ") { i++; continue; }
+    if (ch === '"') {                                    // a string, as typed
+      const end = text.indexOf('"', i + 1);
+      const stop = end < 0 ? text.length : end + 1;
+      out += text.slice(i, stop); i = stop; continue;
+    }
+    if (ch === "?") { word("PRINT"); i++; continue; }
+    let found = null, next = -1;
+    for (const k of APPLESOFT_TOKENS) {
+      const j = match(k, i);
+      if (j < 0) continue;
+      // AT, unless the very next character (no space skipped) makes it ATN or
+      // "A TO". So IF A THEN is AT HEN, as on the machine.
+      if (k === "AT" && (text[j] === "N" || text[j] === "O")) continue;
+      found = k; next = j; break;
+    }
+    if (!found) { out += ch; i++; continue; }
+    i = next;
+    // < = and > were tokens of their own, taken together as one comparison in
+    // any order: =< is <=, => is >=, >< is <>.
+    if ("<=>".includes(found)) {
+      let ops = found, k;
+      while ((k = ["<", "=", ">"].find((o) => match(o, i) >= 0))) { ops += k; i = match(k, i); }
+      const set = new Set(ops);
+      word(set.size === 1 && ops.length === 1 ? ops
+        : set.has("<") && set.has(">") ? "<>" : set.has("<") ? "<=" : set.has(">") ? ">=" : ops);
+      continue;
+    }
+    word(found);
+    if (found === "REM") { out += text.slice(i); break; }
+    if (found === "DATA") {                              // as typed, to a colon outside quotes
+      let quoted = false;
+      while (i < text.length && (quoted || text[i] !== ":")) { if (text[i] === '"') quoted = !quoted; out += text[i++]; }
+    }
+  }
+  return out.trim();
+}
+
 // Split a line into statements at colons outside quotes. REM swallows the rest,
 // as a statement of its own or after THEN.
 function splitStatements(text) {
@@ -495,7 +561,7 @@ export function createBasic({
     ? (current == null ? "" : `STOPPED AT ${current}`)
     : (current == null ? "BREAK" : `BREAK IN ${current}`));
   function compile() {
-    return [...program].sort(([a], [b]) => a - b).map(([n, text]) => ({ n, statements: splitStatements(text) }));
+    return [...program].sort(([a], [b]) => a - b).map(([n, text]) => ({ n, statements: splitStatements(crunch(text)) }));
   }
   function jump(target) {
     if (code !== programCode) code = programCode;
@@ -778,6 +844,8 @@ export function createBasic({
     "DRAW", "XDRAW", "ROT", "SCALE",
     "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW"]);
   const isKeyword = (word) => KEYWORDS.has(word);
+  // Applesoft finds its keywords anywhere; Integer BASIC's lines go as typed.
+  const crunch = (text) => (dialect === "int" ? text : crunchApplesoft(text));
 
   // --- Integer BASIC's syntax check ---------------------------------------------
   // Integer BASIC turned each line into tokens as it was typed, against its
@@ -1674,7 +1742,7 @@ export function createBasic({
         // A statement typed without a line number runs at once.
         programCode = compile();
         dataItems = null;
-        code = [{ n: null, statements: splitStatements(trimmed) }];
+        code = [{ n: null, statements: splitStatements(crunch(trimmed)) }];
         pc = { li: 0, si: 0 };
         current = null;
         loops = []; calls = [];

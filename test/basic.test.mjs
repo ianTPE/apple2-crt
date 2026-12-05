@@ -684,8 +684,9 @@ test("after THEN only REM itself is a remark: REMAIN and REM$ are variables", as
   ]);
   assert.doesNotMatch(text, /ERR/);
   assert.match(text, />RUN\n7\nA\n42$/);
-  const fp = await session(["NEW", "10 IF 1 THEN REMAIN=7: PRINT REMAIN", "20 IF 1 THEN REM: PRINT 99", "RUN"]);
-  assert.match(fp.text, /\]RUN\n7$/);
+  // Applesoft's ROM finds REM inside REMAIN, so there it is a remark after all.
+  const fp = await session(["NEW", "10 IF 1 THEN REMAIN=7: PRINT 99", "20 IF 1 THEN REM: PRINT 98", "30 PRINT 42", "RUN"]);
+  assert.match(fp.text, /\]RUN\n42$/);
 });
 
 test("a DEF FN that calls itself is ?OUT OF MEMORY ERROR, and the machine goes on", { timeout: 5000 }, async () => {
@@ -696,4 +697,17 @@ test("a DEF FN that calls itself is ?OUT OF MEMORY ERROR, and the machine goes o
   assert.match(direct.text, /\?OUT OF MEMORY ERROR\n\]PRINT 7\n7$/);
   const fine = await session(["NEW", "10 DEF FN S(X) = X * X", "20 DEF FN T(X) = FN S(X) + 1", "30 PRINT FN T(3)", "RUN"]);
   assert.match(fine.text, /10$/);                                // functions calling others still work
+});
+
+test("Applesoft finds its keywords without spaces, as its ROM did", async () => {
+  const { text } = await session([
+    "NEW", "10 FORI=1TO3:PRINTI;:NEXTI", '20 IFX=0THENPRINT"OK"', "30 GOTO50", "40 PRINT 99",
+    "50 ?\"A  B\";TAB(9);ATN(0)", "60 FOR J=A TO 1: PRINT J;: NEXT", "70 IF 1=<2 AND 3=>2 AND 1><2 THEN PRINT \"Y\"",
+    "80 DATA HI THERE, 2", "90 READ A$, B: PRINT A$; B", "RUN", "LIST 10",
+  ]);
+  assert.match(text, /\]RUN\n123OK\nA  B    0\n01Y\nHI THERE2\n\]LIST 10\n10 FORI=1TO3:PRINTI;:NEXTI$/);
+  // A name holding a keyword splits as it did on the machine: SCORE is SC OR E,
+  // and IF A THEN is IF AT HEN.
+  const odd = await session(["NEW", "10 SCORE = 5", "20 IF A THEN 10", "RUN 10", "RUN 20"]);
+  assert.equal(odd.text.match(/\?SYNTAX ERROR IN (10|20)/g).length, 2);
 });
