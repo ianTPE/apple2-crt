@@ -445,3 +445,23 @@ test("PRINT CHR$(4);\"NEW\" is not a DOS command, so it prints", async () => {
   const { text } = await session(["NEW", "10 PRINT 1", 'PRINT CHR$(4);"NEW"', "LIST"]);
   assert.match(text, /\]LIST\n10 PRINT 1$/);
 });
+
+test("NEW, RUN, CLEAR and the prompt leave INVERSE and FLASH as they are; NORMAL or a cold start ends them", async () => {
+  const { b } = await session(["INVERSE: NEW", 'PRINT "HI"', "FLASH: NEW", 'PRINT "FL"', "CLEAR", 'PRINT "CL"']);
+  assert.match(b.screen().html, /<span class="inverse">HI<\/span>/);
+  assert.match(b.screen().html, /<span class="inverse flash">FL<\/span>/);
+  assert.match(b.screen().html, /<span class="inverse flash">CL<\/span>/);
+  // INVERSE in a program: the typed answer echoes normal, PRINT stays inverse.
+  const { b: c } = await session(["NEW", "10 INVERSE : INPUT A$ : PRINT A$", "RUN", "XY", 'PRINT "AFTER"']);
+  assert.match(c.screen().html, /\?XY\n<span class="inverse">XY<\/span>\n\]PRINT "AFTER"\n<span class="inverse">AFTER<\/span>/);
+  // $E000, Applesoft's cold start, is back to NORMAL.
+  const { b: d } = await session(["INVERSE", "CALL -151", "E000G", 'PRINT "N"']);
+  assert.match(d.screen().html, /\]PRINT "N"\nN$/);
+});
+
+test("NEW leaves SPEED= as it is", async () => {
+  const { b } = await session(["SPEED= 0: NEW", '10 PRINT "ABCDE"']);
+  const t0 = performance.now();
+  b.submit("RUN"); await settle(b);
+  assert.ok(performance.now() - t0 > 400, "still printing slowly");
+});

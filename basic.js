@@ -472,18 +472,18 @@ export function createBasic({
     loops = []; calls = [];
     dataItems = null; dataNext = 0;
     pendingOut = [];
-    setVideo("0");
     pc = { li: 0, si: 0 };
     if (fromLine !== undefined) jump(fromLine);
     mode = "running";
     schedule();
   }
-  // Back to the prompt, which always starts a fresh line.
+  // Back to the prompt, which always starts a fresh line. INVERSE, FLASH and
+  // SPEED= stay as they were, as they did on the machine, until NORMAL, a
+  // reset or a cold start.
   function stop(message) {
     mode = "ready";
     machine = null; machineWait = null;
     pendingOut = [];
-    setVideo("0");
     clearTimeout(timer);
     freshLine();
     if (message) write(message + "\n", "0");
@@ -817,7 +817,7 @@ export function createBasic({
       case "NEW": end(p); scratch(); stop(); return;
       case "STOP": stop(`BREAK IN ${current}`); return;
       case "HOME": screenOp(() => { clearScreen(); clear(); }); return end(p);
-      case "CLEAR": variables = new Map(); loops = []; calls = []; setVideo("0"); dataNext = 0; return;
+      case "CLEAR": variables = new Map(); loops = []; calls = []; dataNext = 0; return;
       case "INVERSE": setVideo("1"); return end(p);
       case "FLASH": setVideo("2"); return end(p);
       case "NORMAL": setVideo("0"); return end(p);
@@ -1176,7 +1176,11 @@ export function createBasic({
   function toMonitor() { stop(); monitor = true; }
   // $E000 and $E003 are Applesoft's cold and warm starts; $3D0 and $3D3 are
   // DOS's, back to whichever BASIC was in use.
-  function toBasic(cold, applesoft = true) { stop(); monitor = false; if (applesoft) dialect = "fp"; if (cold) program.clear(); }
+  function toBasic(cold, applesoft = true) {
+    stop(); monitor = false;
+    if (applesoft) dialect = "fp";
+    if (cold) { scratch(); setVideo("0"); speed = 255; }   // a cold start, unlike NEW, starts NORMAL at full speed
+  }
   function brk(at) {
     freshLine();
     write(`${hex4(at)}-    A=${hex2(cpu.a)} X=${hex2(cpu.x)} Y=${hex2(cpu.y)} P=${hex2(cpu.p)} S=${hex2(cpu.s)}\n`, "0");
@@ -1413,10 +1417,9 @@ export function createBasic({
 
   // --- Typed lines & DOS 3.3 commands -----------------------------------------------
   // NEW: no program, no variables or arrays, no FOR or GOSUB in progress, DATA
-  // read from the start.
+  // read from the start. INVERSE, FLASH and SPEED= are left as they are.
   function scratch() {
     program.clear(); variables = new Map(); loops = []; calls = []; dataItems = null; dataNext = 0;
-    setVideo("0"); speed = 255;
   }
   function command(line, fromCtrlD = false) {
     const trimmed = line.trim();
@@ -1502,8 +1505,7 @@ export function createBasic({
     if (mode === "input") return answer(line);
     if (mode === "get") return key(typed[0] ?? "\r");
     if (monitor) return monitorLine(line);
-    setVideo("0");
-    write(promptChar() + line + "\n", false);
+    write(promptChar() + line + "\n", false);       // the echo is normal; INVFLG is left alone
     const trimmed = line.trim();
     if (!trimmed) return update();
     const edit = /^(\d+)\s*(.*)$/.exec(trimmed);
@@ -1573,7 +1575,6 @@ export function createBasic({
   }
 
   function answer(line) {
-    setVideo("0");
     write(inputPrompt + line + "\n", false);
     if (machineWait === "line") {
       // GETLN: the line at $200 with the high bit set, then a return; X its length.
