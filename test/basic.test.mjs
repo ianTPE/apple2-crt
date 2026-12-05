@@ -642,3 +642,48 @@ test("Integer BASIC checks how many arguments a function gets", async () => {
   assert.match(text, />20 PRINT ABS\(1,2\)\n\*\*\* SYNTAX ERR\n/);
   assert.match(text, />LIST\n30 PRINT ABS\(-5\); SCRN\(1,2\)\n>RUN\n5\d+$/);   // 5, then the text page's nibble
 });
+
+test("REM after THEN is a remark to the end of the line, colons and all", async () => {
+  const { text } = await session([
+    "INT", "NEW", "10 IF 1 THEN REM NOTE: PRINT 99", "20 PRINT 42", "30 IF 1 THEN REM $5!", "RUN", "LIST",
+  ]);
+  assert.doesNotMatch(text, /ERR/);
+  assert.match(text, />RUN\n42\n>LIST\n10 IF 1 THEN REM NOTE: PRINT 99\n20 PRINT 42\n30 IF 1 THEN REM \$5!$/);
+  // REM inside quotes is only text, and the colon after it still ends the statement
+  const quoted = await session(["INT", "NEW", '10 PRINT "THEN REM": PRINT 7', "RUN"]);
+  assert.match(quoted.text, />RUN\nTHEN REM\n7$/);
+  const fp = await session(["NEW", "10 IF 1 THEN REM X: PRINT 99", "20 PRINT 42", "RUN"]);
+  assert.match(fp.text, /\]RUN\n42$/);
+});
+
+test("Integer BASIC's typing check goes by types, not by what the variables hold", async () => {
+  const unset = await session(["INT", "NEW", "10 PRINT 1", '10 PRINT A AND "X"', "LIST"]);
+  const set = await session(["INT", "NEW", "A = 1", "10 PRINT 1", '10 PRINT A AND "X"', "LIST"]);
+  for (const { text } of [unset, set]) {
+    assert.match(text, />10 PRINT A AND "X"\n\*\*\* SYNTAX ERR\n>LIST\n10 PRINT 1$/);
+  }
+  const { text } = await session([
+    "INT", "NEW", "10 PRINT 1", "10 PRINT LEN(7)", "10 PRINT ABS(A$)", '10 A = "X"', "10 A$ = 5",
+    '10 POKE "X",1', '10 FOR I = 1 TO "X"', "LIST",
+  ]);
+  assert.equal(text.match(/\*\*\* SYNTAX ERR/g).length, 6);
+  assert.match(text, />LIST\n10 PRINT 1$/);                     // the old line, every time
+  const ok = await session(["INT", "NEW", '10 A$ = "HI": PRINT LEN(A$); ASC(A$); A AND B', "RUN"]);
+  assert.match(ok.text, />RUN\n2\d+0$/);
+});
+
+test("AND and OR look at both sides even when the left decides", async () => {
+  const { text } = await session(['PRINT 0 AND "X"', 'PRINT 1 OR "X"']);
+  assert.equal(text.match(/\?TYPE MISMATCH ERROR/g).length, 2);
+});
+
+test("after THEN only REM itself is a remark: REMAIN and REM$ are variables", async () => {
+  const { text } = await session([
+    "INT", "NEW", "10 IF 1 THEN REMAIN=7: PRINT REMAIN", '20 IF 1 THEN REM$="A": PRINT REM$',
+    "30 IF 1 THEN REM: PRINT 99", "40 IF 1 THEN REM;,!?$: PRINT 98", "50 PRINT 42", "RUN",
+  ]);
+  assert.doesNotMatch(text, /ERR/);
+  assert.match(text, />RUN\n7\nA\n42$/);
+  const fp = await session(["NEW", "10 IF 1 THEN REMAIN=7: PRINT REMAIN", "20 IF 1 THEN REM: PRINT 99", "RUN"]);
+  assert.match(fp.text, /\]RUN\n7$/);
+});

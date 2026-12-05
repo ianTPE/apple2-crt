@@ -41,13 +41,19 @@ function tokenize(source) {
     }
     if (m[1] !== undefined) tokens.push({ type: "num", value: Number(m[1] + (m[2] ? "E" + m[2] : "")) });
     else if (m[3] !== undefined) tokens.push({ type: "str", value: m[3].replace(/^"|"$/g, "") });
-    else if (m[4] !== undefined) tokens.push({ type: "word", value: m[4] });
+    else if (m[4] !== undefined) {
+      // REM after THEN: the rest of the line is the remark, $ and : included.
+      // Only REM itself: REMAIN or REM$ after THEN is a variable.
+      if (m[4] === "REM" && tokens.at(-1)?.value === "THEN") { tokens.push({ type: "word", value: "REM" }); break; }
+      tokens.push({ type: "word", value: m[4] });
+    }
     else tokens.push({ type: "op", value: m[5] === "?" ? "PRINT" : m[5], word: m[5] === "?" });
   }
   return tokens;
 }
 
-// Split a line into statements at colons outside quotes. REM swallows the rest.
+// Split a line into statements at colons outside quotes. REM swallows the rest,
+// as a statement of its own or after THEN.
 function splitStatements(text) {
   const parts = [];
   let current = "", quoted = false;
@@ -56,7 +62,10 @@ function splitStatements(text) {
     if (ch === '"') quoted = !quoted;
     if (ch === ":" && !quoted) { parts.push(current.trim()); current = ""; continue; }
     current += ch;
-    if (!quoted && /^\s*REM\b/.test(current)) { current += text.slice(i + 1); break; }
+    // After THEN only the whole word REM counts: THEN REMAIN=7 sets a variable.
+    const remark = /^\s*REM$/.test(current) ||
+      (/\bTHEN\s*REM$/.test(current) && !/[A-Z0-9$]/.test(text[i + 1] ?? ""));
+    if (!quoted && remark) { current += text.slice(i + 1); break; }
   }
   parts.push(current.trim());
   return parts.filter(Boolean);
@@ -632,8 +641,9 @@ export function createBasic({
     };
 
     function expression() { return or(); }
-    function or() { let v = and(); while (take("OR")) { const r = and(); v = truth(num(v) || num(r)); } return v; }
-    function and() { let v = not(); while (take("AND")) { const r = not(); v = truth(num(v) && num(r)); } return v; }
+    // Both sides are checked for a number, whatever the left one is.
+    function or() { let v = and(); while (take("OR")) { const a = num(v), b = num(and()); v = truth(a || b); } return v; }
+    function and() { let v = not(); while (take("AND")) { const a = num(v), b = num(not()); v = truth(a && b); } return v; }
     function not() { return take("NOT") ? truth(!num(not())) : relation(); }
     function relation() {
       let v = sum();
@@ -702,7 +712,11 @@ export function createBasic({
           const args = [expression()];
           while (take(",")) args.push(expression());
           need(")");
-          if (dry && dialect === "int" && args.length !== INT_FUNCTIONS.get(t.value)) fail("SYNTAX");
+          if (dry && dialect === "int") {
+            const kinds = INT_FUNCTIONS.get(t.value);   // "n" a number, "s" a string
+            if (args.length !== kinds.length) fail("SYNTAX");
+            args.forEach((a, k) => (kinds[k] === "s" ? str(a) : num(a)));
+          }
           if (dry) return t.value.endsWith("$") ? "" : 0;
           const v = FUNCTIONS[t.value](...args);
           if (typeof v === "number" && !Number.isFinite(v)) fail("OVERFLOW");
@@ -717,11 +731,13 @@ export function createBasic({
           return callFn(fnName, arg);
         }
         if (isKeyword(t.value)) fail("SYNTAX");
+        const blank = t.value.endsWith("$") ? "" : 0;
         if (peek("(")) {
           const at = subscripts();
-          return dry ? (t.value.endsWith("$") ? "" : 0) : arrayCell(t.value, at).get();
+          return dry ? blank : arrayCell(t.value, at).get();
         }
-        return variables.get(t.value) ?? (t.value.endsWith("$") ? "" : 0);
+        if (dry) return blank;                           // its type, never its value
+        return variables.get(t.value) ?? blank;
       }
       fail("SYNTAX");
     }
@@ -735,7 +751,7 @@ export function createBasic({
     // (I, J): the subscripts of an array element.
     function subscripts() {
       need("(");
-      const index = () => { const v = expression(); return dry ? 0 : num(v); };
+      const index = () => num(expression());
       const at = [index()];
       while (take(",")) at.push(index());
       need(")");
@@ -766,8 +782,9 @@ export function createBasic({
   // kept (a number over 32767 was "*** >32767 ERR"). These are the statements
   // and functions of its table that this BASIC does; Applesoft's others (HOME,
   // GET, READ, CHR$ ...) were never Integer BASIC's.
-  // Integer BASIC's functions and how many arguments each takes.
-  const INT_FUNCTIONS = new Map([["ABS", 1], ["ASC", 1], ["LEN", 1], ["PDL", 1], ["PEEK", 1], ["RND", 1], ["SCRN", 2], ["SGN", 1]]);
+  // Integer BASIC's functions and their arguments: "n" a number, "s" a string.
+  const INT_FUNCTIONS = new Map([["ABS", "n"], ["ASC", "s"], ["LEN", "s"], ["PDL", "n"], ["PEEK", "n"], ["RND", "n"],
+    ["SCRN", "nn"], ["SGN", "n"]]);
   function checkSyntax(statement, direct) {
     if (/^REM\b/.test(statement)) return;            // a remark is free text, $ and ! included
     try {
@@ -784,7 +801,8 @@ export function createBasic({
     const word = (t.type === "word" || t.word) && isKeyword(t.value) ? t.value : null;
     if (word) p.i = at + 1;
     const expr = () => p.expression();
-    const pair = () => { expr(); p.need(","); expr(); };
+    const number = () => { if (typeof expr() !== "number") fail("SYNTAX"); };
+    const pair = () => { number(); p.need(","); number(); };
     switch (word) {
       case "REM": return;
       case "END": case "RETURN": case "TEXT": case "GR": break;
@@ -797,13 +815,14 @@ export function createBasic({
         p.target();
         while (p.take(",")) p.target();
         break;
-      case "GOTO": case "GOSUB": case "CALL": case "VTAB": expr(); break;
-      case "COLOR": p.need("="); expr(); break;
+      case "GOTO": case "GOSUB": case "CALL": case "VTAB": number(); break;
+      case "COLOR": p.need("="); number(); break;
       case "POKE": case "PLOT": pair(); break;
-      case "HLIN": case "VLIN": pair(); p.need("AT"); expr(); break;
+      case "HLIN": case "VLIN": pair(); p.need("AT"); number(); break;
       case "FOR":
-        p.name(); p.need("="); expr(); p.need("TO"); expr();
-        if (p.take("STEP")) expr();
+        if (p.name().endsWith("$")) fail("SYNTAX");
+        p.need("="); number(); p.need("TO"); number();
+        if (p.take("STEP")) number();
         break;
       case "NEXT":
         if (!p.done()) { p.name(); while (p.take(",")) p.name(); }
@@ -812,7 +831,7 @@ export function createBasic({
         do { p.name(); p.subscripts(); } while (p.take(","));
         break;
       case "IF":
-        expr(); p.need("THEN");
+        number(); p.need("THEN");
         if (p.done()) fail("SYNTAX");                    // THEN needs a line number or a statement
         if (p.token().type === "num") {
           const n = p.token().value;
@@ -823,9 +842,11 @@ export function createBasic({
         }
         checkStatement(tokens, p.i, false);
         return;
-      case "LET": case null:
-        p.target(); p.need("="); expr();
+      case "LET": case null: {
+        const { name } = p.target(); p.need("=");
+        if (name.endsWith("$") !== (typeof expr() === "string")) fail("SYNTAX");
         break;
+      }
       default: fail("SYNTAX");                           // not one of Integer BASIC's
     }
     if (!p.done()) fail("SYNTAX");
