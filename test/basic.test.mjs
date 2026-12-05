@@ -465,3 +465,62 @@ test("NEW leaves SPEED= as it is", async () => {
   b.submit("RUN"); await settle(b);
   assert.ok(performance.now() - t0 > 400, "still printing slowly");
 });
+
+// --- Review: Applesoft truth, control characters, windows, CHR$, INPUT, INIT ---------
+
+test("Applesoft truth is 1, and AND, OR and NOT are logical, not bitwise", async () => {
+  // Unlike Microsoft's other BASICs (true = -1, bitwise AND/OR), Applesoft's
+  // relations give 1 or 0 and AND / OR / NOT test for nonzero.
+  const { text } = await session(["PRINT 1=1; 1=2; NOT 0; NOT 5; 4 AND 2; 1 OR 2; 0 OR 0; 3 AND 0"]);
+  assert.match(text, /\n10101100$/);
+  const int = await session(["INT", "PRINT 1=1; NOT 0; 4 AND 2; 1 OR 2"]);
+  assert.match(int.text, /\n1111$/);
+});
+
+test("PRINT does what COUT did with CHR$(13), CHR$(10), CHR$(8) and other control characters", async () => {
+  const row = (b, r) => b.screen().text.split("\n")[r];
+  const { b } = await session(['HOME: PRINT "A";CHR$(13);"B": PRINT "CD";CHR$(8);"E": PRINT "F";CHR$(10);"G";CHR$(1);"H"']);
+  assert.equal(row(b, 0), "A");          // return: a new row, no M
+  assert.equal(row(b, 1), "B");
+  assert.equal(row(b, 2), "CE");         // backspace: E over D
+  assert.equal(row(b, 3), "F");          // line feed: down a row, same column
+  assert.equal(row(b, 4), " GH");        // CHR$(1) shows nothing
+});
+
+test("GR and HGR make the text window rows 20 to 24, bottom included", async () => {
+  for (const mode of ["GR", "HGR"]) {
+    const { text } = await session([`POKE 35,10: ${mode}: PRINT PEEK(34); " "; PEEK(35)`]);
+    assert.match(text, /\n20 24$/, mode);
+  }
+});
+
+test("CHR$ takes 0 to 255", async () => {
+  for (const bad of ["CHR$(256)", "CHR$(-1)"]) {
+    const { text } = await session([`PRINT ${bad}`]);
+    assert.match(text, /\?ILLEGAL QUANTITY ERROR$/, bad);
+  }
+  const { text } = await session(['PRINT ASC(CHR$(0)); " "; ASC(CHR$(255)); " "; LEN(CHR$(13))']);
+  // ASC of an empty string is the error, not ASC of CHR$(0).
+  assert.match(text, /\n0 255 1$/);
+  const empty = await session(['PRINT ASC("")']);
+  assert.match(empty.text, /\?ILLEGAL QUANTITY ERROR$/);
+});
+
+test("INPUT keeps commas inside quotes", async () => {
+  const { text } = await session(["NEW", "10 INPUT A$,B$", '20 PRINT A$;"/";B$', "RUN", '"HELLO, WORLD","OK"']);
+  assert.match(text, /\nHELLO, WORLD\/OK$/);
+});
+
+test("INIT starts a new disk: saved files go, the built-in ones stay", async () => {
+  withDisk();
+  const { text } = await session([
+    "NEW", "10 PRINT 1", "SAVE OLD", "LOCK OLD", "NEW", "20 PRINT 2", "INIT HELLO2", "CATALOG", "RUN OLD", "RUN HELLO2",
+  ]);
+  const listing = text.split("]CATALOG").at(-1).split("]RUN OLD")[0];
+  assert.doesNotMatch(listing, /OLD/);
+  assert.match(listing, /A 002 HELLO2/);
+  assert.match(listing, /GUESS/);
+  assert.match(text, /\]RUN OLD\n\nFILE NOT FOUND/);
+  assert.match(text, /\]RUN HELLO2\n2$/);
+  delete globalThis.localStorage;
+});

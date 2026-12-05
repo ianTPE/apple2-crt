@@ -121,13 +121,13 @@ export function createBasic({
   // GR clears the top 20 rows to black and keeps text to the bottom 4.
   function grMode() {
     for (let r = 0; r < 20; r++) ram.fill(0, textRow(r), textRow(r) + WIDTH);
-    ram[34] = 20;
+    ram[34] = 20; ram[35] = ROWS;
     if (cy < 20) { cy = 23; cx = 0; }
     setDisplay({ graphics: true, mixed: true, page2: false, hires: false });
   }
   function hgrMode(page) {
     ram.fill(0, hiresRow(0, page), hiresRow(0, page) + 0x2000);
-    if (page === 1) { ram[34] = 20; if (cy < 20) { cy = 23; cx = 0; } }
+    if (page === 1) { ram[34] = 20; ram[35] = ROWS; if (cy < 20) { cy = 23; cx = 0; } }
     setDisplay({ graphics: true, mixed: page === 1, page2: page === 2, hires: true });
   }
   // Applesoft keeps HCOLOR='s byte at $E4, the HGR page at $E6 and the text
@@ -182,15 +182,26 @@ export function createBasic({
   }
   // Text wraps at 40 columns, as on the screen. A full row wraps only when the
   // next character comes, so a 40-character PRINT doesn't leave a blank row.
+  // Control characters do what COUT did with them: return (CHR$(13)) starts a
+  // new row, line feed (CHR$(10), passed here as LF) goes down a row in the
+  // same column, backspace (CHR$(8)) goes back one, bell (CHR$(7)) beeps, and
+  // the rest show nothing. "\n" is how this file ends a line.
   function write(text, bit = printAttr()) {
     if (bit === false || bit == null) bit = "0";
     for (const ch of String(text)) {
+      if (ch === "\n" || ch === "\r") { log("\n"); lineFeed(); continue; }
+      if (ch === LF) { log("\n"); if (cy < windowBottom() - 1) cy++; else scrollWindow(); continue; }
+      const c = ch.charCodeAt(0);
+      if (c < 0x20 || c === 0x7f) {
+        if (c === 7) bell();
+        else if (c === 8 && cx > 0) cx--;
+        continue;
+      }
       log(ch);
-      if (ch === "\x07") { bell(); continue; } // CHR$(7): Apple II speaker beep
-      if (ch === "\n") { lineFeed(); continue; }
       putChar(encode(ch, bit));
     }
   }
+  const LF = "\u240a";           // a printed CHR$(10), told apart from the "\n" ending a line
   // One screen code at the cursor, wrapping at 40 columns.
   function putChar(code) {
     if (cx >= WIDTH) lineFeed();
@@ -421,6 +432,7 @@ export function createBasic({
       if (v < 1 || v > 254) fail("SYNTAX");
       volume = v;
     }
+    writeSavedFiles({});                  // INIT formats the disk: every saved file goes
     if (!DISK[m[1]] && program.size > 0) saveFile(m[1]);
   }
   function catalog() {
@@ -579,8 +591,8 @@ export function createBasic({
         if (n < 0) { random = makeRandom(Math.round(-n * 1000)); lastRandom = random(); return lastRandom; }
         return n === 0 ? lastRandom : (lastRandom = random());
       },
-      LEN: (s) => str(s).length, VAL: (s) => parseFloat(str(s)) || 0, ASC: (s) => str(s).charCodeAt(0) || fail("ILLEGAL QUANTITY"),
-      "STR$": (x) => formatNumber(num(x)), "CHR$": (x) => String.fromCharCode(num(x)),
+      LEN: (s) => str(s).length, VAL: (s) => parseFloat(str(s)) || 0, ASC: (s) => (str(s).length ? str(s).charCodeAt(0) : fail("ILLEGAL QUANTITY")),
+      "STR$": (x) => formatNumber(num(x)), "CHR$": (x) => String.fromCharCode(byteArg(x, 0)),
       // Applesoft: a length of 1-255 for LEFT$ and RIGHT$; MID$ starts at 1-255
       // and takes 0-255 characters.
       "LEFT$": (s, n) => str(s).slice(0, byteArg(n, 1)),
@@ -1392,7 +1404,8 @@ export function createBasic({
         continue;
       }
       const v = p.expression();
-      buf += typeof v === "number" ? formatNumber(v) : v;
+      // A string's own line feeds (CHR$(10)) aren't the "\n" PRINT ends lines with.
+      buf += typeof v === "number" ? formatNumber(v) : v.replace(/\n/g, LF);
     }
     // DOS 3.3 CHR$(4) (Ctrl-D) hook at the start of a printed line.
     if (atLineStart && newlineAfter && buf.startsWith("\x04")) {
@@ -1574,6 +1587,19 @@ export function createBasic({
     update();
   }
 
+  // An INPUT line's answers, split at commas outside quotes: "HELLO, WORLD",OK
+  // is two answers. A quoted answer is what is inside the quotes.
+  function splitAnswer(line) {
+    const out = [];
+    let field = "", quoted = false;
+    for (const ch of line) {
+      if (ch === '"') quoted = !quoted;
+      if (ch === "," && !quoted) { out.push(field); field = ""; continue; }
+      field += ch;
+    }
+    out.push(field);
+    return out;
+  }
   function answer(line) {
     write(inputPrompt + line + "\n", false);
     if (machineWait === "line") {
@@ -1588,7 +1614,7 @@ export function createBasic({
       slice();
       return;
     }
-    const values = inputTargets.length > 1 ? line.split(",") : [line];
+    const values = inputTargets.length > 1 ? splitAnswer(line) : [line];
     const parsed = [];
     for (let k = 0; k < inputTargets.length; k++) {
       const raw = (values[k] ?? "").trim();

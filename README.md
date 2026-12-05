@@ -150,7 +150,7 @@ Executing `BRK` or jumping to any unmapped `$C000–$FFFF` address prints the PC
 ]LOCK MINE  ]UNLOCK MINE            toggles * in CATALOG; locked files reject SAVE/DELETE
 ]RENAME MINE,YOURS  ]DELETE YOURS   RENAME onto a name in use says FILE LOCKED
 ]VERIFY HELLO                       prints FILE NOT FOUND if missing
-]INIT HELLO,V12                     sets disk volume (1–254) and saves current program
+]INIT HELLO,V12                     erases saved files, sets volume (1–254), saves program
 ]INT                                switch to Integer BASIC (> prompt, 16-bit ints)
 >FP                                 switch back to Applesoft (] prompt)
 ]MON C  ]NOMON                      echo DOS commands issued by a program
@@ -174,7 +174,7 @@ The hardware and software target **early 1983 (Apple II Plus / early Apple IIe)*
 - **BASIC programs are not stored as tokens in RAM:** Program lines and variables live in JS maps rather than `$0800+`, so `FRE(0)` always returns `35000` and `POKE` cannot self-modify BASIC code.
 - **6502 simplifications:** Undocumented opcodes run as 1-byte, 2-cycle `NOP`s. Hardware IRQ/NMI lines and cycle-exact video beam racing (mid-frame soft-switch splits) are not emulated.
 - **Monochrome phosphor only:** Only the green Monitor II is modelled; NTSC artifact colour fringing is not rendered.
-- **High-level disk simulation:** There is no `.dsk` / `.woz` sector image loader, RWTS `$B7B5` interface, `BLOAD` / `BSAVE` / `BRUN`, or DOS sequential/random text files (`OPEN` / `READ` / `WRITE`). `INIT` sets the volume number and saves the current BASIC program without deleting built-in files.
+- **High-level disk simulation:** There is no `.dsk` / `.woz` sector image loader, RWTS `$B7B5` interface, `BLOAD` / `BSAVE` / `BRUN`, or DOS sequential/random text files (`OPEN` / `READ` / `WRITE`). `INIT` erases every file saved in this browser (locked ones too), sets the volume number and saves the current BASIC program as the greeting; the built-in programs stay.
 - **Touch hit-testing:** `updateElementGeometry()` accepts a single projective matrix. Mouse and pen hover track the local tangent plane on the curved glass (under 1 px error), whereas a touch tap without hover projects onto the average bulge plane (`4/9` of sag: up to ~10 form px off head-on, ~25 px at the steepest orbit angle).
 - **Web Audio autoplay policy:** Browsers mute audio until the first user gesture on the page, so the initial page-load boot runs silently; clicking `RESET`, cycling the bezel power switch, or typing `PR#6` plays the boot audio.
 

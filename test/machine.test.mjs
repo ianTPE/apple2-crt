@@ -180,3 +180,12 @@ test("HLIN from code to the point it starts at plots it", async () => {
   await b.run("HGR: HCOLOR= 3: CALL 768: PRINT PEEK(8192)");
   assert.match(b.printed, /\n32\n$/);
 });
+
+test("SETGR and HGR from code set the text window to rows 20-24 too", async () => {
+  for (const at of [0xfb40, 0xf3e2]) {
+    const b = machine();
+    await b.load(0x300, [0x20, at & 0xff, at >> 8, 0x60]);           // JSR SETGR / HGR; RTS
+    await b.run("POKE 35,10: CALL 768: PRINT PEEK(34); \" \"; PEEK(35)");
+    assert.match(b.printed, /\n20 24\n$/, at.toString(16));
+  }
+});

@@ -150,7 +150,7 @@ python3 -m http.server 8000     # 或 npm start
 ]LOCK MINE  ]UNLOCK MINE            切換 CATALOG 前方的 *；鎖定檔案拒絕 SAVE／DELETE
 ]RENAME MINE,YOURS  ]DELETE YOURS   改成已存在的檔名會顯示 FILE LOCKED
 ]VERIFY HELLO                       檔案不存在時印出 FILE NOT FOUND
-]INIT HELLO,V12                     設定磁片編號（1–254）並存下目前程式
+]INIT HELLO,V12                     抹除已存檔案、設定磁片編號（1–254）並存下目前程式
 ]INT                                切換至 Integer BASIC（> 提示字元，16 位元整數）
 >FP                                 切回 Applesoft（] 提示字元）
 ]MON C  ]NOMON                      切換是否回顯程式送出的 DOS 指令
@@ -174,7 +174,7 @@ python3 -m http.server 8000     # 或 npm start
 - **BASIC 程式未以 token 形式存入 RAM：** 程式行與變數存在 JS 結構中而非 `$0800+`，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。
 - **6502 簡化部分：** 未公開（undocumented）opcode 一律視為 1 位元組、2 週期的 `NOP`；未模擬硬體 IRQ/NMI 中斷線與掃描線週期級別的 beam racing（畫面中段切換軟開關）。
 - **僅模擬單色綠幕：** 只模擬綠色磷光的 Monitor II，未實作彩色 NTSC 複合訊號的色偏條紋（artifact color）。
-- **高階磁片模擬：** 不支援載入 `.dsk` / `.woz` 磁區映像檔、無 `$B7B5` RWTS 介面、無 `BLOAD` / `BSAVE` / `BRUN` 與 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 僅變更磁片編號並存下目前程式，不會抹除內建檔案。
+- **高階磁片模擬：** 不支援載入 `.dsk` / `.woz` 磁區映像檔、無 `$B7B5` RWTS 介面、無 `BLOAD` / `BSAVE` / `BRUN` 與 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。
 - **觸控點擊投影誤差：** `updateElementGeometry()` 只接受單一投影矩陣；滑鼠與觸控筆懸停時會即時追蹤曲面切平面（誤差小於 1 px），手指觸控因無事前懸停，第一次點擊改用面板平均鼓起深度平面（`4/9` 拱高：正面誤差最多約 10 表單像素，最斜視角約 25 像素）。
 - **Web Audio 自動播放限制：** 瀏覽器在首次點擊或按鍵前會靜音音訊，因此剛打開網頁的第一次開機不會出聲；點 `RESET`、按螢幕電源鍵或輸入 `PR#6` 即可聽見開機嗶聲與軟碟機步進聲。
 
