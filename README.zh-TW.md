@@ -171,6 +171,13 @@ python3 -m http.server 8000     # 或 npm start
 
 在提示字元下直接打 `OPEN`、`READ` 會印 `NOT DIRECT COMMAND`；`WRITE`、`APPEND` 與開新檔會印 `WRITE PROTECTED`。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。140 KB 的 ProDOS 磁片（1984 年才有，比這台機器晚一年）也讀得進來，當成 DOS 3.3 的磁片處理：檔案（子目錄裡的列成 `目錄/檔名`）用 DOS 的格式列出（`BAS` 顯示為 `A`、`INT` 為 `I`、`BIN` 為 `B` 並帶載入位址、`TXT` 為 `T`，其餘為 `S`），所以 `RUN`、`BRUN` 都能用；但不模擬 ProDOS 本身（開機選單、`CAT`、`/VOLUME/` 路徑）。兩者都不是的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 ROM 常式、軟開關或 DOS 內部的程式（或機器碼），不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
 
+### 去哪裡找老程式
+
+1. **David Ahl《BASIC Computer Games》系列：** 收錄 *Hamurabi*、*Super Star Trek* 等打字輸入遊戲的《BASIC Computer Games》（1978）與續集《More BASIC Computer Games》、《Big Computer Games》可在 [atariarchives.org](https://www.atariarchives.org/basicgames/) 線上閱讀；純文字 `.bas` 原始碼亦收錄於 [Vintage BASIC](http://www.vintage-basic.net/games.html)（HTTP）與 GitHub 的 [`coding-horror/basic-computer-games`](https://github.com/coding-horror/basic-computer-games)。這些程式是寫給早期各種微電腦通用的 BASIC，幾乎不用 `POKE`，很適合直接跑在這套直譯器上——請一行一行輸入（輸入框一次只收單行，整段貼上不會自動分行）。Ahl 已於 2022 年 6 月將自己撰寫的所有文章、書籍與軟體釋出至公眾領域（見 [Adafruit 報導](https://blog.adafruit.com/2022/06/16/david-ahl-places-all-his-classic-computing-publications-into-the-public-domain/)與[維基百科](https://en.wikipedia.org/wiki/David_H._Ahl)），但書中有不少遊戲是其他作者投稿的，轉散佈前仍請先確認原作者授權。
+2. **《Nibble》雜誌（1980–1992）：** 專門面向 Apple II 愛好者的雜誌程式，大量使用 `POKE` 搭配 `CALL`、`DATA` 機器碼載入與高解析度 shape table，適合用來測試本機的 6502 核心與 ROM 進入點。網際網路檔案館（Internet Archive）保存了《[*Nibble Express*](https://archive.org/details/nibbleexpress0000unse)》合訂本掃描檔與各期隨刊 `.dsk` 磁片映像（例如 [`nibbledisks_nib18`](https://archive.org/details/nibbledisks_nib18)），Asimov 的 `images/publications/nibble/` 目錄下亦找得到。
+3. **《COMPUTE!》系列：** 網際網路檔案館收錄了《[*Compute!'s First Book of Apple*](https://archive.org/details/Computes_First_Book_of_Apple)》等書刊掃描檔，Apple II 檔案庫與復古電腦論壇上也有愛好者將書中打字遊戲整理成的 `.dsk` 磁片映像。
+4. **Asimov Apple II 檔案庫：** 歷史悠久的 Apple II 收藏庫（`ftp.apple.asimov.net`，HTTPS 鏡像見 [apple2.org.za](https://mirrors.apple2.org.za/ftp.apple.asimov.net/)，網際網路檔案館亦有完整快照如 [`asimov_apple_archive_2016_07`](https://archive.org/details/asimov_apple_archive_2016_07)），`images/` 目錄下保存了數以萬計的檔案與 `.dsk`／`.po` 磁片映像。把 `.dsk` 放進 Disk II 磁碟機後輸入 `CATALOG` 即可，DOS 3.3 與 ProDOS 磁片都讀得進來；需要用到本頁未模擬硬體或自訂防拷 RWTS 的軟體則無法執行（見下文「已知限制」）。
+
 ## 為什麼鎖定在 1983 年
 
 這套軟硬體對準的是 **1983 年初（Apple II Plus 到早期 Apple IIe）**，而非 1977 年首發機或 1984 年後的 ProDOS：
