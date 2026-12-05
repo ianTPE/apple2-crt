@@ -2,245 +2,198 @@
 
 [English](README.md)
 
-在瀏覽器裡的曲面綠色磷光 CRT 上，跑一個 Apple ][ 風格的 BASIC。
-螢幕上是真的 HTML 表單（打字、選取、焦點、游標都是瀏覽器原生的），
-用 [html-in-canvas](https://github.com/WICG/html-in-canvas) 畫進 WebGPU 材質，
-再用 three.js 貼到微微鼓起的玻璃面板上。點在曲面上也會點到正確的字。
+我在瀏覽器裡做了一個 1983 年的 Apple II 環境——包含 Applesoft BASIC、Integer BASIC、DOS 3.3 磁片指令、System Monitor 與 NMOS 6502 CPU——跑在一台 3D 綠色磷光 Apple Monitor II 映像管螢幕上。線上試玩：https://iantpe.github.io/apple2-crt/
 
-**線上試玩：https://iantpe.github.io/apple2-crt/**
+## 技術架構
 
-## 瀏覽器
+- **純 JS 實作的 Applesoft 與 Integer BASIC 直譯器（`basic.js`）：** 從頭自製，不含任何 Apple ROM。同時支援浮點數 Applesoft（`]`）與 Wozniak 風格的 16 位元 Integer BASIC（`>`），並用 `localStorage` 模擬 560 磁區的 DOS 3.3 軟碟（支援 `CATALOG`、`SAVE`、`LOAD`、`LOCK` 與 `CHR$(4)` 程式內呼叫）。
+- **記憶體映射的文字、低解析度與高解析度畫面：** 畫面狀態直接放在一塊 64 KB 的 `Uint8Array` 裡。`PRINT`、`PLOT`、`HPLOT`、`DRAW`/`XDRAW`、`POKE` 與 6502 機器碼讀寫的都是同一塊依 Apple II 交錯排列的顯示記憶體——文字與低解析度頁在 `$0400–$0BFF`、高解析度頁在 `$2000–$5FFF`、軟開關在 `$C000–$C0FF`。由於螢幕是單色綠幕，16 色低解析度與 8 色高解析度並非轉成 RGB 色塊，而是直接照硬體位元圖樣繪出半點寬條紋、奇偶欄遮罩與高位元半點位移。
+- **依真機速度節流執行：** BASIC 每執行一個敘述推進約 1 ms 虛擬時間，6502 機器碼則以 1.023 MHz（每毫秒 `1,023` 週期）推進，每個執行切片最多超前 `performance.now()` 16 ms。當年靠 `FOR … NEXT` 空迴圈計時的程式會維持原本速度（`FOR I = 1 TO 3000: NEXT` 約 3 秒），對 `$C030` 的喇叭切換也會依虛擬時鐘的時間點透過 Web Audio 播出（在機器碼裡精確到每個週期，所以音高正確）。
+- **通過測試套件驗證的 NMOS 6502 核心（`cpu6502.js`）：** 實作全部 151 個正式 opcode、NMOS 十進位模式旗標行為（`N`、`V`、`Z` 由二進位加法結果決定）、跨頁週期加成與 `JMP ($xxFF)` 跨頁讀取 bug，`npm test` 會直接跑完 [Klaus Dormann 的 6502 功能測試](https://github.com/Klaus2m5/6502_65C02_functional_tests)。內附查表式反組譯器供 Monitor 的 `L` 指令使用。
+- **以 JS 攔截 ROM 進入點：** Apple 的 ROM 受版權保護，因此 `$D000–$FFFF` 不放任何原廠韌體映像。當 `CALL` 或 6502 執行到常見的 Monitor 與 Applesoft 副程式位址（如 `$FDED COUT`、`$FC58 HOME`、`$FD0C RDKEY`、`$FCA8 WAIT`、`$F800` 低解析度繪圖、`$F3E2` 高解析度繪圖），JS 會直接在共用的 64 KB 記憶體上完成對應動作並模擬 `RTS` 返回。
+- **以 [html-in-canvas](https://github.com/WICG/html-in-canvas) 繪製曲面 CRT：** 終端機是 `<canvas>` 裡一個真正的 HTML `<form>`，打字、反白選取、剪貼簿、焦點與游標移動都由瀏覽器原生處理。每次重繪時透過 `GPUQueue.drawElementImageToTexture()` 將表單上傳成 WebGPU 材質，由 three.js 的 TSL shader 在鼓起的玻璃曲面上加上磷光暈開、掃描線暗紋、暗角與玻璃反光，再透過 `canvas.updateElementGeometry()` 以指標所在位置的切平面做投影轉換，讓點在曲面玻璃上的點擊落回正確的字元格。
 
-需要 html-in-canvas 加 WebGPU：Chrome 158 以上和最新版 Edge，桌機和 Android 都可以。
-Safari / iOS 和 Firefox 目前還不支援，頁面會說明原因，螢幕保持空白。
+## 瀏覽器需求與本機執行
 
-## 執行
+需要支援 WICG `html-in-canvas` 加 WebGPU 的瀏覽器：桌機與 Android 上的 **Chrome 158+** 或**最新版 Edge**。Safari / iOS 與 Firefox 目前尚未實作 `html-in-canvas`，開啟時頁面會顯示說明，映像管保持空白。
 
-也可以在本機跑。頁面用 ES module，要透過靜態伺服器開：
+若要在本機執行，因頁面使用 ES module，需透過靜態 HTTP 伺服器開啟：
 
 ```sh
 python3 -m http.server 8000     # 或 npm start
-# 開 http://localhost:8000/
+# 開啟 http://localhost:8000/
 ```
 
-## 第一次用 Apple II？
-
-1983 年的電腦沒有滑鼠、視窗和圖示。開機後螢幕上只有字，你打一行指令、按 Enter，電腦回你一行字。
-就這樣而已，下面跟著打一遍就會了。
-
-**1. 等它開機。** 打開頁面後，軟碟機會慢慢讀大約 6 秒，最後停在這樣的畫面：
-
-```
-]█
-```
-
-`]` 是提示字元，意思是「我準備好了，請下指令」，旁邊閃爍的方塊是游標。
-點一下螢幕，就可以開始打字。小寫會自動變成大寫，因為那時的電腦只認大寫字母。
-
-**2. 把它當計算機。** 打 `PRINT 2+3` 再按 Enter，電腦回答 `5`。
-`PRINT` 是「印出來」的意思，可以縮寫成 `?`，例如打 `? 10*7`。乘號是 `*`，除號是 `/`。
-
-**3. 玩一個遊戲。** 打 `CATALOG` 看磁片上有哪些程式，再打 `RUN GUESS` 開始玩猜數字。
-看到 `YOUR GUESS?` 就打一個數字、按 Enter。玩到一半想離開，按 Ctrl-C 或 Esc。
-
-**4. 寫你的第一個程式。** 開頭有編號的行不會馬上執行，而是存成程式，電腦會照編號由小到大一行一行跑：
-
-```
-]NEW
-]10 INPUT "WHAT IS YOUR NAME? ";N$
-]20 PRINT "HELLO, ";N$;"!"
-]RUN
-WHAT IS YOUR NAME? ANNA
-HELLO, ANNA!
-```
-
-`NEW` 清掉記憶體裡的舊程式，`INPUT` 等你打字並存進變數 `N$`（`$` 表示裝的是文字），`RUN` 開始執行。
-打 `LIST` 可以看程式的內容。想改哪一行，就用同一個編號重打一次；只打編號（例如 `20`）就是刪掉那一行。
-習慣上編號取 10、20、30，中間留空位，之後要插入新的一行比較方便。
-
-**5. 讓它一直跑。** 加上 `30 GOTO 20` 再 `RUN`，程式跑到第 30 行會跳回第 20 行，於是一直重複印下去。
-這就是迴圈。按 Ctrl-C 停下來，畫面會印 `BREAK IN 30`，告訴你停在第幾行。
-
-**6. 存起來。** 打 `SAVE NAME` 把程式存到磁片上（其實是存在這個瀏覽器裡），`CATALOG` 就會多一個 `NAME`。
-下次開頁面，打 `RUN NAME` 就能叫回來。
-
-**7. 畫圖。** `GR` 把畫面大部分變成可以畫的大方塊：
-
-```
-]GR
-]COLOR= 15
-]HLIN 5,34 AT 5
-]VLIN 5,35 AT 20
-]NEW
-]10 FOR I = 0 TO 15: COLOR= I: PLOT I * 2 + 4, 30: NEXT
-]RUN
-```
-
-`HLIN` 畫橫線，`VLIN` 畫直線，`PLOT` 畫一個方塊；橫的是 0–39，直的是 0–39。
-這台螢幕只有綠色，所以 16 種顏色會變成亮度不同的條紋。打 `TEXT` 回到全文字畫面。
-
-**打錯了也沒關係。** `?SYNTAX ERROR` 只是「我看不懂」，例如把 `PRINT` 打成 `PRNT`。
-文字要加雙引號：打 `PRINT HELLO` 會印出 `0`，因為電腦把 HELLO 當成一個還沒放東西的變數。
-真的卡住了，就按右上角的 `RESET` 重開機，存過的程式都還在。
-
-## 怎麼玩
+## 基本操作
 
 ```
 ]CATALOG           列出磁片上的程式
-]RUN GUESS         載入並執行
+]RUN GUESS         載入並執行程式
 ]LIST              顯示記憶體裡的程式（開機預設為 HELLO）
-]10 PRINT "HI"     新增或取代一行；打 ]10 刪除
-]SAVE MINE         存在這個瀏覽器（localStorage）
+]10 PRINT "HI"     新增或取代第 10 行；只打 ]10 則刪除該行
+]SAVE MINE         存進這個瀏覽器（localStorage）
 ]PR#6              重新啟動 DOS 3.3 System Master 磁片
-]VERSION           顯示這份頁面的版本（更新後重新整理，直到版本號改變）
-]HELP
+]VERSION           顯示目前載入的建置雜湊碼（更新後可重新整理確認是否變更）
+]HELP              列出支援的指令與語法
 ```
 
-Ctrl-C 或 Esc 中斷執行中的程式，↑ / ↓ 叫回先前的指令。
-拖曳背景可以 360° 旋轉檢視機身與 CRT 背面；右上角的 `RESET` 按鈕重置重開機（模擬 `Ctrl-Open-Apple-Reset` 冷重置，含 1kHz 開機嗶聲與 Disk II 磁頭歸零聲），螢幕內框右上角的實體電源鍵只開關螢幕：主機照常在跑，再打開時映像管亮起就是原本的畫面。
+- **鍵盤：** `Ctrl-C` 或 `Esc` 中斷執行中的程式或無窮迴圈；`↑` / `↓` 叫回先前的指令。
+- **3D 視角：** 在螢幕文字外拖曳可 360° 旋轉檢視 Apple Monitor II 機殼與 CRT 背面構造；拖曳右上角轉盤外圈（或按左右方向鍵）可旋轉畫面傾角，點中間 `Straighten` 轉回正面。
+- **硬體按鍵：** 右上角 `RESET` 按鈕觸發冷重置（同實機 `Ctrl-Open-Apple-Reset`，含 1 kHz 開機嗶聲與 Disk II 第 0 軌步進馬達歸零聲）；螢幕內框右上角的自鎖式電源鍵只開關 CRT 螢幕本身，關掉時 Apple II 主機仍在背後繼續執行，再按開就能看到原本的畫面。
 
-### 磁片上的遊戲
+### 磁片上的內建程式
 
-都是為這個專案寫的原創遊戲。
+`disk.js` 裡的程式皆為本專案從頭編寫（另含開機自動執行的 `HELLO`）：
 
-| 程式 | |
+| 程式 | 說明 |
 |---|---|
-| `GUESS` | 7 次內猜出 1 到 100 的數字 |
-| `ORCHARD` | 經營蘋果園 8 年：天氣、市價、何時賣、何時種 |
-| `ROCKET` | 用滑鼠操控火箭穿過星空：`XDRAW` 動畫 |
-| `TUNE` | 用一小段 6502 機器碼演奏音階，就像當年雜誌上的程式 |
-| `MOONDROP` | 每回合 5 秒噴燃料，以低於 5 m/s 的速度觸地 |
+| `GUESS` | 在 7 次內猜出 1 到 100 的數字 |
+| `ORCHARD` | 經營蘋果園 8 年：決定每年買賣數量與種樹時機 |
+| `ROCKET` | 用滑鼠上下操控火箭穿過星空，示範高解析度圖形表 `XDRAW` 動畫 |
+| `TUNE` | 把一段 21 位元組的 6502 機器碼 `POKE` 進 `$0302`，切換 `$C030` 演奏音階 |
+| `MOONDROP` | 每回合 5 秒決定噴射 0–20 單位燃料，以低於 5 m/s 登陸月球 |
 
-### 支援的 BASIC
+## 第一次接觸 Apple II？
 
-`PRINT`（`;` `,` `TAB()` `SPC()`）、`INPUT`、`GET`、`LET`、`IF … THEN`、`GOTO`、
-`GOSUB` / `RETURN`、`ON … GOTO` / `ON … GOSUB`、`FOR … TO … STEP` / `NEXT`、`END`、
-`STOP`、`REM`；`DIM` 陣列（沒宣告時最多到 `A(10)`）；`READ` / `DATA` / `RESTORE`；`DEF FN`；
-`HOME`、`VTAB`、`HTAB`、`INVERSE`、`FLASH`、`NORMAL`、`TEXT`、`SPEED=`、`CALL`、`CLEAR`；
-數值和字串變數（`A$`）；`AND OR NOT`、`^`、`MOD`；
-`RND INT ABS SGN SQR SIN COS TAN ATN LOG EXP LEN VAL ASC STR$ CHR$ LEFT$ RIGHT$ MID$ POS FRE`。
-`CHR$(7)` 和 `CALL -198` 讓喇叭嗶一聲；`CALL -936` 清畫面，`CALL -958` 清掉游標以下，`CALL -868` 清掉這一列剩下的部分；
-`CALL 62450` 清掉高解析度畫面，`CALL 62454` 用目前的 `HCOLOR=` 填滿它。
+1983 年的家用電腦沒有滑鼠桌面、視窗或圖示。開機後只有文字提示符號：打一行指令、按 Enter，電腦回你文字。照下面打一遍就能上手：
 
-`VTAB` 和 `HTAB` 可以把游標移到 24 × 40 畫面的任何位置，印出的字會蓋掉原本的字，跟真機一樣。
-`GET` 不用按 Enter、也不顯示，按一個鍵就讀一個，適合要馬上反應的遊戲；方向鍵會給
-`CHR$(8)`、`CHR$(21)`、`CHR$(11)`、`CHR$(10)`。
+1. **等它開機。** 軟碟開機約需 6 秒，最後停在 `]█`。`]` 是 Applesoft 提示字元，`█` 是游標。點一下畫面直接打字，輸入小寫會自動轉成大寫。
+2. **當計算機用。** 打 `PRINT 2+3` 按 Enter 會印出 `5`。`?` 是 `PRINT` 的縮寫（例如 `? 10*7`）。乘號是 `*`，除號是 `/`。
+3. **跑一個遊戲。** 打 `CATALOG` 看磁片目錄，再打 `RUN GUESS`。中途想離開按 `Ctrl-C` 或 `Esc`。
+4. **寫第一個程式。** 行首帶數字的輸入不會立刻執行，而是依行號大小存進記憶體：
+   ```
+   ]NEW
+   ]10 INPUT "WHAT IS YOUR NAME? ";N$
+   ]20 PRINT "HELLO, ";N$;"!"
+   ]RUN
+   WHAT IS YOUR NAME? ANNA
+   HELLO, ANNA!
+   ```
+   `NEW` 清空舊程式，`INPUT` 等待輸入並存進字串變數 `N$`，`RUN` 開始跑，`LIST` 列出程式碼。重打同一行號會覆蓋該行；只打行號（如 `20`）會刪除該行。行號間隔 10 是為了預留插入新行的空間。
+5. **做一個迴圈。** 補上 `30 GOTO 20` 再 `RUN` 就會無限重複。按 `Ctrl-C` 中斷時會印出 `BREAK IN 30` 標示停在哪一行。
+6. **存檔。** 打 `SAVE NAME` 會存進瀏覽器的 `localStorage`，`CATALOG` 裡會多出 `NAME`，下次打開網頁打 `RUN NAME` 即可載回。
+7. **畫圖。** `GR` 會把畫面上半部切成 40 × 40 的方塊畫布：
+   ```
+   ]GR
+   ]COLOR= 15
+   ]HLIN 5,34 AT 5
+   ]VLIN 5,35 AT 20
+   ]NEW
+   ]10 FOR I = 0 TO 15: COLOR= I: PLOT I * 2 + 4, 30: NEXT
+   ]RUN
+   ```
+   `HLIN` 畫橫線、`VLIN` 畫直線、`PLOT` 畫單一方塊（座標 `0–39` × `0–39`）。單色綠幕下 16 種顏色會呈現為不同密度的條紋。打 `TEXT` 切回純文字畫面。
+8. **打錯字怎麼辦。** `?SYNTAX ERROR` 只是語法無法解析（例如把 `PRINT` 打成 `PRNT`）。字串要加雙引號，打 `PRINT HELLO` 會印出 `0`，因為 `HELLO` 被當成未賦值的數值變數。卡住時按右上角 `RESET` 重開機即可，存過的檔案不會消失。
 
-低解析度繪圖：`GR` 把畫面上方變成 40 × 40 個方塊，下面留 4 列文字（`PLOT` 可以畫到第 0–47 列，40–47 列在文字底下）。
-`COLOR=` 0–15、`PLOT X,Y`、`HLIN X1,X2 AT Y`、`VLIN Y1,Y2 AT X`，`SCRN(X,Y)` 讀回方塊的顏色，`TEXT` 回到全文字畫面。
-Monitor II 只有綠色，16 種顏色照真機的方式呈現：每種顏色的 4 位元圖樣沿著一列、每半個點重複一次，
-所以會變成 16 種疏密不同的條紋，從黑色（0）、灰色（5、10）到整片實心（15）。
+## BASIC、繪圖與記憶體映射
 
+### 支援的 BASIC 語法
 
-高解析度繪圖：`HGR` 顯示第 1 頁，280 × 160 個點，下面留 4 列文字；`HGR2` 顯示第 2 頁，整個 280 × 192，沒有文字。
-`HCOLOR=` 0–7、`HPLOT X,Y`、`HPLOT X1,Y1 TO X2,Y2 TO …`，`HPLOT TO X,Y` 從上一個點接著畫。
-在綠色螢幕上，顏色的表現跟真機一樣：綠色和橙色（1、5）只點亮奇數欄，紫色和藍色（2、6）只點亮偶數欄，
-4–7 會讓那一組 7 個點往右偏半個點。所以用綠色在偶數 X 畫一個點，是看不到的。
+- **敘述：** `PRINT`（`;`、`,`、`TAB()`、`SPC()`）、`INPUT`、`GET`、`LET`、`IF … THEN`、`GOTO`、`GOSUB` / `RETURN`、`ON … GOTO` / `ON … GOSUB`、`FOR … TO … STEP` / `NEXT`、`END`、`STOP`、`REM`、`DIM`（未宣告陣列預設各維度 `0..10`）、`READ` / `DATA` / `RESTORE`、`DEF FN`、`HOME`、`VTAB`、`HTAB`、`INVERSE`、`FLASH`、`NORMAL`、`TEXT`、`GR`、`COLOR=`、`PLOT`、`HLIN … AT`、`VLIN … AT`、`HGR`、`HGR2`、`HCOLOR=`、`HPLOT … TO`、`DRAW … AT`、`XDRAW … AT`、`ROT=`、`SCALE=`、`SPEED=`、`POKE`、`CALL`、`CLEAR`。
+- **型別與運算子：** 浮點數（最多 9 位有效數字、省略前導零）、16 位元整數（`INT` 模式下 `-32767..32767`）、字串（`A$`）、多維數值與字串陣列、`AND`、`OR`、`NOT`、`^`、`MOD`、`=`、`<>`、`<`、`>`、`<=`、`>=`。
+- **函數：** `RND`、`INT`、`ABS`、`SGN`、`SQR`、`SIN`、`COS`、`TAN`、`ATN`、`LOG`、`EXP`、`LEN`、`VAL`、`ASC`、`STR$`、`CHR$`、`LEFT$`、`RIGHT$`、`MID$`、`POS`、`FRE`、`SCRN`、`PEEK`、`PDL`。
+- **BASIC 直接處理的 `CALL` 位址：** `CALL -936` 清空畫面（同 `HOME`）；`CALL -958` 清除游標以下畫面；`CALL -868` 清除游標至該列結尾；`CALL -198`（及 `CHR$(7)`）觸發喇叭嗶聲；`CALL 62450` 清空目前高解析度頁；`CALL 62454` 以目前的 `HCOLOR=` 填滿高解析度頁；`CALL -151` 進入 System Monitor（`*`）。`CALL` 其他位址則直接啟動 6502 執行該處機器碼。
 
-`PEEK` 和 `POKE` 可以讀寫 64K 記憶體和硬體開關：
+### 文字定位、按鍵、搖桿與繪圖模式
 
-| | |
+- **24 × 40 文字格：** `VTAB`（1–24）與 `HTAB`（1–40）可將游標移到任意格並直接覆寫原有字元。畫面只保留目前可見的 24 列，捲出頂端的內容不會保留。
+- **即時按鍵與搖桿：** `GET` 不需按 Enter 也不回顯，單鍵即讀（左、右、上、下方向鍵分別傳回 `CHR$(8)`、`CHR$(21)`、`CHR$(11)`、`CHR$(10)`）。程式執行中按下的鍵會鎖存在 `$C000`（`PEEK(-16384)`）供 `GET` 或 `PEEK` 讀取。`PDL(0)` 與 `PDL(1)` 將滑鼠在視窗內的水平與垂直位置對應為 `0–255`；按鈕 0 為滑鼠左鍵或左 `Alt`，按鈕 1 為右 `Alt`。
+- **低解析度繪圖（`GR`）：** 上方 40 × 40 格色塊搭配下方 4 列文字（`PLOT` 可畫 Y `0–47`，`40–47` 位於下方文字視窗同一塊記憶體），支援 `COLOR=` `0–15`、`PLOT X,Y`、`HLIN X1,X2 AT Y`、`VLIN Y1,Y2 AT X` 與 `SCRN(X,Y)`。低解析度與文字第 1 頁共用 `$0400–$07FF`，因此在繪圖區印字會寫成色塊，從 `GR` 切回 `TEXT` 也會看到色塊對應的字元直到執行 `HOME`。在綠色 Monitor II 上，每個顏色的 4 位元圖樣每半個點重複一次，形成黑（`0`）、灰（`5`、`10`）到全亮（`15`）共 16 種疏密條紋。
+- **高解析度繪圖（`HGR` / `HGR2`）：** `HGR` 開啟第 1 頁（`280 × 160` 加底部 4 列文字）；`HGR2` 開啟第 2 頁（`280 × 192` 全螢幕無文字）。支援 `HCOLOR=` `0–7`、`HPLOT X,Y`、`HPLOT X1,Y1 TO X2,Y2 TO …` 與從上一點延伸的 `HPLOT TO X,Y`。綠幕上的點亮規則比照硬體：綠與橙（`1`、`5`）只點亮奇數 X 欄，紫與藍（`2`、`6`）只點亮偶數 X 欄，`4–7` 會將該位元組最高位元設為 1 使整組 7 個點往右偏移半個點——因此用 `HCOLOR= 1` 畫在偶數 X 座標上不會發亮。
+- **向量圖形表（Shape tables）：** `DRAW N AT X,Y`（或只寫 `DRAW N` 接續上一點）依位址 `232–233`（`$E8–$E9`）指向的圖形表畫出第 `N` 號圖形；`XDRAW` 則將點做 XOR 反轉，同位置畫第二次即可擦除。支援 `SCALE=` `1–255`（`0` 代表 256）與 `ROT=` `0–63`（`16` 代表旋轉 90°）。表格格式比照 Applesoft：`[圖形數量, 保留位元組, 2 位元組位移…, 圖形向量位元組…]`，每個位元組最多編碼三步（位元 `0–2`、`3–5`、`6–7`：低 2 位元代表上、右、下、左，第 3 位元代表移動前先畫點，`0` 位元組結束圖形）。完整範例見 `disk.js` 中的 `ROCKET`。
+
+### 記憶體映射與軟開關（`PEEK` / `POKE`）
+
+| 位址（十進位／十六進位） | 功能 |
 |---|---|
-| `PEEK(-16336)` | 喇叭響一下；放在迴圈裡就是一個音 |
-| `PEEK(-16384)`、`POKE -16368,0` | 最後按的鍵（清掉之前會加 128），以及清掉它 |
-| `POKE -16304,0` … `-16297,0` | 圖形／文字、全螢幕／混合、第 1／2 頁、低／高解析度 |
-| `PEEK(-16287)`、`PEEK(-16286)` | 搖桿按鈕：按下時是 128 |
-| `PEEK(36)`、`PEEK(37)`、`POKE 36,X`、`POKE 37,Y` | 游標所在的欄和列 |
-| `POKE 34,T`、`POKE 35,B` | 文字視窗：第 T 到 B − 1 列會捲動，其他列不動 |
-| 1024–2047（2048–3071） | 文字第 1（2）頁：一個位元組一個字；128 + 字碼是一般字，64 + 是閃爍，0 + 是反白 |
-| 8192–16383（16384–24575） | 高解析度第 1（2）頁：一個位元組 7 個點，最高位元讓它們偏移 |
+| `PEEK(-16336)`（`$C030`） | 切換喇叭振膜一次；放在計時迴圈中可發出指定頻率音調 |
+| `PEEK(-16384)`（`$C000`）、`POKE -16368,0`（`$C010`） | 讀取鍵盤鎖存值（未清除前為字碼 `+ 128`），以及清除鍵盤旗標 |
+| `POKE -16304,0` … `-16297,0`（`$C050–$C057`） | 顯示軟開關：圖形／文字、全螢幕／混合、第 1／2 頁、低／高解析度 |
+| `PEEK(-16287)`、`PEEK(-16286)`（`$C061`、`$C062`） | 搖桿按鈕 0 與 1（按下為 `128`，放開為 `0`） |
+| `PEEK(36)`、`PEEK(37)`、`POKE 36,X`、`POKE 37,Y` | 游標所在欄 `CH`（`$24`）與列 `CV`（`$25`） |
+| `POKE 34,T`、`POKE 35,B` | 文字捲動視窗頂端（`$22`）與底端（`$23`）：僅第 `T` 到 `B - 1` 列會捲動 |
+| `232–233`（`$E8–$E9`） | 圖形表起始位址指標（低位元組、高位元組） |
+| `1024–2047`（`$0400–$07FF`）、`2048–3071`（`$0800–$0BFF`） | 文字／低解析度第 1、2 頁（Apple 交錯列序：第 0 列 = `1024`、第 1 列 = `1152`、第 8 列 = `1064`；`128+` 一般、`64+` 閃爍、`0+` 反白；`POKE 1024,193` 會在左上角寫入 `'A'`） |
+| `8192–16383`（`$2000–$3FFF`）、`16384–24575`（`$4000–$5FFF`） | 高解析度第 1、2 頁（位元 `0–6` 對應 7 個點，位元 `7` 控制半點右移） |
 
-畫面就是這塊記憶體，跟真機一樣：`PRINT`、`PLOT`、`HPLOT` 都寫在這裡，`POKE 1024,193` 會在左上角出現一個 A。
-列的排列是 Apple 的交錯方式：第 1 列從 1152 開始，第 8 列從 1064 開始。
-低解析度圖形也用文字頁的記憶體，所以在圖形區印字會變成色塊；`GR` 之後再 `TEXT`，色塊會變成一堆字元，打 `HOME` 就清掉了。
-畫面只有 24 列，捲出上方的內容就不見了。
+## 6502 機器碼、Monitor 與 ROM 攔截
 
-`PDL(0)` 和 `PDL(1)` 是遊戲搖桿，0–255：這裡用滑鼠在視窗裡的左右和上下位置。
-按鈕 0 是滑鼠左鍵或左 Alt，按鈕 1 是右 Alt。程式執行時按的鍵，會等著給 `PEEK(-16384)` 或 `GET` 讀取。
+執行 `CALL -151` 會進入 `*` 提示符號的 System Monitor：
 
-程式照當年的速度執行：每個敘述大約 1 毫秒，所以 `FOR I = 1 TO 3000: NEXT` 大約要等 3 秒，
-用空迴圈控制速度的遊戲和動畫，會跟當年一樣快慢。喇叭的「喀」聲照機器的時間播放，所以音高和長度都對。
-（瀏覽器要在頁面上點過或按過鍵之後才會出聲。）
-圖形表：`DRAW N AT X,Y` 用 `HCOLOR=` 畫出 232–233 指向的圖形表裡第 N 個圖形；
-`XDRAW` 則是把點反轉，所以同一個位置再 `XDRAW` 一次就會擦掉，這是當年 BASIC 做動畫最常用的方法。
-`SCALE=` 1–255（0 代表 256），`ROT=` 0–63（16 是轉四分之一圈）。只寫 `DRAW N` 會畫在上一個點。
-圖形表的格式：圖形個數、一個空位元組、每個圖形 2 個位元組的位移，接著是圖形本身。
-每個位元組最多放三步（位元 0–2、3–5、6–7）：低 2 位元是往上、右、下、左，第 3 位元代表先畫點再移動，0 代表圖形結束。
-磁片上的 `ROCKET` 就是用 `DATA` 把一個圖形表 `POKE` 進記憶體。
+- `300` — 檢視單一位元組
+- `300.30F` — 傾印一段位址範圍（每列 8 個位元組）
+- `300:A9 01` — 從 `$0300` 起寫入十六進位位元組
+- `300L` — 反組譯 20 條 6502 指令（單打 `L` 繼續往下反組譯 20 條）
+- `300G` — 從 `$0300` 開始執行 6502 機器碼
+- `3D0G`（或 `3D3G`、`E003G`、`Ctrl-C`）— 保留程式回到 BASIC（`E000G` 則會清空 BASIC 程式冷啟動）
 
-`CALL -151` 進入 Monitor，提示符號是 `*`：`300` 顯示一個位元組，`300.30F` 顯示一段範圍，
-`300:A9 01` 寫入位元組，`300L` 反組譯 20 個指令（只打 `L` 接著列下 20 個），`300G` 執行那裡的程式，
-`3D0G`（或 Ctrl-C）回到 BASIC，程式還在。
+在 BASIC 裡 `CALL 位址`（或在 Monitor 打 `位址G`）會以 1.023 MHz 執行該處的 6502 機器碼，與 BASIC 共用整塊 64 KB 記憶體、顯示頁、鍵盤鎖存、搖桿與 `$C030` 喇叭，遇到 `RTS` 返回 BASIC。
 
-### 機器碼
+為了不散佈受版權保護的 Apple ROM，當 6502 跳到下列常用進入點時，會由 JS 直接執行對應動作並返回：
 
-`CALL` 到其他位址，就會執行那裡的 6502 機器碼，遇到 `RTS` 回到 BASIC。
-這顆 6502 就是 1983 年 IIe 用的 NMOS 版本：151 個正式指令全部都有，包含十進位模式和 `JMP ($xxFF)` 的 bug；
-速度照機器時間的 1.023 MHz 計算，所以機器碼裡的延遲迴圈和喇叭音高都跟當年一樣。
-它和上面那些記憶體共用：螢幕、硬體開關、喇叭、鍵盤都通。
-
-Apple 的 ROM 有版權，不能放進來。取而代之的是：6502 跑到機器碼最常呼叫的那些 ROM 副程式時，
-由頁面做同樣的事，再返回：
-
-| | |
+| 類別 | 攔截實作的 ROM 進入點 |
 |---|---|
-| 文字 | `COUT` $FDED、`COUT1` $FDF0、`CROUT` $FD8E、`CROUT1` $FD8B、`PRBYTE` $FDDA、`PRHEX` $FDE3、`PRNTAX` $F941、`PRBLNK` $F948、`PRBL2` $F94A |
-| 畫面 | `HOME` $FC58、`CLREOP` $FC42、`CLREOL` $FC9C、`VTAB` $FC22、`TABV` $FB5B、`BASCALC` $FBC1、`SETINV` $FE80、`SETNORM` $FE84、`INIT` $FB2F、`SETGR` $FB40 |
-| 鍵盤 | `RDKEY` $FD0C、`KEYIN` $FD1B、`RDCHAR` $FD35、`GETLN` $FD6A（一行字放在 $200，X 是長度）、`GETLNZ` $FD67、`GETLN1` $FD6F |
-| 聲音和時間 | `BELL` $FF3A、`BELL1` $FBDD、`WAIT` $FCA8 |
-| 低解析度 | `PLOT` $F800、`HLINE` $F819、`VLINE` $F828、`CLRSCR` $F832、`CLRTOP` $F836、`SETCOL` $F864、`SCRN` $F871 |
-| 高解析度（Applesoft） | `HGR` $F3E2、`HGR2` $F3D8、`HCLR` $F3F2、`BKGND` $F3F6、`HPOSN` $F411、`HPLOT` $F457、`HLIN` $F53A、`HCOLOR` $F6EC |
-| 離開 | `MON` $FF65、`MONZ` $FF69、`OLDRST` $FF59 進入 Monitor；$3D0、$3D3、$E003 回到 BASIC；$E000 也回到 BASIC，但會清掉程式 |
+| 文字輸出 | `COUT` `$FDED`、`COUT1` `$FDF0`、`CROUT` `$FD8E`、`CROUT1` `$FD8B`、`PRBYTE` `$FDDA`、`PRHEX` `$FDE3`、`PRNTAX` `$F941`、`PRNTX` `$F944`、`PRBLNK` `$F948`、`PRBL2` `$F94A` |
+| 畫面與視窗 | `HOME` `$FC58`、`CLREOP` `$FC42`、`CLREOL` `$FC9C`、`VTAB` `$FC22`、`TABV` `$FB5B`、`BASCALC` `$FBC1`、`SETINV` `$FE80`、`SETNORM` `$FE84`、`INIT` `$FB2F`、`SETTXT` `$FB39`、`SETGR` `$FB40` |
+| 鍵盤輸入 | `RDKEY` `$FD0C`、`KEYIN` `$FD1B`、`RDCHAR` `$FD35`、`GETLN` `$FD6A`（讀入 `$0200`，長度放 `X`）、`GETLNZ` `$FD67`、`GETLN1` `$FD6F`、`SETKBD` `$FE89`、`SETVID` `$FE93`（接受呼叫但不做事） |
+| 聲音與延遲 | `BELL` `$FF3A`、`BELL1` `$FBDD`、`WAIT` `$FCA8` |
+| 低解析度繪圖 | `PLOT` `$F800`、`HLINE` `$F819`、`VLINE` `$F828`、`CLRSCR` `$F832`、`CLRTOP` `$F836`、`SETCOL` `$F864`、`SCRN` `$F871` |
+| 高解析度繪圖（Applesoft） | `HGR` `$F3E2`、`HGR2` `$F3D8`、`HCLR` `$F3F2`、`BKGND` `$F3F6`、`HPOSN` `$F411`、`HPLOT` `$F457`、`HLIN` `$F53A`、`HCOLOR` `$F6EC` |
+| 離開／重置 | `MON` `$FF65`、`MONZ` `$FF69`、`OLDRST` `$FF59`（進入 `*`）；`$03D0`、`$03D3`、`$E003`（回 BASIC 保留程式）；`$E000`（回 BASIC 並清空程式） |
 
-跑到其他 ROM 位址或遇到 `BRK`，會像真機的 `BRK` 一樣停下來：印出位址和暫存器、嗶一聲，進入 Monitor 的 `*`。
-跑不停的機器碼可以按 Ctrl-C 停下（真機得按 RESET）。讀 ROM 會得到 0，只有中斷向量和 IIe 的識別位元組（$FBB3 = 6）例外；寫入 ROM 會被忽略。
-還沒有的：用到 Applesoft 變數的副程式（`USR`、傳值給 `CALL`），以及 ROM 的其他部分。
+若執行到 `BRK` 或跳進其他未實作的 `$C000–$FFFF` 位址，會照真機 `BRK` 行為印出位址與暫存器、發出嗶聲並停在 Monitor 的 `*`。無窮迴圈的機器碼可按 `Ctrl-C` 停下（真機需按 `RESET`）。
 
-### DOS 3.3 指令
+## DOS 3.3 與 Integer BASIC
 
 ```
-]SAVE MINE  ]LOAD MINE  ]RUN MINE   存在這個瀏覽器
-]LOCK MINE  ]UNLOCK MINE            CATALOG 前面打 *；鎖住的檔案不能 SAVE／DELETE
+]SAVE MINE  ]LOAD MINE  ]RUN MINE   存於瀏覽器 localStorage
+]LOCK MINE  ]UNLOCK MINE            切換 CATALOG 前方的 *；鎖定檔案拒絕 SAVE／DELETE
 ]RENAME MINE,YOURS  ]DELETE YOURS
-]VERIFY HELLO                       檔案不在就印 FILE NOT FOUND
-]INIT HELLO,V12                     設定磁片編號，並存下目前的程式
-]INT                                Integer BASIC：> 提示字元，只有整數
->FP                                 回到 Applesoft 的 ]
-]MON C  ]NOMON                      顯示程式送出的 DOS 指令
-]10 PRINT CHR$(4);"CATALOG"         程式用 Ctrl-D 送出 DOS 指令
+]VERIFY HELLO                       檔案不存在時印出 FILE NOT FOUND
+]INIT HELLO,V12                     設定磁片編號（1–254）並存下目前程式
+]INT                                切換至 Integer BASIC（> 提示字元，16 位元整數）
+>FP                                 切回 Applesoft（] 提示字元）
+]MON C  ]NOMON                      切換是否回顯程式送出的 DOS 指令
+]10 PRINT CHR$(4);"CATALOG"         在程式裡用 Ctrl-D 送出 DOS 指令
 ```
 
-磁片和當年 140 KB 的軟碟一樣只有 560 個磁區；`CATALOG` 會標出 `A`（Applesoft）或
-`I`（Integer BASIC），`RUN` 一個 `I` 檔案會自動切到 `>`。Integer BASIC 超出範圍時印
-`*** >32767 ERR`，除法沒有小數，`RND(6)` 給 0–5。磁片錯誤照 DOS 的樣子不加問號（`FILE LOCKED`）。
-這裡的 `INIT` 不會清空磁片，內建程式都會留著。
+磁片容量上限為 560 磁區（同 140 KB 的 5.25 吋 DOS 3.3 軟碟）。`CATALOG` 會標示 `A`（Applesoft）或 `I`（Integer BASIC），`LOAD` / `RUN` 會依檔案型態自動切換語言。Integer BASIC 限制數值範圍在 `-32767..32767`（溢位印 `*** >32767 ERR`）、除法無條件捨去小數，且 `RND(N)` 回傳 `0..N-1`。磁片錯誤訊息比照 DOS 3.3 不加前導 `?` 與 `ERROR`（例如直接印 `FILE LOCKED`、`FILE NOT FOUND`）。
 
-## 時代定位（約 1983 年）
+## 為什麼鎖定在 1983 年
 
-這裡模擬的不是 1977 年 6 月剛上市的初代 Apple II，也不是 1984 年以後的 ProDOS，而是軟硬體交會在 **1983 年前後（Apple II Plus 到早期 IIe）**最廣為人知的黃金時期風景：
+這套軟硬體對準的是 **1983 年初（Apple II Plus 到早期 Apple IIe）**，而非 1977 年首發機或 1984 年後的 ProDOS：
 
-- **不是 1977 初代無碟機時期**：初代 Apple II 上市時還沒有軟碟機與 DOS，通電是滿螢幕未初始化亂碼，按 `RESET` 進 `*` 機器碼監控程式、再按 `Ctrl-B` 才會進 `>` 提示字元的 Integer BASIC（僅支援整數，靠卡式錄音帶 `LOAD` / `SAVE`）。開機自動清畫面印出置中 `APPLE ][`、浮點數運算與 `]` 提示字元，始於 1979 年 **Apple II Plus** 的 Autostart ROM 與 Applesoft BASIC。
-- **是 DOS 3.3（1980–1983），還不是 ProDOS（1984）**：1983 年初 Apple IIe 上市時隨機附的仍是 **DOS 3.3 System Master（January 1, 1983 版）**，ProDOS 要到 1983 年底發表、1984 年初才正式普及。開機時會以約 6.2 秒的實機慢節奏重現這張母片的啟動儀式——從冷開機瞬間的未初始化畫面記憶體紋理、Autostart ROM 頂端印出 `APPLE ][` 同時**左下角出現 `]`** 等待 Disk II 慢速讀完第 0～2 軌與第 17 軌目錄，接著 `HELLO` 先印出 `DOS VERSION 3.3  SYSTEM MASTER` 與 `JANUARY 1, 1983`、由 `LOADER.OBJ0` 在第 10 列短暫顯示 `LOADING INTEGER BASIC INTO MEMORY` 將 `INTBASIC` 載入高階記憶體，最後再由 `VTAB 10 : CALL -958` 覆寫成版權列與**綠底黑字反白（`INVERSE`）**的 `BE SURE CAPS LOCK IS DOWN` 提醒。打 `CATALOG` 印出的 `DISK VOLUME 254`、`*A 004 GUESS`，以及磁片錯誤單獨印 `FILE NOT FOUND` 不帶 `?…ERROR`，也都是標準的 DOS 3.3 格式。
-- **1983 Apple Monitor II（A2M2010）外殼**：3D 外觀採用 1983 年推出的原廠 12 吋綠色單色螢幕——淺米色寬扁方正外殼包覆可微仰的深咖啡色內框、右上角自鎖式方形電源鍵與綠色指示燈，轉到背面則看得到內縮的深褐色映像管後蓋、電子槍頸部護蓋、散熱百葉、三顆微調旋鈕與 RCA 複合視訊端子。
+- **晚於 1977 無軟碟機時期：** 1977 年 6 月上市的初代 Apple II 沒有軟碟機與 DOS，開機畫面是未初始化的 VRAM 亂碼，需按 `RESET` 進 `*` Monitor、再按 `Ctrl-B` 進 Integer BASIC（`>`），以卡式錄音帶 `LOAD`/`SAVE`。開機自動清畫面印出 `APPLE ][` 與內建浮點數 Applesoft（`]`），始於 1979 年 Apple II Plus 的 Autostart ROM。
+- **屬於 DOS 3.3（1980–1983），早於 ProDOS（1984）：** 1983 年 1 月上市的 Apple IIe 隨附的仍是 **January 1, 1983 版 DOS 3.3 System Master**（ProDOS 到 1984 年 1 月才正式普及）。冷開機會跑完約 6.2 秒的對應流程：DRAM 通電亂碼、Autostart 在第 1 列印出 `APPLE ][` 且左下角第 24 列顯示 `]` 等待 Disk II 歸零與讀取 DOS／VTOC、`HELLO` 印出 `DOS VERSION 3.3  SYSTEM MASTER` 與 `JANUARY 1, 1983`、`LOADER.OBJ0` 在第 10 列顯示 `LOADING INTEGER BASIC INTO MEMORY`，最後由 `VTAB 10 : CALL -958` 覆寫成版權列與反白（`INVERSE`）的 `BE SURE CAPS LOCK IS DOWN`。`CATALOG` 採用 DOS 3.3 的 `DISK VOLUME 254` 與 `*A 004` 磁區格式，而非 ProDOS 的 `/VOLUME` 路徑與 `CAT` 表格。
+- **1983 Apple Monitor II（A2M2010）外殼：** 3D 模型依 1983 年原廠 12 吋單色綠幕比例（`37 × 27 cm`）建模——淺米色方正外殼、內縮可微仰的深咖啡色內框、右上角自鎖式電源鍵與綠色指示燈，背面則有階梯狀深褐色映像管護蓋、散熱百葉孔、三顆畫面微調旋鈕、三孔 AC 電源座與 RCA 複合視訊端子。
 
-## 檔案
+## 已知限制
 
-| 檔案 | |
+- **瀏覽器支援：** 依賴 `html-in-canvas` + WebGPU（Chrome 158+ / Edge），Firefox 與 Safari 目前無法顯示畫面。
+- **不含原廠 ROM：** 讀取 `$D000–$FFFF` 除硬體向量、`$FBC0` 與 IIe 識別位元組（`$FBB3 = 6`）外皆回傳 `0`，寫入 ROM 會被忽略。依賴 Applesoft 內部變數表或零頁結構的副程式（如 `USR`、`CALL` 傳參）、卡帶介面與其餘未列出的 ROM 位址均未實作。
+- **BASIC 程式未以 token 形式存入 RAM：** 程式行與變數存在 JS 結構中而非 `$0800+`，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。
+- **6502 簡化部分：** 未公開（undocumented）opcode 一律視為 1 位元組、2 週期的 `NOP`；未模擬硬體 IRQ/NMI 中斷線與掃描線週期級別的 beam racing（畫面中段切換軟開關）。
+- **僅模擬單色綠幕：** 只模擬綠色磷光的 Monitor II，未實作彩色 NTSC 複合訊號的色偏條紋（artifact color）。
+- **高階磁片模擬：** 不支援載入 `.dsk` / `.woz` 磁區映像檔、無 `$B7B5` RWTS 介面、無 `BLOAD` / `BSAVE` / `BRUN` 與 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 僅變更磁片編號並存下目前程式，不會抹除內建檔案。
+- **觸控點擊投影誤差：** `updateElementGeometry()` 只接受單一投影矩陣；滑鼠與觸控筆懸停時會即時追蹤曲面切平面（誤差小於 1 px），手指觸控因無事前懸停，第一次點擊改用面板平均鼓起深度平面（`4/9` 拱高：正面誤差最多約 10 表單像素，最斜視角約 25 像素）。
+- **Web Audio 自動播放限制：** 瀏覽器在首次點擊或按鍵前會靜音音訊，因此剛打開網頁的第一次開機不會出聲；點 `RESET`、按螢幕電源鍵或輸入 `PR#6` 即可聽見開機嗶聲與軟碟機步進聲。
+
+## 檔案結構
+
+| 檔案 | 用途 |
 |---|---|
-| `index.html` | CRT 本體：three.js 場景、面板 shader、點擊定位、終端機 |
-| `basic.js` | 直譯器；本身不畫任何東西，由頁面顯示 `screen()` |
-| `disk.js` | 模擬磁片上的程式 |
-| `dot5x7.woff2` | 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
-| `cpu6502.js` | 6502，以及 Monitor 的 `L` 用的反組譯器 |
-| `scripts/stamp.mjs` | `npm run stamp`：把 `basic.js`、`disk.js` 和 `cpu6502.js` 的雜湊值寫進頁面的 import map，讓存著舊檔的瀏覽器抓到新版；沒跑的話 `npm test` 會失敗 |
-| `test/` | `npm test`（Node 20+）：直譯器測試，並讓自動玩家把每個遊戲玩完 |
+| `index.html` | Three.js WebGPU 場景、Monitor II 外殼幾何、TSL CRT shader、切平面點擊投影、開機流程與 Web Audio 音效 |
+| `basic.js` | Applesoft / Integer BASIC 直譯器、64 KB 記憶體映射、繪圖轉譯、System Monitor、ROM 攔截與 DOS 3.3 指令 |
+| `cpu6502.js` | 計時週期的 NMOS 6502 核心與 6502 反組譯器 |
+| `disk.js` | 磁片內建 BASIC 程式（`HELLO`、`GUESS`、`ORCHARD`、`ROCKET`、`TUNE`、`MOONDROP`） |
+| `dot5x7.woff2` | 含掃描線間隙的 7 × 8 字元格內 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
+| `scripts/stamp.mjs` | `npm run stamp`：計算 `basic.js`、`disk.js`、`cpu6502.js` 的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
+| `test/` | `npm test`（Node 20+）：直譯器、繪圖、DOS 與 Monitor 測試，自動玩完每個內建遊戲，並執行 [Klaus Dormann 的 6502 功能測試](https://github.com/Klaus2m5/6502_65C02_functional_tests)（因採 GPL-3.0 授權不收入 repo，首次執行時下載至 `test/.cache/`，離線時自動略過） |
 
-從 [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas) 拆出來，
-曲面 kiosk 螢幕最早是那邊的實驗。
+本專案自 [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas) 獨立出來，曲面螢幕最早是那邊的實驗。
 
 ## 授權
 
 MIT
 
-Apple 和 Apple ][ 是 Apple Inc. 的商標。本專案與 Apple 無關，也未經 Apple 認可；
-開機字樣是向啟發它的那台電腦致敬。字型、直譯器和遊戲都是從頭自製，沒有使用 Apple 的 ROM 或素材。
+Apple 與 Apple ][ 為 Apple Inc. 的商標。本專案與 Apple 無關，亦未經 Apple 認可；開機畫面字樣僅為向啟發本專案的機器致敬。字型、直譯器、CPU 核心與內建遊戲皆從頭自製，未使用任何 Apple 的 ROM 或素材。

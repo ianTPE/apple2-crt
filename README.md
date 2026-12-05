@@ -2,304 +2,198 @@
 
 [繁體中文](README.zh-TW.md)
 
-An Apple ][-style BASIC running on a curved green-phosphor CRT in the browser.
-The screen is a real HTML form (typing, selection, focus and the caret are the
-browser's own), drawn into a WebGPU texture with
-[html-in-canvas](https://github.com/WICG/html-in-canvas) and bent onto a
-pillow-shaped glass faceplate with three.js. Clicks on the curved glass land on
-the right character.
+I built an in-browser 1983 Apple II environment—Applesoft BASIC, Integer BASIC, DOS 3.3 commands, System Monitor, and an NMOS 6502—displayed on a 3D green-phosphor Apple Monitor II CRT. Live demo: https://iantpe.github.io/apple2-crt/
 
-**Try it: https://iantpe.github.io/apple2-crt/**
+## How it works
 
-## Browsers
+- **Applesoft and Integer BASIC in JS (`basic.js`):** Written from scratch with no Apple ROMs. Supports floating-point Applesoft (`]`), Wozniak-style 16-bit Integer BASIC (`>`), and a `localStorage`-backed 560-sector DOS 3.3 disk (`CATALOG`, `SAVE`, `LOAD`, `LOCK`, `CHR$(4)` hooks).
+- **Memory-mapped text, lo-res, and hi-res video:** Display state lives in a 64 KB `Uint8Array`. `PRINT`, `PLOT`, `HPLOT`, `DRAW`/`XDRAW`, `POKE`, and 6502 instructions all read and write the same interleaved Apple II pages—text/lo-res at `$0400–$0BFF`, hi-res at `$2000–$5FFF`, and soft switches at `$C000–$C0FF`. On the monochrome green tube, the 16 lo-res colours and 8 hi-res colours render as their actual hardware bit patterns (half-dot stripes, odd/even column masks, and high-bit half-dot shifts) rather than RGB approximations.
+- **Real-machine pacing:** BASIC statements advance a virtual clock at ~1 ms per statement and 6502 instructions advance it at 1.023 MHz (`1,023` cycles/ms), running in slices up to 16 ms ahead of `performance.now()`. Empty `FOR … NEXT` delay loops run at 1983 speed (`FOR I = 1 TO 3000: NEXT` takes ~3 s), and `$C030` speaker toggles play through Web Audio at their virtual-clock times (exact to the cycle inside machine code, so the pitch is right).
+- **NMOS 6502 core (`cpu6502.js`):** Implements all 151 documented opcodes, NMOS decimal-mode flag behaviour (`N`, `V`, and `Z` computed from the binary sum), page-crossing cycle penalties, and the `JMP ($xxFF)` page-wrap bug. `npm test` runs it through [Klaus Dormann's 6502 functional test](https://github.com/Klaus2m5/6502_65C02_functional_tests). Includes a table-driven disassembler for the Monitor's `L` command.
+- **ROM entry points trapped in JS:** Because Apple's ROMs are copyrighted, `$D000–$FFFF` holds no firmware binary. When `CALL` or 6502 execution reaches a common Monitor or Applesoft routine (`$FDED COUT`, `$FC58 HOME`, `$FD0C RDKEY`, `$FCA8 WAIT`, `$F800` lo-res, `$F3E2` hi-res), JS executes the equivalent operation on the shared 64 KB RAM and simulates `RTS`.
+- **Curved CRT via [html-in-canvas](https://github.com/WICG/html-in-canvas):** The terminal is a real HTML `<form>` inside the `<canvas>`—typing, text selection, clipboard, focus, and caret navigation are handled natively by the browser. Each paint uploads the form into a WebGPU texture with `GPUQueue.drawElementImageToTexture()`, a three.js TSL shader adds phosphor bloom, scanline darkening, vignette, and curved-glass glare on a pillow-displaced mesh, and `canvas.updateElementGeometry()` projects clicks through the pointer's tangent plane on the curved faceplate so they land on the right character cell.
 
-html-in-canvas with WebGPU: Chrome 158+ and the latest Edge, desktop and
-Android. Not available in Safari / iOS or Firefox yet; there the page says so
-and the screen stays blank.
+## Browsers and running locally
 
-## Run
+Requires WICG `html-in-canvas` with WebGPU: **Chrome 158+** or the **latest Edge** on desktop and Android. Safari / iOS and Firefox do not implement `html-in-canvas` yet; on those browsers the page explains why and leaves the tube blank.
 
-Or run it locally with any static file server, since the page uses ES modules:
+To run locally, serve the directory over HTTP (ES modules do not load from `file://`):
 
 ```sh
 python3 -m http.server 8000     # or: npm start
 # open http://localhost:8000/
 ```
 
-## New to the Apple II?
-
-A 1983 computer has no mouse, windows or icons. After it starts up there is only
-text: you type a line, press Enter, and the computer answers in text. That's all
-there is to it; type along with the steps below.
-
-**1. Let it boot.** The floppy drive reads for about 6 seconds, then stops at:
+## Quick start and controls
 
 ```
-]█
-```
-
-`]` is the prompt, meaning "ready, give me a command", and the blinking block
-is the cursor. Click the screen and type. Lowercase turns into capitals, because
-the computers of the time only knew capital letters.
-
-**2. Use it as a calculator.** Type `PRINT 2+3` and Enter; it answers `5`.
-`PRINT` can be shortened to `?`, as in `? 10*7`. Multiply is `*`, divide is `/`.
-
-**3. Play a game.** `CATALOG` lists the programs on the disk; `RUN GUESS` starts
-the number game. At `YOUR GUESS?` type a number and Enter. Ctrl-C or Esc quits.
-
-**4. Write your first program.** A line that starts with a number isn't run at
-once; it's kept as part of the program, which runs in line-number order:
-
-```
-]NEW
-]10 INPUT "WHAT IS YOUR NAME? ";N$
-]20 PRINT "HELLO, ";N$;"!"
-]RUN
-WHAT IS YOUR NAME? ANNA
-HELLO, ANNA!
-```
-
-`NEW` clears the old program, `INPUT` waits for typing and keeps it in the
-variable `N$` (`$` means it holds text), and `RUN` starts it. `LIST` shows the
-program. To change a line, type it again with the same number; type just the
-number (`20`) to delete it. Numbering by tens leaves room to add lines between.
-
-**5. Make it repeat.** Add `30 GOTO 20` and `RUN`: line 30 jumps back to line
-20, so it prints forever. That's a loop. Ctrl-C stops it with `BREAK IN 30`,
-the line it stopped at.
-
-**6. Keep it.** `SAVE NAME` puts the program on the disk (really, in this
-browser), and `CATALOG` now lists `NAME`. Next visit, `RUN NAME` brings it back.
-
-**7. Draw.** `GR` turns most of the screen into big blocks for drawing:
-
-```
-]GR
-]COLOR= 15
-]HLIN 5,34 AT 5
-]VLIN 5,35 AT 20
-]NEW
-]10 FOR I = 0 TO 15: COLOR= I: PLOT I * 2 + 4, 30: NEXT
-]RUN
-```
-
-`HLIN` draws across, `VLIN` down, and `PLOT` one block; across goes 0–39, down
-0–39. The screen here is green only, so the 16 colours show as stripes of
-different brightness. `TEXT` brings the full text screen back.
-
-**Mistakes are fine.** `?SYNTAX ERROR` only means "I don't understand", as when
-`PRINT` is typed `PRNT`. Text needs double quotes: `PRINT HELLO` prints `0`,
-because HELLO is taken as a variable with nothing in it yet. If you're stuck,
-the `RESET` button at the top right reboots; saved programs stay.
-
-## Using it
-
-```
-]CATALOG           list the programs on the disk
-]RUN GUESS         load and run one
+]CATALOG           list programs on the disk
+]RUN GUESS         load and run a program
 ]LIST              show the program in memory (HELLO after boot)
-]10 PRINT "HI"     add or replace a line;  ]10  deletes it
+]10 PRINT "HI"     add or replace line 10; typing ]10 alone deletes it
 ]SAVE MINE         save to this browser (localStorage)
 ]PR#6              reboot the DOS 3.3 System Master disk
-]VERSION           which copy of the page this is (after an update, reload until it changes)
-]HELP
+]VERSION           print the build hash (reload after an update until it changes)
+]HELP              list supported commands and statements
 ```
 
-Ctrl-C or Esc stops a running program. ↑ / ↓ recall earlier commands. Drag
-outside the text to orbit 360° around the cabinet and rear CRT housing; the
-top-right button triggers a cold
-`RESET` (like `Ctrl-Open-Apple-Reset`, with the 1 kHz speaker beep and Disk II
-Track-0 stepper chatter), and the latching power button on the upper-right bezel
-switches only the monitor on and off: the Apple II keeps running behind a dark tube.
+- **Keyboard:** `Ctrl-C` or `Esc` breaks a running program or infinite loop. `↑` / `↓` step through command history.
+- **3D view:** Drag outside the screen text to orbit 360° around the Apple Monitor II case and rear CRT housing. Drag the top-right dial rim (or use Left/Right arrows) to roll the camera; click `Straighten` to face the glass head-on.
+- **Hardware buttons:** `RESET` at the top right triggers a cold reset (`Ctrl-Open-Apple-Reset`), playing the 1 kHz speaker beep and Disk II Track-0 stepper recalibration chatter. The latching push-button on the upper-right monitor bezel switches only the CRT power on and off; the Apple II keeps running behind the dark glass.
 
-### Games on the disk
+### Programs on the disk
 
-All written for this project.
+All programs in `disk.js` were written from scratch for this repo (plus `HELLO`, which runs at boot):
 
-| Program | |
+| Program | Description |
 |---|---|
-| `GUESS` | find a number from 1 to 100 in 7 tries |
-| `ORCHARD` | run an apple farm for 8 years: weather, prices, when to sell and plant |
-| `ROCKET` | steer a rocket through the stars with the mouse: `XDRAW` animation |
-| `TUNE` | a scale played by a small 6502 routine, as magazine listings did |
-| `MOONDROP` | burn fuel in 5-second turns and touch down under 5 m/s |
+| `GUESS` | Guess a number from 1 to 100 in 7 tries |
+| `ORCHARD` | Manage an apple farm for 8 years: weather, market prices, selling, planting |
+| `ROCKET` | Steer a rocket through stars with the mouse using hi-res shape-table `XDRAW` animation |
+| `TUNE` | Play a musical scale via a 21-byte 6502 routine `POKE`d into `$0302` that clicks `$C030` |
+| `MOONDROP` | Burn 0–20 fuel units per 5-second turn and touch down under 5 m/s |
 
-### The BASIC
+## New to the Apple II?
 
-`PRINT` (`;` `,` `TAB()` `SPC()`), `INPUT`, `GET`, `LET`, `IF … THEN`, `GOTO`,
-`GOSUB` / `RETURN`, `ON … GOTO` / `ON … GOSUB`, `FOR … TO … STEP` / `NEXT`, `END`,
-`STOP`, `REM`; arrays with `DIM` (up to `A(10)` without one); `READ` / `DATA` /
-`RESTORE`; `DEF FN`; `HOME`, `VTAB`, `HTAB`, `INVERSE`, `FLASH`, `NORMAL`, `TEXT`,
-`SPEED=`, `CALL`, `CLEAR`; numbers and string variables (`A$`); `AND OR NOT`, `^`, `MOD`;
-`RND INT ABS SGN SQR SIN COS TAN ATN LOG EXP LEN VAL ASC STR$ CHR$ LEFT$ RIGHT$ MID$ POS FRE`.
-`CHR$(7)` and `CALL -198` beep the speaker; `CALL -936` clears the screen,
-`CALL -958` clears below the cursor and `CALL -868` the rest of its row;
-`CALL 62450` clears the hi-res page and `CALL 62454` fills it with the `HCOLOR=`.
+A 1983 home computer boots straight into a text prompt—no mouse desktop, windows, or icons. Type a line, press Enter, and it responds.
 
-`VTAB` and `HTAB` move the cursor anywhere on the 24 × 40 screen, and what is
-printed there overwrites what was, as on the machine. `GET` takes one key
-without Enter or echo, for games that react at once; the arrow keys give
-`CHR$(8)`, `CHR$(21)`, `CHR$(11)` and `CHR$(10)`.
+1. **Let it boot.** Floppy boot takes ~6 seconds and stops at `]█`. `]` is the Applesoft prompt and `█` is the cursor. Click the screen and type; lowercase input is converted to uppercase.
+2. **Use it as a calculator.** Type `PRINT 2+3` and press Enter to get `5`. `?` is shorthand for `PRINT` (`? 10*7`). Multiplication is `*`, division is `/`.
+3. **Run a game.** Type `CATALOG` to list disk files, then `RUN GUESS`. Press `Ctrl-C` or `Esc` to quit early.
+4. **Write a program.** Lines starting with a number are stored in memory and run in numeric order:
+   ```
+   ]NEW
+   ]10 INPUT "WHAT IS YOUR NAME? ";N$
+   ]20 PRINT "HELLO, ";N$;"!"
+   ]RUN
+   WHAT IS YOUR NAME? ANNA
+   HELLO, ANNA!
+   ```
+   `NEW` clears memory, `INPUT` reads into string variable `N$`, `RUN` executes, and `LIST` prints the program. Retype a line number to replace it; type the number alone (`20`) to delete it. Numbering by 10s leaves room to insert lines later.
+5. **Write a loop.** Add `30 GOTO 20` and `RUN`. Press `Ctrl-C` to stop; BASIC reports `BREAK IN 30`.
+6. **Save to disk.** `SAVE NAME` writes the program to `localStorage`; `CATALOG` lists it and `RUN NAME` loads it on future visits.
+7. **Draw on screen.** `GR` switches the upper screen to a 40 × 40 block grid:
+   ```
+   ]GR
+   ]COLOR= 15
+   ]HLIN 5,34 AT 5
+   ]VLIN 5,35 AT 20
+   ]NEW
+   ]10 FOR I = 0 TO 15: COLOR= I: PLOT I * 2 + 4, 30: NEXT
+   ]RUN
+   ```
+   `HLIN` draws horizontally, `VLIN` vertically, and `PLOT` sets one cell (`0–39` × `0–39`). Because this is a green monochrome tube, the 16 colours appear as stripe patterns of varying density. Type `TEXT` to return to full-screen text.
+8. **Errors.** `?SYNTAX ERROR` just means the parser could not read the line (e.g. `PRNT`). Unquoted words are variable names, so `PRINT HELLO` prints `0`. Clicking `RESET` reboots without erasing saved programs.
 
-Low-resolution graphics: `GR` turns the top of the screen into 40 × 40 blocks
-(`PLOT` takes rows 0–47; 40–47 sit under the 4 rows of text left at the
-bottom), `COLOR=` 0–15, `PLOT X,Y`, `HLIN X1,X2 AT Y`, `VLIN Y1,Y2 AT X`,
-`SCRN(X,Y)` reads a block back, and `TEXT` returns to the full text screen.
-The Monitor II is green only, and shows the 16 colours as the real one did:
-each colour's 4-bit pattern repeats along the row a bit per half dot, so they
-come out as 16 textures of stripes, from black (0) through grey (5, 10) to
-solid (15).
+## BASIC, graphics, and memory map
 
-High-resolution graphics: `HGR` shows page 1, 280 × 160 dots over 4 rows of
-text; `HGR2` page 2, all 280 × 192 and no text. `HCOLOR=` 0–7, `HPLOT X,Y`,
-`HPLOT X1,Y1 TO X2,Y2 TO …`, and `HPLOT TO X,Y` from the last point. On the
-green screen the colours behave as on the real one: green and orange (1, 5)
-light only odd columns, violet and blue (2, 6) only even ones, and 4–7 shift
-their 7-dot byte half a dot right; so a green dot at an even X doesn't show.
+### Supported BASIC
 
-`PEEK` and `POKE` reach 64K of memory and the soft switches:
+- **Statements:** `PRINT` (`;`, `,`, `TAB()`, `SPC()`), `INPUT`, `GET`, `LET`, `IF … THEN`, `GOTO`, `GOSUB` / `RETURN`, `ON … GOTO` / `ON … GOSUB`, `FOR … TO … STEP` / `NEXT`, `END`, `STOP`, `REM`, `DIM` (undeclared arrays default to `0..10` per dimension), `READ` / `DATA` / `RESTORE`, `DEF FN`, `HOME`, `VTAB`, `HTAB`, `INVERSE`, `FLASH`, `NORMAL`, `TEXT`, `GR`, `COLOR=`, `PLOT`, `HLIN … AT`, `VLIN … AT`, `HGR`, `HGR2`, `HCOLOR=`, `HPLOT … TO`, `DRAW … AT`, `XDRAW … AT`, `ROT=`, `SCALE=`, `SPEED=`, `POKE`, `CALL`, `CLEAR`.
+- **Types and operators:** Floating-point numbers (9 significant digits, no leading zero), integers (`-32767..32767` in `INT` mode), strings (`A$`), N-dimensional numeric and string arrays, `AND`, `OR`, `NOT`, `^`, `MOD`, `=`, `<>`, `<`, `>`, `<=`, `>=`.
+- **Functions:** `RND`, `INT`, `ABS`, `SGN`, `SQR`, `SIN`, `COS`, `TAN`, `ATN`, `LOG`, `EXP`, `LEN`, `VAL`, `ASC`, `STR$`, `CHR$`, `LEFT$`, `RIGHT$`, `MID$`, `POS`, `FRE`, `SCRN`, `PEEK`, `PDL`.
+- **Direct `CALL` targets from BASIC:** `CALL -936` clears the screen (`HOME`); `CALL -958` clears from the cursor to the bottom of the screen; `CALL -868` clears to the end of the current row; `CALL -198` (and `CHR$(7)`) beeps the speaker; `CALL 62450` clears the active hi-res page; `CALL 62454` fills the active hi-res page with `HCOLOR=`; `CALL -151` enters the System Monitor (`*`). Any other `CALL` address executes 6502 machine code at that address.
 
-| | |
+### Text, input, paddles, and graphics modes
+
+- **24 × 40 text grid:** `VTAB` (1–24) and `HTAB` (1–40) position the cursor anywhere on screen and overwrite existing characters in place. Only the 24 visible rows exist in video RAM; lines scrolled off the top are discarded.
+- **Immediate keys and paddles:** `GET` reads a single keystroke without waiting for Enter or echoing (`CHR$(8)`, `CHR$(21)`, `CHR$(11)`, `CHR$(10)` for Left, Right, Up, Down). Keys pressed while a program runs are latched at `$C000` (`PEEK(-16384)`) for `GET` or `PEEK`. `PDL(0)` and `PDL(1)` map pointer X and Y across the window to `0–255`; paddle button 0 is mouse button / left `Alt`, button 1 is right `Alt`.
+- **Lo-res (`GR`):** 40 × 40 blocks above a 4-row text window (`PLOT` accepts Y `0–47`; rows `40–47` share memory under the text window), `COLOR=` `0–15`, `PLOT X,Y`, `HLIN X1,X2 AT Y`, `VLIN Y1,Y2 AT X`, and `SCRN(X,Y)`. Because lo-res shares text page 1 (`$0400–$07FF`), printing into the graphics region writes block nibbles, and switching `GR` → `TEXT` exposes those bytes as characters until `HOME`. On the green tube, each colour's 4-bit nibble repeats every half dot, producing 16 vertical stripe densities from black (`0`) through 50% grey (`5`, `10`) to solid green (`15`).
+- **Hi-res (`HGR` / `HGR2`):** `HGR` opens page 1 (`280 × 160` above 4 rows of text); `HGR2` opens page 2 (`280 × 192` full screen). `HCOLOR=` `0–7`, `HPLOT X,Y`, `HPLOT X1,Y1 TO X2,Y2 TO …`, and `HPLOT TO X,Y` (from the last plotted point). Monochrome bit rules match the hardware: green/orange (`1`, `5`) light odd X columns only, violet/blue (`2`, `6`) light even X columns only, and colours `4–7` set bit 7 of the byte to shift its 7 dots half a dot right—plotting `HCOLOR= 1` at an even X leaves the dot unlit.
+- **Shape tables:** `DRAW N AT X,Y` (or `DRAW N` at the last point) plots vector shape `N` from the table pointed to by `232–233` (`$E8–$E9`); `XDRAW` XOR-flips dots so drawing twice erases cleanly. `SCALE=` `1–255` (`0` = 256) and `ROT=` `0–63` (`16` = 90°). Table layout follows Applesoft: `[count, unused, 2-byte offsets…, shape bytes…]`, where each shape byte encodes up to three directional vectors in bits `0–2`, `3–5`, and `6–7` (low 2 bits = up/right/down/left, bit 2 = plot before move, `0` byte terminates). See `ROCKET` in `disk.js` for a working example.
+
+### Memory map and soft switches (`PEEK` / `POKE`)
+
+| Address (decimal / hex) | Function |
 |---|---|
-| `PEEK(-16336)` | click the speaker; a loop of them is a tone |
-| `PEEK(-16384)`, `POKE -16368,0` | the last key pressed (+ 128 until cleared), and clear it |
-| `POKE -16304,0` … `-16297,0` | graphics / text, full screen / mixed, page 1 / 2, lo-res / hi-res |
-| `PEEK(-16287)`, `PEEK(-16286)` | paddle buttons: 128 when pressed |
-| `PEEK(36)`, `PEEK(37)`, `POKE 36,X`, `POKE 37,Y` | the cursor's column and row |
-| `POKE 34,T`, `POKE 35,B` | the text window: rows T to B − 1 scroll, the rest stay |
-| 1024–2047 (2048–3071) | text page 1 (2): a byte a character; 128 + code normal, 64 + flashing, 0 + inverse |
-| 8192–16383 (16384–24575) | hi-res page 1 (2): 7 dots a byte, the high bit shifting them |
+| `PEEK(-16336)` (`$C030`) | Toggle speaker diaphragm; a timed loop produces a pitched tone |
+| `PEEK(-16384)` (`$C000`), `POKE -16368,0` (`$C010`) | Read keyboard latch (`code + 128` while unread) and clear strobe |
+| `POKE -16304,0` … `-16297,0` (`$C050–$C057`) | Soft switches: graphics/text, full/mixed, page 1/2, lo-res/hi-res |
+| `PEEK(-16287)`, `PEEK(-16286)` (`$C061`, `$C062`) | Paddle buttons 0 and 1 (`128` when pressed, `0` otherwise) |
+| `PEEK(36)`, `PEEK(37)`, `POKE 36,X`, `POKE 37,Y` | Cursor column `CH` (`$24`) and row `CV` (`$25`) |
+| `POKE 34,T`, `POKE 35,B` | Scroll window top (`$22`) and bottom (`$23`): rows `T` to `B - 1` scroll |
+| `232–233` (`$E8–$E9`) | Shape table pointer (low byte, high byte) |
+| `1024–2047` (`$0400–$07FF`), `2048–3071` (`$0800–$0BFF`) | Text / lo-res pages 1 and 2 (Apple interleaved row order: row 0 = `1024`, row 1 = `1152`, row 8 = `1064`; `128+` normal, `64+` flash, `0+` inverse; `POKE 1024,193` writes `'A'` at top-left) |
+| `8192–16383` (`$2000–$3FFF`), `16384–24575` (`$4000–$5FFF`) | Hi-res pages 1 and 2 (7 pixels per byte in bits `0–6`, half-dot shift in bit `7`) |
 
-The screen is that memory, as on the machine: `PRINT`, `PLOT` and `HPLOT`
-write there, and `POKE 1024,193` puts an A in the top left corner. The rows
-are interleaved the Apple way: row 1 starts at 1152, row 8 at 1064. Lo-res
-graphics use the text page too, so text printed in the graphics area shows as
-coloured blocks, and after `GR` then `TEXT` the blocks show as characters until
-`HOME`. The screen keeps 24 rows; what scrolls off the top is gone.
+## 6502 machine code, Monitor, and ROM traps
 
-`PDL(0)` and `PDL(1)` are the game paddles, 0–255: here the pointer's position
-across and down the window. Button 0 is the mouse button or left Alt, button 1
-right Alt. Keys pressed while a program runs wait for `PEEK(-16384)` or `GET`.
+`CALL -151` enters the System Monitor at the `*` prompt:
 
-Programs run at the old pace: each statement takes about a millisecond, so
-`FOR I = 1 TO 3000: NEXT` waits about 3 seconds, and games and animations
-timed with empty loops move as they did. Speaker clicks are played at the
-machine's times, so tones have the right pitch and length. (Browsers play
-sound only after a click or key on the page.)
-Shape tables: `DRAW N AT X,Y` draws shape N of the table that 232–233 point
-to, in `HCOLOR=`; `XDRAW` flips the dots instead, so a second `XDRAW` erases the
-shape, the usual way BASIC programs animated. `SCALE=` 1–255 (0 is 256) and
-`ROT=` 0–63 (16 a quarter turn). `DRAW N` alone draws at the last point. A table
-is a count, a spare byte, 2-byte offsets, then the shapes: each byte holds up to
-three moves (bits 0–2, 3–5, 6–7); the low 2 bits go up, right, down or left, the
-third bit plots first, and a 0 byte ends the shape. `ROCKET` on the disk
-`POKE`s one in from `DATA`.
+- `300` — inspect one byte
+- `300.30F` — dump a hex range (8 bytes per row)
+- `300:A9 01` — write hex bytes starting at `$0300`
+- `300L` — disassemble 20 instructions (`L` alone continues for the next 20)
+- `300G` — run 6502 code at `$0300`
+- `3D0G` (or `3D3G`, `E003G`, `Ctrl-C`) — warm-return to BASIC with the program intact (`E000G` cold-starts BASIC and clears the program)
 
-`CALL -151` opens the Monitor at a `*` prompt: `300` shows a byte, `300.30F` a
-range, `300:A9 01` stores bytes, `300L` lists 20 instructions (`L` the next 20),
-`300G` runs the code there, and `3D0G` (or Ctrl-C) goes back to BASIC with the
-program still there.
+`CALL addr` from BASIC (or `addrG` in the Monitor) runs 6502 machine code at 1.023 MHz sharing the 64 KB RAM, display pages, keyboard latch, paddles, and `$C030` speaker; `RTS` returns to BASIC.
 
-### Machine code
+Instead of shipping Apple's ROM binaries, jumping to any of these standard entry points runs a JS implementation and returns:
 
-`CALL` to any other address runs 6502 machine code there, and `RTS` comes back
-to BASIC. The 6502 is the 1983 IIe's NMOS one: all 151 documented
-instructions, decimal mode, and the `JMP ($xxFF)` bug, at 1.023 MHz of the
-machine's time, so delay loops and speaker tones in machine code keep their
-speed and pitch. It shares the memory above: the screen, the soft switches,
-the speaker and the keyboard.
-
-There is no ROM to copy (Apple's is copyrighted). Instead, when the 6502
-reaches one of the routines machine code most often calls, the page does
-what the routine did and returns:
-
-| | |
+| Category | Trapped ROM entry points |
 |---|---|
-| Text | `COUT` $FDED, `COUT1` $FDF0, `CROUT` $FD8E, `CROUT1` $FD8B, `PRBYTE` $FDDA, `PRHEX` $FDE3, `PRNTAX` $F941, `PRBLNK` $F948, `PRBL2` $F94A |
-| Screen | `HOME` $FC58, `CLREOP` $FC42, `CLREOL` $FC9C, `VTAB` $FC22, `TABV` $FB5B, `BASCALC` $FBC1, `SETINV` $FE80, `SETNORM` $FE84, `INIT` $FB2F, `SETGR` $FB40 |
-| Keyboard | `RDKEY` $FD0C, `KEYIN` $FD1B, `RDCHAR` $FD35, `GETLN` $FD6A (the line at $200, X its length), `GETLNZ` $FD67, `GETLN1` $FD6F |
-| Sound and time | `BELL` $FF3A, `BELL1` $FBDD, `WAIT` $FCA8 |
-| Lo-res | `PLOT` $F800, `HLINE` $F819, `VLINE` $F828, `CLRSCR` $F832, `CLRTOP` $F836, `SETCOL` $F864, `SCRN` $F871 |
-| Hi-res (Applesoft) | `HGR` $F3E2, `HGR2` $F3D8, `HCLR` $F3F2, `BKGND` $F3F6, `HPOSN` $F411, `HPLOT` $F457, `HLIN` $F53A, `HCOLOR` $F6EC |
-| Leaving | `MON` $FF65, `MONZ` $FF69, `OLDRST` $FF59 to the Monitor; $3D0, $3D3, $E003 back to BASIC; $E000 too, erasing the program |
+| Text output | `COUT` `$FDED`, `COUT1` `$FDF0`, `CROUT` `$FD8E`, `CROUT1` `$FD8B`, `PRBYTE` `$FDDA`, `PRHEX` `$FDE3`, `PRNTAX` `$F941`, `PRNTX` `$F944`, `PRBLNK` `$F948`, `PRBL2` `$F94A` |
+| Screen / window | `HOME` `$FC58`, `CLREOP` `$FC42`, `CLREOL` `$FC9C`, `VTAB` `$FC22`, `TABV` `$FB5B`, `BASCALC` `$FBC1`, `SETINV` `$FE80`, `SETNORM` `$FE84`, `INIT` `$FB2F`, `SETTXT` `$FB39`, `SETGR` `$FB40` |
+| Keyboard | `RDKEY` `$FD0C`, `KEYIN` `$FD1B`, `RDCHAR` `$FD35`, `GETLN` `$FD6A` (line at `$0200`, length in `X`), `GETLNZ` `$FD67`, `GETLN1` `$FD6F`, `SETKBD` `$FE89`, `SETVID` `$FE93` (accepted, do nothing) |
+| Sound and delay | `BELL` `$FF3A`, `BELL1` `$FBDD`, `WAIT` `$FCA8` |
+| Lo-res graphics | `PLOT` `$F800`, `HLINE` `$F819`, `VLINE` `$F828`, `CLRSCR` `$F832`, `CLRTOP` `$F836`, `SETCOL` `$F864`, `SCRN` `$F871` |
+| Hi-res (Applesoft) | `HGR` `$F3E2`, `HGR2` `$F3D8`, `HCLR` `$F3F2`, `BKGND` `$F3F6`, `HPOSN` `$F411`, `HPLOT` `$F457`, `HLIN` `$F53A`, `HCOLOR` `$F6EC` |
+| Exit / reset | `MON` `$FF65`, `MONZ` `$FF69`, `OLDRST` `$FF59` (to `*`); `$03D0`, `$03D3`, `$E003` (warm BASIC); `$E000` (cold BASIC, clears program) |
 
-Running into any other ROM address, or into a `BRK`, stops as a `BRK` did:
-the address and registers, a beep, and the Monitor's `*`. Ctrl-C stops
-machine code that runs on (the real machine needed RESET). Reading the ROM
-gives 0, except the vectors and the IIe's ID byte ($FBB3 = 6); writes to it
-are ignored. Not there: routines in Applesoft that use its variables
-(`USR`, passing values to `CALL`), and the rest of the ROM.
+Executing `BRK` or jumping to any unmapped `$C000–$FFFF` address prints the PC and registers, beeps, and drops into the `*` Monitor. `Ctrl-C` halts runaway 6502 loops (real hardware required `RESET`).
 
-### DOS 3.3 commands
+## DOS 3.3 and Integer BASIC
 
 ```
-]SAVE MINE  ]LOAD MINE  ]RUN MINE   saved in this browser
-]LOCK MINE  ]UNLOCK MINE            * in CATALOG; locked files refuse SAVE/DELETE
+]SAVE MINE  ]LOAD MINE  ]RUN MINE   stored in localStorage
+]LOCK MINE  ]UNLOCK MINE            toggles * in CATALOG; locked files reject SAVE/DELETE
 ]RENAME MINE,YOURS  ]DELETE YOURS
-]VERIFY HELLO                       FILE NOT FOUND if it isn't there
-]INIT HELLO,V12                     sets the disk volume, saves the program
-]INT                                Integer BASIC: > prompt, whole numbers only
->FP                                 back to Applesoft at ]
-]MON C  ]NOMON                      echo DOS commands a program sends
-]10 PRINT CHR$(4);"CATALOG"         a program sends a DOS command with Ctrl-D
+]VERIFY HELLO                       prints FILE NOT FOUND if missing
+]INIT HELLO,V12                     sets disk volume (1–254) and saves current program
+]INT                                switch to Integer BASIC (> prompt, 16-bit ints)
+>FP                                 switch back to Applesoft (] prompt)
+]MON C  ]NOMON                      echo DOS commands issued by a program
+]10 PRINT CHR$(4);"CATALOG"         issue a DOS command from BASIC via Ctrl-D
 ```
 
-The disk holds 560 sectors, as a 140 KB floppy did, and `CATALOG` marks each
-file `A` (Applesoft) or `I` (Integer BASIC); `RUN` of an `I` file switches to
-`>` by itself. Integer BASIC stops at `*** >32767 ERR`, divides without
-fractions, and has `RND(6)` give 0–5. Disk errors print bare (`FILE LOCKED`),
-as DOS did. `INIT` here doesn't wipe the disk: the built-in programs stay.
+Total disk capacity is 560 sectors (matching a 140 KB 5.25-inch DOS 3.3 floppy). `CATALOG` labels files `A` (Applesoft) or `I` (Integer BASIC), and `LOAD` / `RUN` switches dialect automatically. Integer BASIC enforces `-32767..32767` (`*** >32767 ERR`), truncating integer division, and `RND(N)` returning `0..N-1`. Disk errors print without a leading `?` or `ERROR` (`FILE LOCKED`, `FILE NOT FOUND`), matching DOS 3.3.
 
-## Era (circa 1983)
+## Why circa 1983
 
-Rather than the June 1977 launch machine or a post-1984 ProDOS setup, the
-hardware and software here meet around **1983—the classic Apple II Plus / early
-Apple IIe era**:
+The hardware and software target **early 1983 (Apple II Plus / early Apple IIe)** rather than the 1977 launch model or a post-1984 ProDOS machine:
 
-- **After the 1977 cassette-only original:** The first Apple II shipped without
-  floppy drives or DOS; power-on filled the screen with uninitialised VRAM
-  garbage until `RESET` dropped into the `*` Monitor and `Ctrl-B` entered
-  Integer BASIC's `>` prompt, loading programs from audio cassette. Automatic
-  screen clear with the centred `APPLE ][` banner and floating-point Applesoft
-  BASIC at the `]` prompt arrived with the 1979 **Apple II Plus** (Autostart ROM).
-- **DOS 3.3 (1980–1983), just before ProDOS (1984):** Even the original January
-  1983 Apple IIe shipped with the **January 1, 1983 DOS 3.3 System Master** disk
-  (ProDOS was announced late in 1983 and shipped broadly in January 1984). Power
-  on replays that disk's unhurried ~6.2-second boot ritual: cold DRAM garbage,
-  the Autostart `APPLE ][` banner on row 1 with `]` at the bottom-left corner
-  during Disk II Track-0 chatter and DOS / VTOC seeks, `HELLO` printing `DOS
-  VERSION 3.3  SYSTEM MASTER` and `JANUARY 1, 1983`, `LOADER.OBJ0` showing
-  `LOADING INTEGER BASIC INTO MEMORY` on row 10 while reading `INTBASIC`, and `VTAB 10 : CALL -958` replacing row 10 with the copyright line plus the
-  inverse-video (`INVERSE`) `BE SURE CAPS LOCK IS DOWN` reminder. `CATALOG`
-  printing `DISK VOLUME 254` and `*A 004 GUESS`—along with bare disk messages
-  like `FILE NOT FOUND`—follows DOS 3.3 rather than ProDOS's `/VOLUME` paths and
-  `CAT` tables.
-- **1983 Apple Monitor II (A2M2010) enclosure:** The 3D case models Apple's
-  12-inch green monochrome display: a wide, crisp-cornered beige shell around a
-  tilted dark earth-brown inner bezel, the latching power push-button and green
-  pilot light at the upper right, and a stepped dark-brown rear CRT cover with
-  ventilation louvers, three calibration knobs, AC inlet, and composite RCA jack.
+- **Post-1977 cassette era:** The June 1977 Apple II had no floppy drive or DOS; power-on left uninitialised VRAM garbage on screen until `RESET` entered the `*` Monitor and `Ctrl-B` entered Integer BASIC (`>`), using audio cassette for `LOAD`/`SAVE`. Automatic screen clear with the `APPLE ][` banner and ROM Applesoft (`]`) arrived with the 1979 Apple II Plus Autostart ROM.
+- **DOS 3.3 (1980–1983), pre-ProDOS (1984):** The January 1983 Apple IIe shipped with the **January 1, 1983 DOS 3.3 System Master** disk (ProDOS shipped broadly in January 1984). Cold boot replays that ~6.2 s sequence: DRAM power-on pattern, Autostart `APPLE ][` on row 1 with `]` at row 24 column 1 during Disk II Track-0 recalibration and DOS/VTOC seeks, `HELLO` printing `DOS VERSION 3.3  SYSTEM MASTER` and `JANUARY 1, 1983`, `LOADER.OBJ0` showing `LOADING INTEGER BASIC INTO MEMORY` on row 10, and `VTAB 10 : CALL -958` overwriting row 10 with the copyright line and inverse `BE SURE CAPS LOCK IS DOWN` notice. `CATALOG` uses DOS 3.3's `DISK VOLUME 254` and `*A 004` sector format rather than ProDOS `/VOLUME` paths and `CAT` tables.
+- **Apple Monitor II (A2M2010) enclosure:** The 3D model follows the 1983 12-inch green monochrome display—beige outer shell (`37 × 27 cm` proportions), recessed dark-brown tilting inner bezel, upper-right latching power switch and green pilot LED, and a stepped rear CRT cover with cooling louvers, three calibration potentiometers, AC inlet, and composite RCA jack.
+
+## Known limitations
+
+- **Browser support:** Requires `html-in-canvas` + WebGPU (Chrome 158+ / Edge). Does not render in Firefox or Safari yet.
+- **No Apple ROMs:** Reading `$D000–$FFFF` returns `0` apart from hardware vectors, `$FBC0`, and the IIe ID byte (`$FBB3 = 6`); writes to ROM are ignored. Applesoft internal routines that inspect interpreter zero-page/variable tables (`USR`, passing parameters via `CALL`), cassette I/O, and unmapped ROM addresses are not implemented.
+- **BASIC programs are not stored as tokens in RAM:** Program lines and variables live in JS maps rather than `$0800+`, so `FRE(0)` always returns `35000` and `POKE` cannot self-modify BASIC code.
+- **6502 simplifications:** Undocumented opcodes run as 1-byte, 2-cycle `NOP`s. Hardware IRQ/NMI lines and cycle-exact video beam racing (mid-frame soft-switch splits) are not emulated.
+- **Monochrome phosphor only:** Only the green Monitor II is modelled; NTSC artifact colour fringing is not rendered.
+- **High-level disk simulation:** There is no `.dsk` / `.woz` sector image loader, RWTS `$B7B5` interface, `BLOAD` / `BSAVE` / `BRUN`, or DOS sequential/random text files (`OPEN` / `READ` / `WRITE`). `INIT` sets the volume number and saves the current BASIC program without deleting built-in files.
+- **Touch hit-testing:** `updateElementGeometry()` accepts a single projective matrix. Mouse and pen hover track the local tangent plane on the curved glass (under 1 px error), whereas a touch tap without hover projects onto the average bulge plane (`4/9` of sag: up to ~10 form px off head-on, ~25 px at the steepest orbit angle).
+- **Web Audio autoplay policy:** Browsers mute audio until the first user gesture on the page, so the initial page-load boot runs silently; clicking `RESET`, cycling the bezel power switch, or typing `PR#6` plays the boot audio.
 
 ## Files
 
-| File | |
+| File | Purpose |
 |---|---|
-| `index.html` | the CRT: three.js scene, faceplate shader, hit testing, terminal |
-| `basic.js` | the interpreter; draws nothing, the page shows `screen()` |
-| `disk.js` | programs on the pretend disk |
-| `dot5x7.woff2` | 5 × 7 dot-matrix font, built by `make-font.py` (`pip install fonttools brotli`) |
-| `cpu6502.js` | the 6502, and the disassembler the Monitor's `L` uses |
-| `scripts/stamp.mjs` | `npm run stamp`: puts a hash of `basic.js`, `disk.js` and `cpu6502.js` in the page's import map, so browsers holding old copies fetch the new ones; `npm test` fails until it's run |
-| `test/` | `npm test` (Node 20+): interpreter checks, and a bot plays each game |
+| `index.html` | Three.js WebGPU scene, Monitor II geometry, TSL CRT shader, tangent-plane hit testing, boot sequence, Web Audio |
+| `basic.js` | Applesoft / Integer BASIC interpreter, 64 KB memory map, graphics rasteriser, System Monitor, ROM traps, DOS 3.3 commands |
+| `cpu6502.js` | Cycle-counted NMOS 6502 core and 6502 disassembler |
+| `disk.js` | Built-in BASIC programs (`HELLO`, `GUESS`, `ORCHARD`, `ROCKET`, `TUNE`, `MOONDROP`) |
+| `dot5x7.woff2` | 5 × 7 dot-matrix font in 7 × 8 scanlined cells, generated by `make-font.py` (`pip install fonttools brotli`) |
+| `scripts/stamp.mjs` | `npm run stamp`: writes a content hash of `basic.js`, `disk.js`, and `cpu6502.js` into the `index.html` import map for cache busting; checked by `npm test` |
+| `test/` | `npm test` (Node 20+): interpreter, graphics, DOS, and Monitor tests; automated game bots; and [Klaus Dormann's 6502 functional test](https://github.com/Klaus2m5/6502_65C02_functional_tests) (GPL-3.0, downloaded to `test/.cache/` on first run rather than committed; skipped offline) |
 
-Split out of [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas),
-where the curved kiosk screen started as an experiment.
+Split out of [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas), where the curved screen started as an experiment.
 
 ## License
 
 MIT
 
-Apple and Apple ][ are trademarks of Apple Inc. This project is not affiliated with
-or endorsed by Apple; the boot banner is a nod to the machine that inspired it.
-The font, interpreter and games were made from scratch, with no Apple ROMs or assets.
+Apple and Apple ][ are trademarks of Apple Inc. This project is not affiliated with or endorsed by Apple; the boot banner is a nod to the machine that inspired it. The font, interpreter, CPU core, and games were written from scratch, with no Apple ROMs or assets.
