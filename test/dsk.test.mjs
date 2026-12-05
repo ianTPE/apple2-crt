@@ -1,0 +1,168 @@
+// Real disk images: a DOS 3.3 disk built here byte by byte, read back by
+// dsk.js, and put in the drive of the BASIC.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readDisk, detokenizeApplesoft, APPLESOFT_TOKENS, DISK_BYTES } from "../dsk.js";
+import { createBasic } from "../basic.js";
+
+// Applesoft's tokens for a line of a test program (no spaces in keywords,
+// nothing needing the AT rule: these programs are written for it).
+function tokenizeLine(text) {
+  const out = [];
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '"') {
+      const end = text.indexOf('"', i + 1);
+      for (const ch of text.slice(i, end + 1)) out.push(ch.charCodeAt(0));
+      i = end + 1; continue;
+    }
+    const k = APPLESOFT_TOKENS.findIndex((w) => text.startsWith(w, i));
+    if (k < 0) { if (text[i] !== " ") out.push(text.charCodeAt(i)); i++; continue; }
+    out.push(0x80 + k); i += APPLESOFT_TOKENS[k].length;
+    if (APPLESOFT_TOKENS[k] === "REM") { for (const ch of text.slice(i)) out.push(ch.charCodeAt(0)); break; }
+  }
+  return out;
+}
+// A file of type A: its length, then the lines as they sat from $0801.
+function applesoftFile(lines) {
+  const body = [];
+  let addr = 0x801;
+  for (const [n, text] of lines) {
+    const tokens = tokenizeLine(text);
+    addr += 4 + tokens.length + 1;
+    body.push(addr & 255, addr >> 8, n & 255, n >> 8, ...tokens, 0);
+  }
+  body.push(0, 0);
+  return [body.length & 255, body.length >> 8, ...body];
+}
+
+// A disk: VTOC at 17/0, one catalog sector at 17/15, files from track 18 on.
+function buildDisk(files, volume = 254) {
+  const disk = new Uint8Array(DISK_BYTES);
+  const sector = (t, s) => disk.subarray((t * 16 + s) * 256, (t * 16 + s + 1) * 256);
+  const vtoc = sector(17, 0);
+  vtoc[1] = 17; vtoc[2] = 15; vtoc[3] = 3; vtoc[6] = volume; vtoc[0x27] = 122; vtoc[0x34] = 35; vtoc[0x35] = 16;
+  const cat = sector(17, 15);
+  let t = 18, s = 0;
+  files.forEach((f, k) => {
+    const e = 0x0b + k * 35;
+    const listT = t, listS = s;
+    const data = f.bytes ?? [];
+    const dataSectors = Math.max(1, Math.ceil(data.length / 256));
+    const list = sector(listT, listS);
+    for (let d = 0; d < dataSectors; d++) {
+      s++; if (s > 15) { t++; s = 0; }
+      list[0x0c + d * 2] = t; list[0x0d + d * 2] = s;
+      sector(t, s).set(data.slice(d * 256, d * 256 + 256));
+    }
+    s++; if (s > 15) { t++; s = 0; }
+    cat[e] = f.deleted ? 0xff : listT; cat[e + 1] = listS;
+    cat[e + 2] = { T: 0, I: 1, A: 2, B: 4 }[f.type] | (f.locked ? 0x80 : 0);
+    for (let c = 0; c < 30; c++) cat[e + 3 + c] = (f.name.charCodeAt(c) || 32) | 0x80;
+    cat[e + 33] = dataSectors + 1;
+  });
+  return disk;
+}
+// The same disk in ProDOS order (.po).
+function toProdosOrder(disk) {
+  const order = [0, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 15];
+  const po = new Uint8Array(DISK_BYTES);
+  for (let t = 0; t < 35; t++) for (let d = 0; d < 16; d++) {
+    po.set(disk.subarray((t * 16 + d) * 256, (t * 16 + d + 1) * 256), (t * 16 + order[d]) * 256);
+  }
+  return po;
+}
+
+const HELLO = [
+  [10, "HOME"],
+  [20, 'PRINT "HELLO FROM THE DISK"'],
+  [30, "FOR I=1 TO 3:PRINT I;:NEXT"],
+  [40, "PRINT:REM  A REMARK, KEPT"],
+];
+const GAME = [[10, 'PRINT "GAME"'], [20, "END"]];
+const sampleDisk = () => buildDisk([
+  { name: "HELLO", type: "A", bytes: applesoftFile(HELLO) },
+  { name: "OLD ONE", type: "A", bytes: applesoftFile(GAME), deleted: true },
+  { name: "MY GAME", type: "A", locked: true, bytes: applesoftFile(GAME) },
+  { name: "PICTURE", type: "B", bytes: [0, 0x20, 4, 0, 1, 2, 3, 4] },
+  { name: "NOTES", type: "T", bytes: [0xc8, 0xc9, 0x8d] },
+], 17);
+
+const settle = (b) => new Promise((resolve) => {
+  const tick = () => (b.mode === "running" ? setTimeout(tick, 0) : resolve());
+  tick();
+});
+async function drive(bytes, lines) {
+  let text = "";
+  const b = createBasic({ log: (ch) => { text += ch; } });
+  const inserted = b.insertDisk(bytes);
+  for (const line of lines) { await settle(b); b.submit(line); }
+  await settle(b);
+  return { b, inserted, text: text.replace(/\s+$/, "") };
+}
+
+test("readDisk lists a DOS 3.3 catalog: types, locks, sector counts, deleted files left out", () => {
+  const { volume, files } = readDisk(sampleDisk());
+  assert.equal(volume, 17);
+  assert.deepEqual(files.map((f) => [f.name, f.type, f.locked, f.sectors]), [
+    ["HELLO", "A", false, 2], ["MY GAME", "A", true, 2], ["PICTURE", "B", false, 2], ["NOTES", "T", false, 2],
+  ]);
+  assert.deepEqual([...readDisk(sampleDisk()).files[2].data().slice(0, 8)], [0, 0x20, 4, 0, 1, 2, 3, 4]);
+});
+
+test("detokenizeApplesoft turns a program's tokens back into text", () => {
+  const hello = readDisk(sampleDisk()).files[0];
+  assert.deepEqual(detokenizeApplesoft(hello.data()), [
+    [10, "HOME"], [20, 'PRINT "HELLO FROM THE DISK"'], [30, "FOR I = 1 TO 3: PRINT I;: NEXT"],
+    [40, "PRINT : REM   A REMARK, KEPT"],                     // the remark's own spaces, after REM's
+  ]);
+});
+
+test("a .po image (ProDOS order) reads the same", async () => {
+  const a = readDisk(sampleDisk()), b = readDisk(toProdosOrder(sampleDisk()), { prodosOrder: true });
+  assert.deepEqual(b.files.map((f) => f.name), a.files.map((f) => f.name));
+  assert.deepEqual([...b.files[0].data()], [...a.files[0].data()]);
+  let text = "";
+  const basic = createBasic({ log: (ch) => { text += ch; } });
+  basic.insertDisk(toProdosOrder(sampleDisk()), "GAMES.PO");
+  basic.submit("RUN HELLO"); await settle(basic);
+  assert.match(text, /HELLO FROM THE DISK\n123/);
+});
+
+test("a disk in the drive: CATALOG, RUN and LOAD, LIST", async () => {
+  const { inserted, text } = await drive(sampleDisk(), ["CATALOG", "RUN HELLO", "LOAD MY GAME,S6,D1", "LIST"]);
+  assert.deepEqual(inserted, { volume: 17, files: 4 });
+  assert.match(text, /\]CATALOG\n\nDISK VOLUME 017\n\n A 002 HELLO\n\*A 002 MY GAME\n B 002 PICTURE\n T 002 NOTES\n\n/);
+  assert.match(text, /HELLO FROM THE DISK\n123\n\]LOAD MY GAME,S6,D1\n\]LIST\n10 PRINT "GAME"\n20 END$/);
+});
+
+test("the disk is write-protected, and binary and text files don't LOAD", async () => {
+  const { text } = await drive(sampleDisk(), [
+    "10 PRINT 1", "SAVE MINE", "DELETE HELLO", "LOCK HELLO", "RENAME HELLO,HI", "INIT NEW",
+    "LOAD PICTURE", "RUN NOTES", "LOAD NOPE", "VERIFY HELLO",
+  ]);
+  assert.equal(text.match(/WRITE PROTECTED/g).length, 5);
+  assert.equal(text.match(/FILE TYPE MISMATCH/g).length, 2);
+  assert.match(text, /\]LOAD NOPE\n\nFILE NOT FOUND\n\]VERIFY HELLO$/);
+});
+
+test("PR#6 runs the disk's HELLO; the power switch brings back the System Master", async () => {
+  const { b, text } = await drive(sampleDisk(), ["PR#6"]);
+  assert.match(text, /\]PR#6\n.*HELLO FROM THE DISK\n123$/s);
+  b.bootHello(); await settle(b);
+  let after = "";
+  const c = createBasic({ log: (ch) => { after += ch; } });
+  c.insertDisk(sampleDisk()); c.bootHello(); await settle(c);
+  c.submit("CATALOG");
+  assert.match(after, /\*A \d{3} HELLO\n/);
+  assert.doesNotMatch(after, /MY GAME/);
+});
+
+test("something that isn't a DOS 3.3 disk is I/O ERROR, and the drive keeps its disk", async () => {
+  let text = "";
+  const b = createBasic({ log: (ch) => { text += ch; } });
+  assert.equal(b.insertDisk(new Uint8Array(1000)), null);
+  assert.equal(b.insertDisk(new Uint8Array(DISK_BYTES)), null);
+  b.submit("CATALOG");
+  assert.equal(text.match(/I\/O ERROR/g).length, 2);
+  assert.match(text, /GUESS/);                                  // still the System Master
+});

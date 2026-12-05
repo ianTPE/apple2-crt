@@ -159,6 +159,10 @@ python3 -m http.server 8000     # 或 npm start
 
 磁片容量上限為 560 磁區（同 140 KB 的 5.25 吋 DOS 3.3 軟碟）。`CATALOG` 會標示 `A`（Applesoft）或 `I`（Integer BASIC），`LOAD` / `RUN` 會依檔案型態自動切換語言。Integer BASIC 限制數值範圍在 `-32767..32767`（溢位印 `*** >32767 ERR`）、除法無條件捨去小數，且 `RND(N)` 回傳 `0..N-1`。`INPUT` 照 Integer BASIC ROM 的做法：提示文字後面用逗號（`INPUT "WHO",W$`），只有數字會顯示 `?`，字串整行照收，數字打錯會印出錯誤訊息和 `RETYPE LINE`。磁片錯誤訊息比照 DOS 3.3 不加前導 `?` 與 `ERROR`（例如直接印 `FILE LOCKED`、`FILE NOT FOUND`）。
 
+### 真的磁片映像檔
+
+把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並把 Applesoft 檔（`A`）從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用。磁片是防寫的（`SAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`B` 與 `T` 檔會印 `FILE TYPE MISMATCH`（還沒有 `BLOAD`），Integer BASIC（`I`）檔目前也還不能讀。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。不是 140 KB DOS 3.3 映像的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 `CALL`、`POKE` 或載入機器碼的程式，不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
+
 ## 為什麼鎖定在 1983 年
 
 這套軟硬體對準的是 **1983 年初（Apple II Plus 到早期 Apple IIe）**，而非 1977 年首發機或 1984 年後的 ProDOS：
@@ -174,7 +178,7 @@ python3 -m http.server 8000     # 或 npm start
 - **BASIC 程式未以 token 形式存入 RAM：** 程式行與變數存在 JS 結構中而非 `$0800+`，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。
 - **6502 簡化部分：** 未公開（undocumented）opcode 一律視為 1 位元組、2 週期的 `NOP`；未模擬硬體 IRQ/NMI 中斷線與掃描線週期級別的 beam racing（畫面中段切換軟開關）。
 - **僅模擬單色綠幕：** 只模擬綠色磷光的 Monitor II，未實作彩色 NTSC 複合訊號的色偏條紋（artifact color）。
-- **高階磁片模擬：** 不支援載入 `.dsk` / `.woz` 磁區映像檔、無 `$B7B5` RWTS 介面、無 `BLOAD` / `BSAVE` / `BRUN` 與 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。
+- **高階磁片模擬：** 磁片映像只讀出其中的檔案（見上文），不是逐磁區執行：不支援 `.woz`、無 `$B7B5` RWTS 介面、無 `BLOAD` / `BSAVE` / `BRUN` 與 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。
 - **觸控點擊投影誤差：** `updateElementGeometry()` 只接受單一投影矩陣；滑鼠與觸控筆懸停時會即時追蹤曲面切平面（誤差小於 1 px），手指觸控因無事前懸停，第一次點擊改用面板平均鼓起深度平面（`4/9` 拱高：正面誤差最多約 10 表單像素，最斜視角約 25 像素）。
 - **Web Audio 自動播放限制：** 瀏覽器在首次點擊或按鍵前會靜音音訊，因此剛打開網頁的第一次開機不會出聲；點 `RESET`、按螢幕電源鍵或輸入 `PR#6` 即可聽見開機嗶聲與軟碟機步進聲。
 
@@ -186,8 +190,9 @@ python3 -m http.server 8000     # 或 npm start
 | `basic.js` | Applesoft / Integer BASIC 直譯器、64 KB 記憶體映射、繪圖轉譯、System Monitor、ROM 攔截與 DOS 3.3 指令 |
 | `cpu6502.js` | 計時週期的 NMOS 6502 核心與 6502 反組譯器 |
 | `disk.js` | 磁片內建 BASIC 程式（`HELLO`、`GUESS`、`ORCHARD`、`ROCKET`、`TUNE`、`MOONDROP`） |
+| `dsk.js` | DOS 3.3 磁片映像：目錄、磁軌／磁區清單、Applesoft token 還原與 token 表 |
 | `dot5x7.woff2` | 含掃描線間隙的 7 × 8 字元格內 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
-| `scripts/stamp.mjs` | `npm run stamp`：計算 `basic.js`、`disk.js`、`cpu6502.js` 的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
+| `scripts/stamp.mjs` | `npm run stamp`：計算 `basic.js`、`disk.js`、`dsk.js`、`cpu6502.js` 的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
 | `test/` | `npm test`（Node 20+）：直譯器、繪圖、DOS 與 Monitor 測試，自動玩完每個內建遊戲，並執行 [Klaus Dormann 的 6502 功能測試與十進位測試](https://github.com/Klaus2m5/6502_65C02_functional_tests)（因採 GPL-3.0 授權不收入 repo，首次執行時下載至 `test/.cache/`，離線時自動略過；十進位測試只有原始碼，所以測試檔裡附了一個小型組譯器） |
 
 本專案自 [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas) 獨立出來，曲面螢幕最早是那邊的實驗。

@@ -88,9 +88,10 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=fa9c3bb302",
-      "./cpu6502.js": "./cpu6502.js?v=fa9c3bb302",
-      "./disk.js": "./disk.js?v=fa9c3bb302",
+      "./basic.js": "./basic.js?v=9568424a46",
+      "./cpu6502.js": "./cpu6502.js?v=9568424a46",
+      "./disk.js": "./disk.js?v=9568424a46",
+      "./dsk.js": "./dsk.js?v=9568424a46",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -1196,6 +1197,18 @@
       cursor = history.length;
       draft = input.value = "";
       basic.submit(line);
+      refresh();
+    });
+    // Drop a DOS 3.3 disk image (.dsk, .do or .po) on the page to put it in
+    // the drive; at the prompt it is catalogued, as if CATALOG were typed.
+    window.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); });
+    window.addEventListener("drop", async (e) => {
+      const file = e.dataTransfer?.files[0];
+      if (!file) return;
+      e.preventDefault();
+      if (booting) return;
+      const disk = basic.insertDisk(new Uint8Array(await file.arrayBuffer()), file.name);
+      if (disk && basic.mode === "ready" && !basic.monitor) basic.submit("CATALOG");
       refresh();
     });
     // Ctrl-C (or Esc) stops a program; Ctrl-C with a selection still copies.

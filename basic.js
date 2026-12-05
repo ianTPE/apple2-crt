@@ -15,6 +15,7 @@
 // update() is called whenever the screen changed; clear() on HOME.
 
 import { DISK } from "./disk.js";
+import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft } from "./dsk.js";
 import { createCpu, disassemble } from "./cpu6502.js";
 
 const WIDTH = 40, SLICE = 2000;
@@ -59,11 +60,7 @@ function tokenize(source) {
 // this order, at every place outside quotes, REM and DATA, skipping spaces: so
 // FORI=1TO3 is FOR I=1 TO 3, and a name holding a keyword (SCORE: SC OR E)
 // splits just as it did on the machine.
-const APPLESOFT_TOKENS = ("END FOR NEXT DATA INPUT DEL DIM READ GR TEXT PR# IN# CALL PLOT HLIN VLIN HGR2 HGR " +
-  "HCOLOR= HPLOT DRAW XDRAW HTAB HOME ROT= SCALE= SHLOAD TRACE NOTRACE NORMAL INVERSE FLASH COLOR= POP VTAB " +
-  "HIMEM: LOMEM: ONERR RESUME RECALL STORE SPEED= LET GOTO RUN IF RESTORE & GOSUB RETURN REM STOP ON WAIT LOAD " +
-  "SAVE DEF POKE PRINT CONT LIST CLEAR GET NEW TAB( TO FN SPC( THEN AT NOT STEP + - * / ^ AND OR > = < SGN INT " +
-  "ABS USR FRE SCRN( PDL POS SQR RND LOG EXP COS SIN TAN ATN PEEK LEN STR$ VAL ASC CHR$ LEFT$ RIGHT$ MID$").split(" ");
+
 
 // The line again with each keyword spaced apart (text in quotes, after REM and
 // in DATA kept as typed), for the tokenizer below.
@@ -434,8 +431,24 @@ export function createBasic({
     for (const f of Object.values(files)) total += sectorsOf(f.program);
     return total;
   }
+  // A real disk image put in the drive (insertDisk): it stands in for the
+  // pretend disk until the page is reloaded, and is write-protected.
+  let inserted = null;           // { volume, files } from readDisk
+  const insertedFile = (name) => inserted.files.find((f) => f.name === name);
+  const writeProtect = () => { if (inserted) fail("WRITE PROTECTED"); };
+  function loadInserted(name) {
+    const file = insertedFile(name) ?? fail("FILE NOT FOUND");
+    if (file.type !== "A") fail("FILE TYPE MISMATCH");
+    const lines = detokenizeApplesoft(file.data());
+    dialect = "fp";
+    variables = new Map();
+    program.clear();
+    for (const [n, text] of lines) program.set(n, text);
+  }
   function loadFile(rawName) {
-    const name = rawName.trim();
+    // DOS's ,S6 ,D1 ,V254 after a name choose the slot, drive and volume: one drive here.
+    const name = rawName.replace(/(\s*,\s*[SDV]\d+)+\s*$/, "").trim();
+    if (inserted) return loadInserted(name);
     const entry = DISK[name]
       ? { program: DISK[name].program, type: DISK[name].type ?? "A" }
       : savedFiles()[name];
@@ -449,6 +462,7 @@ export function createBasic({
     }
   }
   function saveFile(rawName) {
+    writeProtect();
     const name = validFileName(rawName.trim());
     if (DISK[name]) fail("FILE LOCKED");
     const files = savedFiles();
@@ -459,6 +473,7 @@ export function createBasic({
     writeSavedFiles(nextFiles);
   }
   function deleteFile(rawName) {
+    writeProtect();
     const name = rawName.trim();
     if (!name) fail("SYNTAX");
     if (DISK[name]) fail("FILE LOCKED");
@@ -469,6 +484,7 @@ export function createBasic({
     writeSavedFiles(files);
   }
   function lockFile(rawName, locked) {
+    writeProtect();
     const name = rawName.trim();
     if (!name) fail("SYNTAX");
     if (DISK[name]) { if (!locked) fail("WRITE PROTECTED"); return; }
@@ -478,6 +494,7 @@ export function createBasic({
     writeSavedFiles(files);
   }
   function renameFile(arg) {
+    writeProtect();
     const parts = arg.split(",");
     if (parts.length !== 2) fail("SYNTAX");
     const oldName = parts[0].trim(), newName = validFileName(parts[1].trim());
@@ -499,9 +516,10 @@ export function createBasic({
   function verifyFile(rawName) {
     const name = rawName.trim();
     if (!name) fail("SYNTAX");
-    if (!DISK[name] && !savedFiles()[name]) fail("FILE NOT FOUND");
+    if (inserted ? !insertedFile(name) : !DISK[name] && !savedFiles()[name]) fail("FILE NOT FOUND");
   }
   function initDisk(arg) {
+    writeProtect();
     const m = /^([A-Z][A-Z0-9 .]{0,29}?)(?:\s*,\s*V(\d{1,3}))?$/.exec(arg.trim());
     if (!m) fail("SYNTAX");
     if (m[2] !== undefined) {
@@ -514,6 +532,12 @@ export function createBasic({
   }
   function catalog() {
     newline();
+    if (inserted) {
+      write(`DISK VOLUME ${pad3(inserted.volume)}\n\n`);
+      for (const f of inserted.files) write(`${f.locked ? "*" : " "}${f.type} ${pad3(f.sectors % 1000)} ${f.name}\n`);
+      newline();
+      return;
+    }
     write(`DISK VOLUME ${pad3(volume)}\n\n`);
     for (const [name, file] of Object.entries(DISK)) {
       write(`*${file.type ?? "A"} ${pad3(sectorsOf(file.program))} ${name}\n`);
@@ -537,7 +561,7 @@ export function createBasic({
   let timer = null;
   let paceAnchor = null;         // with pace: performance.now() when vtime was 0
 
-  const isDosError = (message) => /^(FILE |DISK |WRITE )/.test(message);
+  const isDosError = (message) => /^(FILE |DISK |WRITE |I\/O )/.test(message);
   function formatError(message, lineNo = null) {
     if (isDosError(message)) return `\n${message}`;
     // Integer BASIC: "*** SYNTAX ERR", and in a program "STOPPED AT 10" on
@@ -1714,6 +1738,11 @@ export function createBasic({
         return true;
     }
     if (/^PR#\s*6$/.test(trimmed)) {
+      if (inserted) {
+        if (!insertedFile("HELLO")) return true;
+        loadInserted("HELLO"); start();
+        return true;
+      }
       if (reboot) reboot();
       else { loadFile("HELLO"); start(); }
       return true;
@@ -1966,7 +1995,9 @@ export function createBasic({
     update();
   }
 
+  // The power switch and reset boot the System Master again: out with any disk.
   function bootHello() {
+    inserted = null;
     stop();
     monitor = false;
     dialect = "fp";
@@ -1983,5 +2014,16 @@ export function createBasic({
   }
 
   loadFile("HELLO");
-  return { submit, key, press, interrupt, reset, bootHello, screen, get mode() { return mode; }, get monitor() { return monitor; }, get dialect() { return dialect; } };
+  // Put a disk image in the drive. Throws DiskError when it isn't a DOS 3.3 disk.
+  // One that can't be read leaves the drive as it was and says I/O ERROR, as DOS did.
+  function insertDisk(bytes, fileName = "") {
+    try {
+      inserted = readDisk(bytes, { prodosOrder: /\.po$/i.test(fileName) });
+      return { volume: inserted.volume, files: inserted.files.length };
+    } catch (e) {
+      if (mode === "ready" && !monitor) { write(errorLine("I/O ERROR") + "\n", false); update(); }
+      return null;
+    }
+  }
+  return { submit, key, press, interrupt, reset, bootHello, screen, insertDisk, get mode() { return mode; }, get monitor() { return monitor; }, get dialect() { return dialect; } };
 }
