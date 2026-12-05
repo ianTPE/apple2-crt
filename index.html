@@ -610,10 +610,72 @@
     form.setAttribute("drawable", "");
     canvas.appendChild(form);
 
+    // --- Phosphor persistence ------------------------------------------------------
+    // A green phosphor doesn't go dark when the beam leaves it. Each frame a small
+    // pass of our own, on the same device, mixes the latest snapshot (live, in
+    // linear light) into what the tube shows, per pixel and per channel, with the
+    // frame's real dt:
+    //   tail  = max(live * TAIL, tail * exp(-dt / SLOW))
+    //   shown = max(live, shown * exp(-dt / FAST), tail)
+    // Lit dots are at full brightness at once. When they go out they drop fast
+    // (FAST, so new text over old stays sharp) to a dim afterglow of TAIL of
+    // their brightness, which sinks into the black in about two-thirds of a
+    // second (SLOW). TAIL is in linear light: 0.09 shows on the sRGB screen as
+    // about a third of the dot's brightness (0.28 would look over half as
+    // bright, and crowd new text while scrolling). Below 0.002 a fading value is cut to 0, so the picture comes to
+    // rest exactly, and after IDLE ms without an upload or a change of power
+    // the pass stops. shown and tail are rgba16float: in 8 bits the dark end of
+    // the fade would stick on 1/255 or step. three.js keeps one ExternalTexture
+    // bound to `shown`; the pass writes a scratch texture and copies it in.
+    // If the pipeline can't be made, the tube shows the snapshot as before.
+    const PERSIST = { FAST: 30, SLOW: 210, TAIL: 0.09, IDLE: 2000 };
+    const toSrgb = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+    const GLOW_WGSL = /* wgsl */ `
+      struct Glow { fast: f32, slow: f32, tail: f32, power: f32 };
+      @group(0) @binding(0) var<uniform> glow: Glow;
+      @group(0) @binding(1) var live: texture_2d<f32>;
+      @group(0) @binding(2) var shown: texture_2d<f32>;
+      @group(0) @binding(3) var tailIn: texture_2d<f32>;
+      struct Out { @location(0) shown: vec4f, @location(1) tail: vec4f };
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+        let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));     // one triangle over the target
+        return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+      }
+      @fragment fn fs(@builtin(position) at: vec4f) -> Out {
+        let xy = vec2i(at.xy);
+        let lit = textureLoad(live, xy, 0).rgb * glow.power;  // rgba8unorm-srgb: loads as linear light
+        var tail = max(lit * glow.tail, textureLoad(tailIn, xy, 0).rgb * glow.slow);
+        tail = select(tail, vec3f(0.0), tail < vec3f(0.002));
+        var fade = textureLoad(shown, xy, 0).rgb * glow.fast;
+        fade = select(fade, vec3f(0.0), fade < vec3f(0.002));
+        return Out(vec4f(max(lit, max(fade, tail)), 1.0), vec4f(tail, 1.0));
+      }`;
+    async function createGlow() {
+      if (!supported || !device || !renderer.backend.isWebGPUBackend) return null;
+      try {
+        const module = device.createShaderModule({ code: GLOW_WGSL });
+        const pipeline = await device.createRenderPipelineAsync({
+          layout: "auto",
+          vertex: { module, entryPoint: "vs" },
+          fragment: { module, entryPoint: "fs", targets: [{ format: "rgba16float" }, { format: "rgba16float" }] },
+          primitive: { topology: "triangle-list" },
+        });
+        const uniforms = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        return { pipeline, uniforms, shown: null, scratch: null, tails: [], groups: [], flip: 0, last: performance.now(), changedAt: -Infinity };
+      } catch (error) {
+        show("persistence", `off (${error.message})`);
+        return null;
+      }
+    }
+    const glow = await createGlow();
+    show("persistence", glow ? `on (fast ${PERSIST.FAST} ms, afterglow ${Math.round(PERSIST.TAIL * 100)}% linear, ${Math.round(toSrgb(PERSIST.TAIL) * 100)}% as seen, over ${PERSIST.SLOW} ms)` : "off");
+    const wakeGlow = () => { if (glow) glow.changedAt = performance.now(); };
+
     const texture = new THREE.ExternalTexture();
-    // The GPUTexture below is rgba8unorm-srgb, so sampling already decodes sRGB;
-    // the color space only tells three.js what the texels are.
-    texture.colorSpace = THREE.SRGBColorSpace;
+    // With persistence the tube samples the rgba16float `shown`, in linear light.
+    // Without it, the snapshot itself, which is rgba8unorm-srgb, so sampling
+    // already decodes sRGB; the color space only tells three.js what the texels are.
+    texture.colorSpace = glow ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace;
     texture.generateMipmaps = false;
     texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;
@@ -716,7 +778,7 @@
     const ray = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const eye = new THREE.Vector3();
-    let touchedAt = -Infinity, poweredOn = true, powerDownAt = null;
+    let touchedAt = -Infinity, poweredOn = true, powerDownAt = null, power = 1;
     const powerControls = new Set([powerButton, switchWell, powerLed]);
     canvas.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
@@ -775,13 +837,35 @@
         // RENDER_ATTACHMENT: drawElementImageToTexture renders into it.
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
       });
+      const oldGlow = glow ? [glow.shown, glow.scratch, ...glow.tails] : [];
+      if (glow) {
+        // New textures start at zero: the afterglow begins again at this size.
+        const make = (usage) => device.createTexture({ size: [w, h], format: "rgba16float", usage });
+        const T = GPUTextureUsage;
+        glow.shown = make(T.TEXTURE_BINDING | T.COPY_DST);
+        glow.scratch = make(T.RENDER_ATTACHMENT | T.COPY_SRC);
+        glow.tails = [make(T.RENDER_ATTACHMENT | T.TEXTURE_BINDING), make(T.RENDER_ATTACHMENT | T.TEXTURE_BINDING)];
+        // Two bind groups, one for each way round the tail ping-pong.
+        glow.groups = [0, 1].map((k) => device.createBindGroup({
+          layout: glow.pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: glow.uniforms } },
+            { binding: 1, resource: gpuTexture.createView() },
+            { binding: 2, resource: glow.shown.createView() },
+            { binding: 3, resource: glow.tails[k].createView() },
+          ],
+        }));
+        glow.flip = 0;
+        wakeGlow();
+      }
       // dispose() drops three.js's binding (it never destroys an external
       // texture); needsUpdate makes it pick up the new one on the next render.
       texture.dispose();
-      texture.sourceTexture = gpuTexture;
+      texture.sourceTexture = glow ? glow.shown : gpuTexture;
       texture.image = { width: w, height: h };
       texture.needsUpdate = true;
       old?.destroy();
+      for (const t of oldGlow) t?.destroy();
       allocated = [w, h];
       show("texture", `${w} × ${h} (CSS ${form.offsetWidth} × ${form.offsetHeight}, DPR ${renderer.getPixelRatio()})`);
     }
@@ -796,6 +880,7 @@
           { texture: gpuTexture, size: { width: allocated[0], height: allocated[1] } }
         );
         failures = 0;
+        wakeGlow();
         show("uploads", ++uploads);
       } catch (error) {
         // Seen with software rendering (SwiftShader): the browser can't copy
@@ -816,6 +901,31 @@
     // three.js samples the texture from the first frame, so give it one now,
     // sized from the canvas scale; the first paint event resizes it if needed.
     if (device) allocate();
+
+    // One step of the persistence pass, before three.js draws the frame.
+    function stepGlow(now, power) {
+      if (!glow || !glow.shown) return;
+      const dt = Math.min(1000, Math.max(0, now - glow.last));
+      glow.last = now;
+      if (now - glow.changedAt > PERSIST.IDLE) return;     // at rest: nothing would change
+      device.queue.writeBuffer(glow.uniforms, 0, new Float32Array([
+        Math.exp(-dt / PERSIST.FAST), Math.exp(-dt / PERSIST.SLOW), PERSIST.TAIL, power,
+      ]));
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          { view: glow.scratch.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] },
+          { view: glow.tails[1 - glow.flip].createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] },
+        ],
+      });
+      pass.setPipeline(glow.pipeline);
+      pass.setBindGroup(0, glow.groups[glow.flip]);
+      pass.draw(3);
+      pass.end();
+      encoder.copyTextureToTexture({ texture: glow.scratch }, { texture: glow.shown }, allocated);
+      device.queue.submit([encoder.finish()]);
+      glow.flip = 1 - glow.flip;
+    }
 
     canvas.addEventListener("paint", (event) => {
       if (event.changedElements.includes(form)) upload();
@@ -1381,7 +1491,12 @@
       reflectionX.value = 0.97 - eye.x * 1.65 - eye.y * 0.30;
       const now = performance.now();
       touchAge.value = Math.min(1, (now - touchedAt) / 420);
-      powerLevel.value += ((poweredOn ? 1 : 0) - powerLevel.value) * 0.22;
+      // The tube warms up over a few frames. With persistence, switching off
+      // cuts the beam at once and the phosphor's afterglow does the fading.
+      power += ((poweredOn ? 1 : 0) - power) * 0.22;
+      if (Math.abs((poweredOn ? 1 : 0) - power) > 0.001) wakeGlow();
+      if (glow) { powerLevel.value = 1; stepGlow(now, poweredOn ? power : 0); }
+      else powerLevel.value = power;
       renderer.render(scene, camera);
       updateHitTest();
     });

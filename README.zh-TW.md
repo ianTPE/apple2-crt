@@ -11,7 +11,7 @@
 - **依真機速度節流執行：** BASIC 每執行一個敘述推進約 1 ms 虛擬時間，6502 機器碼則以 1.023 MHz（每毫秒 `1,023` 週期）推進，每個執行切片最多超前 `performance.now()` 16 ms。當年靠 `FOR … NEXT` 空迴圈計時的程式會維持原本速度（`FOR I = 1 TO 3000: NEXT` 約 3 秒），對 `$C030` 的喇叭切換也會依虛擬時鐘的時間點透過 Web Audio 播出（在機器碼裡精確到每個週期，所以音高正確）。
 - **通過測試套件驗證的 NMOS 6502 核心（`cpu6502.js`）：** 實作全部 151 個正式 opcode、NMOS 十進位模式旗標（`ADC` 的 `N`、`V` 取自個位數調整後的和，`Z` 取自二進位和；`SBC` 的旗標全部取自二進位結果）、跨頁週期加成與 `JMP ($xxFF)` 跨頁讀取 bug，`npm test` 會直接跑完 [Klaus Dormann 的 6502 功能測試](https://github.com/Klaus2m5/6502_65C02_functional_tests)和他的十進位測試：兩個位元組的每一種 `ADC` 與 `SBC`，進位清除和設定各跑一次，檢查 `A`、`N`、`V`、`Z`、`C`。內附查表式反組譯器供 Monitor 的 `L` 指令使用。
 - **以 JS 攔截 ROM 進入點：** Apple 的 ROM 受版權保護，因此 `$D000–$FFFF` 不放任何原廠韌體映像。當 `CALL` 或 6502 執行到常見的 Monitor 與 Applesoft 副程式位址（如 `$FDED COUT`、`$FC58 HOME`、`$FD0C RDKEY`、`$FCA8 WAIT`、`$F800` 低解析度繪圖、`$F3E2` 高解析度繪圖），JS 會直接在共用的 64 KB 記憶體上完成對應動作並模擬 `RTS` 返回。
-- **以 [html-in-canvas](https://github.com/WICG/html-in-canvas) 繪製曲面 CRT：** 終端機是 `<canvas>` 裡一個真正的 HTML `<form>`，打字、反白選取、剪貼簿、焦點與游標移動都由瀏覽器原生處理。每次重繪時透過 `GPUQueue.drawElementImageToTexture()` 將表單上傳成 WebGPU 材質，由 three.js 的 TSL shader 在鼓起的玻璃曲面上加上磷光暈開、掃描線暗紋、暗角與玻璃反光，再透過 `canvas.updateElementGeometry()` 以指標所在位置的切平面做投影轉換，讓點在曲面玻璃上的點擊落回正確的字元格。
+- **以 [html-in-canvas](https://github.com/WICG/html-in-canvas) 繪製曲面 CRT：** 終端機是 `<canvas>` 裡一個真正的 HTML `<form>`，打字、反白選取、剪貼簿、焦點與游標移動都由瀏覽器原生處理。每次重繪時透過 `GPUQueue.drawElementImageToTexture()` 將表單上傳成 WebGPU 材質，由 three.js 的 TSL shader 在鼓起的玻璃曲面上加上磷光暈開、掃描線暗紋、暗角與玻璃反光，再透過 `canvas.updateElementGeometry()` 以指標所在位置的切平面做投影轉換，讓點在曲面玻璃上的點擊落回正確的字元格。另有一個自己的小 WebGPU pass 模擬磷光餘暉：點亮的像素立刻全亮；熄滅後約 30 ms 內降到暗綠色的餘暉（線性光 9%，肉眼看起來約三分之一亮），再於約 0.7 秒內隱入黑底。捲動時文字依然清楚，清畫面或關掉螢幕時則留下淡淡的綠色拖尾。
 
 ## 瀏覽器需求與本機執行
 
