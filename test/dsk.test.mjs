@@ -219,6 +219,12 @@ test("BLOAD puts a B file's bytes where it says, or at ,A for ,L bytes", async (
   assert.match(text, /\]PRINT PEEK\(8192\); PEEK\(8193\); PEEK\(8194\); PEEK\(8195\)\n1234\n/);
   assert.match(text, /\]PRINT PEEK\(768\); PEEK\(769\); PEEK\(770\)\n120\n/);
   assert.match(text, /\]PRINT PEEK\(803\)\n4\n/);
+  const dos = await drive(codeDisk(), [
+    "BLOAD PICTURE", "PRINT PEEK(43616); PEEK(43617); PEEK(43634); PEEK(43635)",
+    "BLOAD PICTURE,A$300,L2", "PRINT PEEK(43616); PEEK(43617); PEEK(43634); PEEK(43635)",
+  ]);
+  // DOS's last BLOAD: length at $AA60, address at $AA72
+  assert.match(dos.text, /PEEK\(43635\)\n40032\n.*PEEK\(43635\)\n2003$/s);
   assert.match(text, /\]BLOAD HELLO\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BLOAD PICTURE,X1\n\?SYNTAX ERROR\n\]BSAVE PICTURE,A\$2000,L4\n\nWRITE PROTECTED$/);
 });
 

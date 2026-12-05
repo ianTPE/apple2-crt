@@ -722,3 +722,38 @@ test("# is not-equal in Integer BASIC, typed or run; Applesoft has no #", async 
   const fp = await session(["NEW", "PRINT 1 # 2"]);
   assert.match(fp.text, /\?SYNTAX ERROR$/);
 });
+
+test("the Monitor's MOVE ($FE2C) copies A1..A2 to A4, as DOS used it", async () => {
+  // A1=$340 A2=$342 A4=$350, LDY #0, JSR MOVE, RTS
+  const code = [0xa9, 0x40, 0x85, 0x3c, 0xa9, 0x03, 0x85, 0x3d, 0xa9, 0x42, 0x85, 0x3e, 0xa9, 0x03, 0x85, 0x3f,
+    0xa9, 0x50, 0x85, 0x42, 0xa9, 0x03, 0x85, 0x43, 0xa0, 0x00, 0x20, 0x2c, 0xfe, 0x60];
+  const pokes = code.map((v, k) => `POKE ${768 + k},${v}`);
+  const { text } = await session(["NEW", ...pokes, "POKE 832,7: POKE 833,8: POKE 834,9: POKE 835,1",
+    "CALL 768", "PRINT PEEK(848); PEEK(849); PEEK(850); PEEK(851); PEEK(60); PEEK(66)"]);
+  // $340-$342 moved to $350-$352, $353 untouched; A1 ends at $343 (67), A4 at $353 (83)
+  assert.match(text, /PEEK\(66\)\n78906783$/);
+});
+
+test("PRINT CHR$(4);\"FP\" or \"INT\" in a program starts that BASIC afresh: the program stops", async () => {
+  const fp = await session(["NEW", '10 PRINT CHR$(4);"FP"', "20 PRINT 99", "RUN", "LIST"]);
+  assert.match(fp.text, /\]RUN\n\]LIST$/);
+  const int = await session(["NEW", '10 PRINT CHR$(4);"INT"', "20 PRINT 99", "RUN", "LIST"]);
+  assert.match(int.text, /\]RUN\n>LIST$/);
+  assert.equal(int.b.dialect, "int");
+});
+
+test("a DOS command DOS doesn't know is SYNTAX ERROR and stops the program; MAXFILES, CLOSE, PR#0 pass", async () => {
+  const { text } = await session(["NEW", '10 PRINT CHR$(4);"FOOBAR"', "20 PRINT 99", "RUN"]);
+  assert.match(text, /\]RUN\n\nSYNTAX ERROR$/);
+  const ok = await session(["NEW", '10 D$ = CHR$(4): PRINT D$;"MAXFILES 3": PRINT D$;"CLOSE": PRINT D$;"PR#0"', "20 PRINT 5", "RUN"]);
+  assert.match(ok.text, /\]RUN\n5$/);
+});
+
+test("LIST 10,30 is LIST 10-30, and LIST is a statement that goes on", async () => {
+  const { text } = await session(["NEW", "10 PRINT 1", "20 PRINT 2", "30 PRINT 3", "LIST 10,20",
+    "PRINT 0: LIST 20,30", '40 LIST 10,10: PRINT "GO"', "RUN 40"]);
+  assert.match(text, /\]LIST 10,20\n10 PRINT 1\n20 PRINT 2\n\]PRINT 0: LIST 20,30\n0\n20 PRINT 2\n30 PRINT 3\n/);
+  assert.match(text, /\]RUN 40\n10 PRINT 1\nGO$/);
+  const int = await session(["INT", "NEW", "10 PRINT 1", "20 LIST 10,10", "RUN"]);
+  assert.match(int.text, />RUN\n1\n10 PRINT 1$/);
+});

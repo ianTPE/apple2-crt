@@ -472,6 +472,9 @@ export function createBasic({
       if (a === 36 || a === 37) writeMemory(a, v); else ram[a] = v;
     }
     gfxVersion++;
+    // DOS kept the last BLOAD's length at $AA60 and address at $AA72.
+    ram[0xaa60] = length & 255; ram[0xaa61] = length >> 8;
+    ram[0xaa72] = at & 255; ram[0xaa73] = at >> 8;
     return at;
   }
   function loadFile(rawName) {
@@ -590,7 +593,7 @@ export function createBasic({
   let timer = null;
   let paceAnchor = null;         // with pace: performance.now() when vtime was 0
 
-  const isDosError = (message) => /^(FILE |DISK |WRITE |I\/O )/.test(message);
+  const isDosError = (message) => /^(FILE |DISK |WRITE |I\/O |SYNTAX ERROR$)/.test(message);
   function formatError(message, lineNo = null) {
     if (isDosError(message)) return `\n${message}`;
     // Integer BASIC: "*** SYNTAX ERR", and in a program "STOPPED AT 10" on
@@ -897,7 +900,7 @@ export function createBasic({
     "DIM", "DATA", "READ", "RESTORE", "ON", "DEF", "FN", "GET",
     "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT", "HGR", "HGR2", "HCOLOR", "HPLOT", "POKE",
     "DRAW", "XDRAW", "ROT", "SCALE",
-    "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW"]);
+    "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW", "LIST"]);
   const isKeyword = (word) => KEYWORDS.has(word);
   // Applesoft finds its keywords anywhere; Integer BASIC's lines go as typed.
   const crunch = (text) => (dialect === "int" ? text : crunchApplesoft(text));
@@ -942,6 +945,7 @@ export function createBasic({
         while (p.take(",")) p.target();
         break;
       case "GOTO": case "GOSUB": case "CALL": case "VTAB": number(); break;
+      case "LIST": if (!p.done()) { number(); if (p.take(",")) number(); } break;
       case "COLOR": p.need("="); number(); break;
       case "POKE": case "PLOT": pair(); break;
       case "HLIN": case "VLIN": pair(); p.need("AT"); number(); break;
@@ -1199,6 +1203,17 @@ export function createBasic({
           stop();
           monitor = true;
         } else startMachineCode(addr, "basic");                         // anything else runs as 6502 code
+        return;
+      }
+      // LIST as a statement (HOME: LIST 10,30): it lists and goes on, as
+      // Applesoft's did (its LIST ends with JMP NEWSTT).
+      case "LIST": {
+        const number = () => (p.token()?.type === "num" ? String(tokens[p.i++].value) : undefined);
+        const first = number();
+        const dash = p.take("-") || p.take(",") ? "-" : undefined;
+        const last = dash ? number() : undefined;
+        end(p);
+        listLines(first, dash, last);
         return;
       }
       case "PRINT": return print(p);
@@ -1488,9 +1503,22 @@ export function createBasic({
     gfxVersion++;
   }
   // Each returns, as the routine's RTS did, unless it says otherwise.
+  const word16 = (a) => ram[a] | (ram[a + 1] << 8);
+  const setWord = (a, v) => { ram[a] = v & 255; ram[a + 1] = (v >> 8) & 255; };
+  function nxtA1() {
+    const reached = word16(0x3c) >= word16(0x3e);
+    setWord(0x3c, word16(0x3c) + 1);
+    cpu.p = reached ? cpu.p | 1 : cpu.p & ~1;
+    return reached;
+  }
+  function nxtA4() { setWord(0x42, word16(0x42) + 1); return nxtA1(); }
   const ROUTINES = new Map(Object.entries({
     // Monitor: text
     FDED: () => cout(cpu.a), FDF0: () => cout(cpu.a),                       // COUT, COUT1
+    // MOVE: (A1),Y to (A4),Y, byte by byte, until A1 passes A2; NXTA4 and NXTA1
+    // step them, carry set once A1 had reached A2.
+    FE2C: () => { do writeMemory((word16(0x42) + cpu.y) & 0xffff, readMemory((word16(0x3c) + cpu.y) & 0xffff)); while (!nxtA4()); },
+    FCB4: () => { nxtA4(); }, FCBA: () => { nxtA1(); },
     FD8E: () => cout(0x8d), FD8B: () => { clearToEol(); cout(0x8d); },      // CROUT, CROUT1
     FDDA: () => write(hex2(cpu.a), coutAttr()), FDE3: () => write(hex2(cpu.a)[1], coutAttr()), // PRBYTE, PRHEX
     F941: () => write(hex2(cpu.a) + hex2(cpu.x), coutAttr()), F944: () => write(hex2(cpu.x), coutAttr()), // PRNTAX, PRNTX
@@ -1667,7 +1695,8 @@ export function createBasic({
     // DOS 3.3 CHR$(4) (Ctrl-D) hook at the start of a printed line.
     if (atLineStart && newlineAfter && buf.startsWith("\x04")) {
       const dosCmd = buf.slice(1).trim().toUpperCase();
-      if (dosCmd && command(dosCmd, true)) return;
+      // DOS took the line whatever it was: one it didn't know is its SYNTAX ERROR.
+      if (dosCmd) { if (!command(dosCmd, true)) fail("SYNTAX ERROR"); return; }
     }
     emitPrint(buf + (newlineAfter ? "\n" : ""));
   }
@@ -1698,6 +1727,14 @@ export function createBasic({
   function scratch() {
     program.clear(); variables = new Map(); loops = []; calls = []; dataItems = null; dataNext = 0;
   }
+  // LIST 10, LIST 10-30 or LIST 10,30 (Applesoft took a comma as a dash), LIST -30.
+  function listLines(first, dash, last) {
+    const from = first !== undefined ? Number(first) : 0;
+    const to = last !== undefined ? Number(last) : dash || first === undefined ? Infinity : from;
+    for (const [n, text] of [...program].sort(([a], [b]) => a - b)) {
+      if (n >= from && n <= to) emitPrint(`${n} ${text}\n`, false);
+    }
+  }
   function command(line, fromCtrlD = false) {
     const trimmed = line.trim();
     const [verb, ...rest] = trimmed.split(/\s+/);
@@ -1706,22 +1743,23 @@ export function createBasic({
     switch (verb) {
       case "LIST": {
         if (fromCtrlD) return false;
-        const m = /^(\d+)?\s*(-)?\s*(\d+)?$/.exec(arg);
-        if (!m) fail("SYNTAX");
-        const from = m[1] ? Number(m[1]) : 0;
-        const to = m[3] ? Number(m[3]) : m[2] || !m[1] ? Infinity : from;
-        for (const [n, text] of [...program].sort(([a], [b]) => a - b)) {
-          if (n >= from && n <= to) emitPrint(`${n} ${text}\n`, false);
-        }
+        const m = /^(\d+)?\s*([-,])?\s*(\d+)?$/.exec(arg);
+        if (!m) return false;                // HOME: LIST 10 and the like: LIST the statement
+        listLines(m[1], m[2], m[3]);
         return true;
       }
-      case "INT":
+      // INT and FP start the other BASIC afresh: the program goes, and one that
+      // gave the command (PRINT CHR$(4);"FP") stops at the new prompt.
+      case "INT": case "FP":
         echoDos();
-        dialect = "int"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
+        dialect = verb === "INT" ? "int" : "fp"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
+        if (mode === "running") stop();
         return true;
-      case "FP":
+      // DOS commands that need nothing doing here: no files are ever open, one
+      // drive is all there is, and PR#/IN# other than 6 change nothing visible.
+      case "MAXFILES": case "CLOSE":
+        if (!fromCtrlD && verb === "MAXFILES" && !/^\d+$/.test(arg)) return false;
         echoDos();
-        dialect = "fp"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
         return true;
       case "RUN":
         echoDos();
@@ -1781,6 +1819,7 @@ export function createBasic({
         ].join("\n") + "\n", false);
         return true;
     }
+    if (/^(PR|IN)#\s*[0-57]$/.test(trimmed) && fromCtrlD) { echoDos(); return true; }
     if (/^PR#\s*6$/.test(trimmed)) {
       if (inserted) {
         if (!insertedFile("HELLO")) return true;
