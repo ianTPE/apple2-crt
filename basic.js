@@ -30,7 +30,7 @@ const asBasicError = (e) => (e instanceof RangeError ? new BasicError("OUT OF ME
 const fail = (message) => { throw new BasicError(message); };
 
 // --- Tokens -----------------------------------------------------------------
-const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E([+-]?\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*\$?)|(<=|>=|<>|[-+*/^=<>(),;:?]))/y;
+const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E([+-]?\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*\$?)|(<=|>=|<>|[-+*/^=<>(),;:?#]))/y;
 
 function tokenize(source) {
   const tokens = [];
@@ -741,7 +741,9 @@ export function createBasic({
     function relation() {
       let v = sum();
       for (;;) {
-        const op = ["=", "<>", "<", ">", "<=", ">="].find((o) => peek(o));
+        // Integer BASIC wrote not-equal as # as well as <>; Applesoft had no #.
+        let op = ["=", "<>", "<", ">", "<=", ">="].find((o) => peek(o));
+        if (!op && dialect === "int" && peek("#")) op = "<>";
         if (!op) return v;
         i++;
         const r = sum();

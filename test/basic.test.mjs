@@ -616,7 +616,7 @@ test("Integer BASIC accepts its own statements as typed", async () => {
     "90 GR: COLOR= 3: PLOT 1,2: HLIN 1,10 AT 5: VLIN 2,8 AT 3: TEXT", "100 POKE 768,0: CALL -936: VTAB 5",
     "110 LET X = ABS(-3) + SGN(Y) + PEEK(0) + PDL(0) + RND(9) + ASC(A$) + LEN(A$) + SCRN(1,2) MOD 3",
     "120 A$ = \"HI\": REM ANYTHING ; AT ALL", "130 END", "140 X = -32767",
-  ].filter((line) => !line.includes(" # "));    // "#" for not-equal is Integer BASIC's, but not done here
+  ];
   const { text } = await session(["INT", "NEW", ...good]);
   assert.doesNotMatch(text, /ERR/);
 });
@@ -710,4 +710,15 @@ test("Applesoft finds its keywords without spaces, as its ROM did", async () => 
   // and IF A THEN is IF AT HEN.
   const odd = await session(["NEW", "10 SCORE = 5", "20 IF A THEN 10", "RUN 10", "RUN 20"]);
   assert.equal(odd.text.match(/\?SYNTAX ERROR IN (10|20)/g).length, 2);
+});
+
+test("# is not-equal in Integer BASIC, typed or run; Applesoft has no #", async () => {
+  const { text } = await session([
+    "INT", "NEW", '10 A = 3: A$ = "X"', '20 IF A # 4 THEN PRINT "NE"', "30 IF A # 3 THEN PRINT 99",
+    '40 IF A$ # "Y" THEN PRINT "S"', "50 PRINT (A # 3); (A # 2)", "RUN", "PRINT 1 # 2",
+  ]);
+  assert.doesNotMatch(text, /ERR/);
+  assert.match(text, />RUN\nNE\nS\n01\n>PRINT 1 # 2\n1$/);
+  const fp = await session(["NEW", "PRINT 1 # 2"]);
+  assert.match(fp.text, /\?SYNTAX ERROR$/);
 });
