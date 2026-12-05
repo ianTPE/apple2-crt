@@ -558,3 +558,23 @@ test("Integer BASIC INPUT: a bad line is the error and RETYPE LINE, for that ite
   const { text } = await session(["INT", "NEW", "10 INPUT A,B", '20 PRINT A;" ";B', "RUN", "1", "X", "40000", "2"]);
   assert.match(text, /\?1\n\?X\n\*\*\* SYNTAX ERR\nRETYPE LINE\n\?40000\n\*\*\* >32767 ERR\nRETYPE LINE\n\?2\n1 2$/);
 });
+
+test("errors ring the bell, as both BASICs did; ?REENTER, ?EXTRA IGNORED and DOS errors don't", async () => {
+  const beeps = async (lines) => {
+    let n = 0;
+    const b = createBasic({ bell: () => n++ });
+    for (const line of lines) { await settle(b); b.submit(line); }
+    await settle(b);
+    return n;
+  };
+  withDisk();
+  assert.equal(await beeps(["PRNT"]), 1);                                   // ?SYNTAX ERROR
+  assert.equal(await beeps(["NEW", "10 PRINT 1/0", "RUN"]), 1);            // ?DIVISION BY ZERO ERROR IN 10
+  assert.equal(await beeps(["NEW", "10 STOP", "RUN"]), 1);                 // BREAK IN 10
+  assert.equal(await beeps(["NEW", "10 INPUT A", "RUN", "X", "1"]), 0);    // ?REENTER
+  assert.equal(await beeps(["NEW", "10 INPUT A$", "RUN", "A,B"]), 0);      // ?EXTRA IGNORED
+  assert.equal(await beeps(["RUN NOSUCH"]), 0);                             // FILE NOT FOUND
+  assert.equal(await beeps(["INT", "PRNT"]), 1);                            // *** SYNTAX ERR
+  assert.equal(await beeps(["INT", "NEW", "10 INPUT A", "RUN", "X", "1"]), 1); // *** SYNTAX ERR, RETYPE LINE
+  delete globalThis.localStorage;
+});

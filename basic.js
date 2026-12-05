@@ -460,13 +460,23 @@ export function createBasic({
   let timer = null;
   let paceAnchor = null;         // with pace: performance.now() when vtime was 0
 
+  const isDosError = (message) => /^(FILE |DISK |WRITE )/.test(message);
   function formatError(message, lineNo = null) {
-    if (/^(FILE |DISK |WRITE )/.test(message)) return `\n${message}`;
+    if (isDosError(message)) return `\n${message}`;
     return dialect === "int"
       ? `*** ${message} ERR${lineNo == null ? "" : " IN " + lineNo}`
       : `?${message} ERROR${lineNo == null ? "" : " IN " + lineNo}`;
   }
 
+  // An error message as it is printed, ringing the bell as both BASICs did:
+  // Applesoft's " ERROR" string ends in a bell (Ctrl-G), and Integer BASIC
+  // calls BELL after "*** ... ERR". DOS's own messages are left quiet.
+  function errorLine(message, lineNo = null) {
+    if (!isDosError(message)) bell();
+    return formatError(message, lineNo);
+  }
+  // Applesoft's "BREAK" ends in a bell as well. (Integer BASIC's is unknown here.)
+  const breakBell = () => { if (dialect !== "int") bell(); };
   function compile() {
     return [...program].sort(([a], [b]) => a - b).map(([n, text]) => ({ n, statements: splitStatements(text) }));
   }
@@ -552,7 +562,7 @@ export function createBasic({
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
       freshLine();
-      stop(formatError(e.message, current));
+      stop(errorLine(e.message, current));
     }
     let wait = flushClicks();
     if (pace) wait = Math.max(wait, vtime - (performance.now() - paceAnchor));
@@ -827,7 +837,7 @@ export function createBasic({
       // NEW is a statement like any other, after a colon or in a program, and
       // nothing after it runs.
       case "NEW": end(p); scratch(); stop(); return;
-      case "STOP": stop(`BREAK IN ${current}`); return;
+      case "STOP": breakBell(); stop(`BREAK IN ${current}`); return;
       case "HOME": screenOp(() => { clearScreen(); clear(); }); return end(p);
       case "CLEAR": variables = new Map(); loops = []; calls = []; dataNext = 0; return;
       case "INVERSE": setVideo("1"); return end(p);
@@ -1552,7 +1562,7 @@ export function createBasic({
       }
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
-      write(formatError(e.message) + "\n", false);
+      write(errorLine(e.message) + "\n", false);
     }
     update();
   }
@@ -1632,7 +1642,7 @@ export function createBasic({
     const set = (k, v) => {
       try { inputTargets[k].set(v); return true; } catch (e) {
         if (!(e instanceof BasicError)) throw e;
-        stop(formatError(e.message, current)); update(); return false;
+        stop(errorLine(e.message, current)); update(); return false;
       }
     };
     if (isString(at.next)) {
@@ -1642,7 +1652,7 @@ export function createBasic({
       const fields = line.replace(/ /g, "") === "" ? [] : line.split(",").map((f) => f.replace(/ /g, ""));
       const bad = fields.find((f) => !/^[-+]?\d+$/.test(f));
       if (bad !== undefined || fields.some((f) => Math.abs(Number(f)) > 32767)) {
-        write(formatError(bad !== undefined ? "SYNTAX" : ">32767") + "\nRETYPE LINE\n", false);
+        write(errorLine(bad !== undefined ? "SYNTAX" : ">32767") + "\nRETYPE LINE\n", false);
         inputPrompt = "?";
         update();
         return;
@@ -1704,7 +1714,7 @@ export function createBasic({
       inputTargets.forEach((into, k) => into.set(parsed[k]));
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
-      stop(formatError(e.message, current));
+      stop(errorLine(e.message, current));
       update();
       return;
     }
@@ -1727,7 +1737,7 @@ export function createBasic({
       setGet(ch);
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
-      stop(formatError(e.message, current));
+      stop(errorLine(e.message, current));
       update();
       return;
     }
@@ -1738,6 +1748,7 @@ export function createBasic({
     if (monitor && mode !== "ready") { stop(); update(); return; }        // stops code run with G
     if (monitor) { write("*\n", "0"); monitor = false; update(); return; } // Ctrl-C, Return: back to BASIC
     if (mode === "ready") return;
+    breakBell();
     stop(current == null ? "BREAK" : `BREAK IN ${current}`);
     update();
   }
