@@ -161,7 +161,7 @@ python3 -m http.server 8000     # 或 npm start
 
 ### 真的磁片映像檔
 
-把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並把 Applesoft 檔（`A`）從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用。磁片是防寫的（`SAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`B` 與 `T` 檔會印 `FILE TYPE MISMATCH`（還沒有 `BLOAD`），Integer BASIC（`I`）檔目前也還不能讀。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。不是 140 KB DOS 3.3 映像的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 `CALL`、`POKE` 或載入機器碼的程式，不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
+把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並照兩種 BASIC 的 `LIST` 還原方式，把 Applesoft（`A`）和 Integer BASIC（`I`）檔從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用，並自動切換到該檔的 BASIC。磁片是防寫的（`SAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`B` 與 `T` 檔會印 `FILE TYPE MISMATCH`（還沒有 `BLOAD`）。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。不是 140 KB DOS 3.3 映像的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 `CALL`、`POKE` 或載入機器碼的程式，不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
 
 ## 為什麼鎖定在 1983 年
 
@@ -190,7 +190,7 @@ python3 -m http.server 8000     # 或 npm start
 | `basic.js` | Applesoft / Integer BASIC 直譯器、64 KB 記憶體映射、繪圖轉譯、System Monitor、ROM 攔截與 DOS 3.3 指令 |
 | `cpu6502.js` | 計時週期的 NMOS 6502 核心與 6502 反組譯器 |
 | `disk.js` | 磁片內建 BASIC 程式（`HELLO`、`GUESS`、`ORCHARD`、`ROCKET`、`TUNE`、`MOONDROP`） |
-| `dsk.js` | DOS 3.3 磁片映像：目錄、磁軌／磁區清單、Applesoft token 還原與 token 表 |
+| `dsk.js` | DOS 3.3 磁片映像：目錄、磁軌／磁區清單、Applesoft 與 Integer BASIC 的 token 表及還原 |
 | `dot5x7.woff2` | 含掃描線間隙的 7 × 8 字元格內 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
 | `scripts/stamp.mjs` | `npm run stamp`：計算 `basic.js`、`disk.js`、`dsk.js`、`cpu6502.js` 的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
 | `test/` | `npm test`（Node 20+）：直譯器、繪圖、DOS 與 Monitor 測試，自動玩完每個內建遊戲，並執行 [Klaus Dormann 的 6502 功能測試與十進位測試](https://github.com/Klaus2m5/6502_65C02_functional_tests)（因採 GPL-3.0 授權不收入 repo，首次執行時下載至 `test/.cache/`，離線時自動略過；十進位測試只有原始碼，所以測試檔裡附了一個小型組譯器） |

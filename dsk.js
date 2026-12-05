@@ -110,3 +110,65 @@ export function detokenizeApplesoft(data) {
   }
   return lines;
 }
+
+// Integer BASIC's tokens, $00 to $7F. One word can have several tokens, by
+// the place it holds in a statement (PRINT a string, PRINT a number, ...).
+export const INTEGER_TOKENS = [
+  "HIMEM:", "", "_", ":", "LOAD", "SAVE", "CON", "RUN", "RUN", "DEL", ",", "NEW", "CLR", "AUTO", ",", "MAN",
+  "HIMEM:", "LOMEM:", "+", "-", "*", "/", "=", "#", ">=", ">", "<=", "<>", "<", "AND", "OR", "MOD",
+  "^", "+", "(", ",", "THEN", "THEN", ",", ",", '"', '"', "(", "!", "!", "(", "PEEK", "RND",
+  "SGN", "ABS", "PDL", "RNDX", "(", "+", "-", "NOT", "(", "=", "#", "LEN(", "ASC(", "SCRN(", ",", "(",
+  "$", "$", "(", ",", ",", ";", ";", ";", ",", ",", ",", "TEXT", "GR", "CALL", "DIM", "DIM",
+  "TAB", "END", "INPUT", "INPUT", "INPUT", "FOR", "=", "TO", "STEP", "NEXT", ",", "RETURN", "GOSUB", "REM", "LET", "GOTO",
+  "IF", "PRINT", "PRINT", "PRINT", "POKE", ",", "COLOR=", "PLOT", ",", "HLIN", ",", "AT", "VLIN", ",", "AT", "VTAB",
+  "=", "=", ")", ")", "LIST", ",", "LIST", "POP", "NODSP", "NODSP", "NOTRACE", "DSP", "DSP", "TRACE", "PR#", "IN#",
+];
+
+// An Integer BASIC file: a two-byte length, then each line as its length,
+// its number, its tokens and $01, as LIST unpacked them: a byte of $80-$BF
+// starts a number (its value in the next two bytes), $C0 and up a name (its
+// letters and digits all have bit 7 set), and after REM or an opening quote
+// the characters run on as they were typed. Returns [[lineNumber, text]].
+export function detokenizeInteger(data) {
+  const length = data[0] | (data[1] << 8);
+  const program = data.subarray(2, 2 + length);
+  const lines = [];
+  let at = 0;
+  while (at + 4 <= program.length) {
+    const size = program[at];
+    if (size < 4) break;
+    const end = Math.min(at + size, program.length);
+    const n = program[at + 1] | (program[at + 2] << 8);
+    let text = "";
+    const piece = (p, glue = false) => {
+      if (!glue && text && !/[ (]$/.test(text) && !/^[,;)$:]/.test(p)) text += " ";
+      text += p;
+    };
+    let k = at + 3;
+    while (k < end) {
+      const b = program[k++];
+      if (b === 0x01) break;                       // end of the line
+      if (b >= 0xc0) {                             // a name
+        let name = String.fromCharCode(b & 0x7f);
+        while (k < end && program[k] >= 0x80) name += String.fromCharCode(program[k++] & 0x7f);
+        piece(name);
+      } else if (b >= 0x80) {                      // a number
+        piece(String(program[k] | (program[k + 1] << 8)));
+        k += 2;
+      } else if (b === 0x28) {                     // "text"
+        let s = '"';
+        while (k < end && program[k] >= 0x80) s += String.fromCharCode(program[k++] & 0x7f);
+        if (program[k] === 0x29) { s += '"'; k++; }
+        piece(s);
+      } else if (b === 0x5d) {                     // REM and the rest of the line
+        let s = "REM ";
+        while (k < end && program[k] >= 0x80) s += String.fromCharCode(program[k++] & 0x7f);
+        piece(s.replace(/ $/, ""));
+      } else if (b === 0x40 || b === 0x41) piece("$", true);
+      else piece(INTEGER_TOKENS[b]);
+    }
+    lines.push([n, text]);
+    at += size;
+  }
+  return lines;
+}

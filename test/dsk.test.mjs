@@ -2,7 +2,7 @@
 // dsk.js, and put in the drive of the BASIC.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readDisk, detokenizeApplesoft, APPLESOFT_TOKENS, DISK_BYTES } from "../dsk.js";
+import { readDisk, detokenizeApplesoft, detokenizeInteger, APPLESOFT_TOKENS, DISK_BYTES } from "../dsk.js";
 import { createBasic } from "../basic.js";
 
 // Applesoft's tokens for a line of a test program (no spaces in keywords,
@@ -56,7 +56,7 @@ function buildDisk(files, volume = 254) {
     }
     s++; if (s > 15) { t++; s = 0; }
     cat[e] = f.deleted ? 0xff : listT; cat[e + 1] = listS;
-    cat[e + 2] = { T: 0, I: 1, A: 2, B: 4 }[f.type] | (f.locked ? 0x80 : 0);
+    cat[e + 2] = ({ T: 0, I: 1, A: 2, B: 4 })[f.type] | (f.locked ? 0x80 : 0);
     for (let c = 0; c < 30; c++) cat[e + 3 + c] = (f.name.charCodeAt(c) || 32) | 0x80;
     cat[e + 33] = dataSectors + 1;
   });
@@ -165,4 +165,38 @@ test("something that isn't a DOS 3.3 disk is I/O ERROR, and the drive keeps its 
   b.submit("CATALOG");
   assert.equal(text.match(/I\/O ERROR/g).length, 2);
   assert.match(text, /GUESS/);                                  // still the System Master
+});
+
+// An Integer BASIC file, byte by byte as the ROM kept it: each line its
+// length, its number, its tokens and $01. Text and names have bit 7 set; a
+// number is $B0 + its first digit, then its value.
+const hi = (s) => [...s].map((c) => c.charCodeAt(0) | 0x80);
+const num = (v) => [0xb0 + Number(String(v)[0]), v & 255, v >> 8];
+const intLine = (n, tokens) => [tokens.length + 4, n & 255, n >> 8, ...tokens, 0x01];
+function integerFile(lines) {
+  const body = lines.flat();
+  return [body.length & 255, body.length >> 8, ...body];
+}
+const INT_PROGRAM = integerFile([
+  intLine(10, [0x61, 0x28, ...hi("HI THERE"), 0x29]),                         // PRINT "HI THERE"
+  intLine(20, [...hi("X1"), 0x71, ...num(5), 0x03, 0x62, ...hi("X1")]),       // X1=5: PRINT X1
+  intLine(30, [0x5d, ...hi(" NOTE: $5!")]),                                    // REM NOTE: $5!
+  intLine(40, [0x60, ...hi("X1"), 0x19, ...num(3), 0x25, 0x61, 0x28, ...hi("BIG"), 0x29]), // IF X1>3 THEN PRINT "BIG"
+  intLine(50, [...hi("A"), 0x40, 0x70, 0x28, ...hi("OK"), 0x29, 0x03, 0x61, ...hi("A"), 0x40]), // A$="OK": PRINT A$
+  intLine(60, [0x51]),                                                         // END
+]);
+
+test("detokenizeInteger unpacks Integer BASIC's tokens as LIST did", () => {
+  assert.deepEqual(detokenizeInteger(new Uint8Array(INT_PROGRAM)), [
+    [10, 'PRINT "HI THERE"'], [20, "X1 = 5: PRINT X1"], [30, "REM  NOTE: $5!"],
+    [40, 'IF X1 > 3 THEN PRINT "BIG"'], [50, 'A$ = "OK": PRINT A$'], [60, "END"],
+  ]);
+});
+
+test("an Integer BASIC file on a disk: CATALOG shows I, RUN switches to Integer BASIC", async () => {
+  const disk = buildDisk([{ name: "INTPROG", type: "I", bytes: INT_PROGRAM }]);
+  const { b, text } = await drive(disk, ["CATALOG", "RUN INTPROG", "LIST 20"]);
+  assert.match(text, / I 002 INTPROG\n/);
+  assert.match(text, /\]RUN INTPROG\nHI THERE\n5\nBIG\nOK\n>LIST 20\n20 X1 = 5: PRINT X1$/);
+  assert.equal(b.dialect, "int");
 });

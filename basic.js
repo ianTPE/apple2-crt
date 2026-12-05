@@ -15,7 +15,7 @@
 // update() is called whenever the screen changed; clear() on HOME.
 
 import { DISK } from "./disk.js";
-import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft } from "./dsk.js";
+import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } from "./dsk.js";
 import { createCpu, disassemble } from "./cpu6502.js";
 
 const WIDTH = 40, SLICE = 2000;
@@ -438,9 +438,9 @@ export function createBasic({
   const writeProtect = () => { if (inserted) fail("WRITE PROTECTED"); };
   function loadInserted(name) {
     const file = insertedFile(name) ?? fail("FILE NOT FOUND");
-    if (file.type !== "A") fail("FILE TYPE MISMATCH");
-    const lines = detokenizeApplesoft(file.data());
-    dialect = "fp";
+    if (file.type !== "A" && file.type !== "I") fail("FILE TYPE MISMATCH");
+    const lines = file.type === "I" ? detokenizeInteger(file.data()) : detokenizeApplesoft(file.data());
+    dialect = file.type === "I" ? "int" : "fp";
     variables = new Map();
     program.clear();
     for (const [n, text] of lines) program.set(n, text);
