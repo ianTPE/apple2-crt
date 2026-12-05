@@ -524,3 +524,19 @@ test("INIT starts a new disk: saved files go, the built-in ones stay", async () 
   assert.match(text, /\]RUN HELLO2\n2$/);
   delete globalThis.localStorage;
 });
+
+test("INPUT asks for the rest with ??, and says ?EXTRA IGNORED for too many", async () => {
+  const short = await session(["NEW", "10 INPUT A,B$,C", '20 PRINT A;"/";B$;"/";C', "RUN", "1", "TWO", "3"]);
+  assert.match(short.text, /\]RUN\n\?1\n\?\?TWO\n\?\?3\n1\/TWO\/3$/);
+  const extra = await session(["NEW", '10 INPUT "NAME? ";N$', "20 PRINT N$", "RUN", "SMITH, JOHN"]);
+  assert.match(extra.text, /NAME\? SMITH, JOHN\n\?EXTRA IGNORED\nSMITH$/);
+  const colon = await session(["NEW", "10 INPUT T$", "20 PRINT T$", "RUN", "12:30"]);
+  assert.match(colon.text, /\?12:30\n\?EXTRA IGNORED\n12$/);
+  const quoted = await session(["NEW", "10 INPUT T$", "20 PRINT T$", "RUN", '"12:30, SHARP"']);
+  assert.match(quoted.text, /\n12:30, SHARP$/);
+});
+
+test("INPUT: a bad number is ?REENTER and the whole INPUT again", async () => {
+  const { text } = await session(["NEW", '10 INPUT "X,Y? ";X,Y', '20 PRINT X+Y', "RUN", "1", "Z", "4,5"]);
+  assert.match(text, /X,Y\? 1\n\?\?Z\n\?REENTER\nX,Y\? 4,5\n9$/);
+});

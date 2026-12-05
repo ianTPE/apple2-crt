@@ -1425,6 +1425,7 @@ export function createBasic({
     end(p);
     inputPrompt = prompt;
     inputTargets = targets;
+    inputGot = [];
     mode = "input";
   }
 
@@ -1587,19 +1588,32 @@ export function createBasic({
     update();
   }
 
-  // An INPUT line's answers, split at commas outside quotes: "HELLO, WORLD",OK
-  // is two answers. A quoted answer is what is inside the quotes.
+  // An INPUT line's answers, read as Applesoft read them: separated by commas;
+  // a quoted answer is what is inside the quotes, commas and colons included;
+  // an unquoted one ends at a comma or a colon. extra: something was left
+  // over after the answers (a colon and what follows it, for one).
   function splitAnswer(line) {
-    const out = [];
-    let field = "", quoted = false;
-    for (const ch of line) {
-      if (ch === '"') quoted = !quoted;
-      if (ch === "," && !quoted) { out.push(field); field = ""; continue; }
-      field += ch;
+    const items = [];
+    let k = 0;
+    for (;;) {
+      while (line[k] === " ") k++;
+      let text = "";
+      if (line[k] === '"') {
+        const close = line.indexOf('"', k + 1);
+        text = close < 0 ? line.slice(k + 1) : line.slice(k + 1, close);
+        k = close < 0 ? line.length : close + 1;
+        while (line[k] === " ") k++;
+      } else {
+        while (k < line.length && line[k] !== "," && line[k] !== ":") text += line[k++];
+        text = text.trim();
+      }
+      items.push(text);
+      if (line[k] !== ",") return { items, extra: k < line.length };
+      k++;
     }
-    out.push(field);
-    return out;
   }
+  const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(E[-+]?\d+)?$/;
+  let inputGot = [], inputFirstPrompt = "";   // answers so far; the prompt to go back to
   function answer(line) {
     write(inputPrompt + line + "\n", false);
     if (machineWait === "line") {
@@ -1614,16 +1628,40 @@ export function createBasic({
       slice();
       return;
     }
-    const values = inputTargets.length > 1 ? splitAnswer(line) : [line];
-    const parsed = [];
-    for (let k = 0; k < inputTargets.length; k++) {
-      const raw = (values[k] ?? "").trim();
-      if (inputTargets[k].name.endsWith("$")) parsed.push(raw.replace(/^"|"$/g, ""));
-      else if (dialect === "int" ? /^[-+]?\d+$/.test(raw) && Math.abs(Number(raw)) <= 32767
-        : /^[-+]?(\d+\.?\d*|\.\d+)(E[-+]?\d+)?$/.test(raw)) parsed.push(Number(raw));
-      else { write("?REENTER\n", false); update(); return; }
+    let parsed;
+    if (dialect === "int") {
+      // Integer BASIC: the old way, commas between answers and ?REENTER if short.
+      const values = inputTargets.length > 1 ? line.split(",") : [line];
+      parsed = [];
+      for (let k = 0; k < inputTargets.length; k++) {
+        const raw = (values[k] ?? "").trim();
+        if (inputTargets[k].name.endsWith("$")) parsed.push(raw);
+        else if (/^[-+]?\d+$/.test(raw) && Math.abs(Number(raw)) <= 32767) parsed.push(Number(raw));
+        else { write("?REENTER\n", false); update(); return; }
+      }
+      if (values.length < inputTargets.length) { write("?REENTER\n", false); update(); return; }
+    } else {
+      // Applesoft: a bad number is ?REENTER and the whole INPUT again; too few
+      // answers asks for the rest with "??"; too many is ?EXTRA IGNORED.
+      if (!inputGot.length) inputFirstPrompt = inputPrompt;
+      const { items, extra } = splitAnswer(line);
+      let used = 0;
+      while (inputGot.length < inputTargets.length && used < items.length) {
+        const text = items[used++];
+        if (inputTargets[inputGot.length].name.endsWith("$")) inputGot.push(text);
+        else if (NUMBER.test(text)) inputGot.push(Number(text));
+        else {
+          write("?REENTER\n", false);
+          inputGot = []; inputPrompt = inputFirstPrompt;
+          update();
+          return;
+        }
+      }
+      if (inputGot.length < inputTargets.length) { inputPrompt = "??"; update(); return; }
+      if (used < items.length || extra) write("?EXTRA IGNORED\n", false);
+      parsed = inputGot;
+      inputGot = []; inputPrompt = inputFirstPrompt;
     }
-    if (values.length < inputTargets.length) { write("?REENTER\n"); update(); return; }
     mode = "running";
     try {
       inputTargets.forEach((into, k) => into.set(parsed[k]));
