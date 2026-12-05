@@ -577,7 +577,10 @@ export function createBasic({
   }
 
   // --- Expressions ---------------------------------------------------------------
-  function parser(tokens, at) {
+  // dry: parse only, as Integer BASIC's syntax check did when a line was typed:
+  // no functions called, no arrays made, no arithmetic errors; only a written
+  // number over 32767 is an error.
+  function parser(tokens, at, dry = false) {
     let i = at;
     const peek = (value) => tokens[i] && tokens[i].value === value && (tokens[i].type === "op" || tokens[i].type === "word");
     const take = (value) => (peek(value) ? (i++, true) : false);
@@ -587,6 +590,7 @@ export function createBasic({
     const str = (v) => (typeof v === "string" ? v : fail("TYPE MISMATCH"));
     const truth = (b) => (b ? 1 : 0);
     const checkNum = (v) => {
+      if (dry) return typeof v === "number" && Number.isFinite(v) ? v : 0;
       if (typeof v !== "number" || !Number.isFinite(v)) fail("OVERFLOW");
       if (dialect === "int") {
         const k = Math.trunc(v);
@@ -655,7 +659,7 @@ export function createBasic({
     }
     // Integer BASIC's divide routine (for / and MOD) gives ">32767" for a zero
     // divisor; Applesoft has its own DIVISION BY ZERO.
-    const divideByZero = () => fail(dialect === "int" ? ">32767" : "DIVISION BY ZERO");
+    const divideByZero = () => (dry ? 0 : fail(dialect === "int" ? ">32767" : "DIVISION BY ZERO"));
     function product() {
       let v = unary();
       for (;;) {
@@ -687,20 +691,24 @@ export function createBasic({
       if (t.type === "str") return t.value;
       if (t.type === "num") {
         if (dialect === "int" && !Number.isInteger(t.value)) fail("SYNTAX");
+        if (dry && dialect === "int" && t.value > 32767) fail(">32767");
         return checkNum(t.value);
       }
       if (t.type === "op" && t.value === "(") { const v = expression(); need(")"); return v; }
       if (t.type === "word") {
         if (FUNCTIONS[t.value]) {
+          if (dry && dialect === "int" && !INT_FUNCTIONS.has(t.value)) fail("SYNTAX");
           need("(");
           const args = [expression()];
           while (take(",")) args.push(expression());
           need(")");
+          if (dry) return t.value.endsWith("$") ? "" : 0;
           const v = FUNCTIONS[t.value](...args);
           if (typeof v === "number" && !Number.isFinite(v)) fail("OVERFLOW");
           return v;
         }
         if (t.value === "FN" || (/^FN[A-Z]/.test(t.value) && peek("("))) {
+          if (dry && dialect === "int") fail("SYNTAX");
           const fnName = t.value === "FN" ? name() : t.value.slice(2);
           need("(");
           const arg = expression();
@@ -708,7 +716,10 @@ export function createBasic({
           return callFn(fnName, arg);
         }
         if (isKeyword(t.value)) fail("SYNTAX");
-        if (peek("(")) return arrayCell(t.value, subscripts()).get();
+        if (peek("(")) {
+          const at = subscripts();
+          return dry ? (t.value.endsWith("$") ? "" : 0) : arrayCell(t.value, at).get();
+        }
         return variables.get(t.value) ?? (t.value.endsWith("$") ? "" : 0);
       }
       fail("SYNTAX");
@@ -723,14 +734,16 @@ export function createBasic({
     // (I, J): the subscripts of an array element.
     function subscripts() {
       need("(");
-      const at = [num(expression())];
-      while (take(",")) at.push(num(expression()));
+      const index = () => { const v = expression(); return dry ? 0 : num(v); };
+      const at = [index()];
+      while (take(",")) at.push(index());
       need(")");
       return at;
     }
     // Something to store into: A, A$ or A(I, J), for LET, INPUT, READ and GET.
     function target() {
       const n = name();
+      if (dry) { if (peek("(")) subscripts(); return { name: n, set: () => {} }; }
       if (peek("(")) { const cell = arrayCell(n, subscripts()); return { name: n, set: cell.set }; }
       return { name: n, set: (v) => assign(n, v) };
     }
@@ -745,6 +758,68 @@ export function createBasic({
     "DRAW", "XDRAW", "ROT", "SCALE",
     "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW"]);
   const isKeyword = (word) => KEYWORDS.has(word);
+
+  // --- Integer BASIC's syntax check ---------------------------------------------
+  // Integer BASIC turned each line into tokens as it was typed, against its
+  // syntax table, so a mistake was "*** SYNTAX ERR" at once and the line wasn't
+  // kept (a number over 32767 was "*** >32767 ERR"). These are the statements
+  // and functions of its table that this BASIC does; Applesoft's others (HOME,
+  // GET, READ, CHR$ ...) were never Integer BASIC's.
+  const INT_FUNCTIONS = new Set(["ABS", "ASC", "LEN", "PDL", "PEEK", "RND", "SCRN", "SGN"]);
+  function checkSyntax(statement, direct) {
+    try {
+      checkStatement(tokenize(statement), 0, direct);
+    } catch (e) {
+      if (!(e instanceof BasicError)) throw e;
+      fail(e.message === ">32767" ? ">32767" : "SYNTAX");
+    }
+  }
+  function checkStatement(tokens, at, direct) {
+    const p = parser(tokens, at, true);
+    const t = tokens[at];
+    if (!t) return;
+    const word = (t.type === "word" || t.word) && isKeyword(t.value) ? t.value : null;
+    if (word) p.i = at + 1;
+    const expr = () => p.expression();
+    const pair = () => { expr(); p.need(","); expr(); };
+    switch (word) {
+      case "REM": return;
+      case "END": case "RETURN": case "TEXT": case "GR": break;
+      case "NEW": if (!direct) fail("SYNTAX"); break;     // a command, not a statement
+      case "PRINT":
+        while (!p.done()) { if (!p.take(";") && !p.take(",")) expr(); }
+        break;
+      case "INPUT":
+        if (p.token()?.type === "str") { p.i++; p.need(","); }
+        p.target();
+        while (p.take(",")) p.target();
+        break;
+      case "GOTO": case "GOSUB": case "CALL": case "VTAB": expr(); break;
+      case "COLOR": p.need("="); expr(); break;
+      case "POKE": case "PLOT": pair(); break;
+      case "HLIN": case "VLIN": pair(); p.need("AT"); expr(); break;
+      case "FOR":
+        p.name(); p.need("="); expr(); p.need("TO"); expr();
+        if (p.take("STEP")) expr();
+        break;
+      case "NEXT":
+        if (!p.done()) { p.name(); while (p.take(",")) p.name(); }
+        break;
+      case "DIM":
+        do { p.name(); p.subscripts(); } while (p.take(","));
+        break;
+      case "IF":
+        expr(); p.need("THEN");
+        if (p.token()?.type === "num") { p.i++; break; }
+        checkStatement(tokens, p.i, false);
+        return;
+      case "LET": case null:
+        p.target(); p.need("="); expr();
+        break;
+      default: fail("SYNTAX");                           // not one of Integer BASIC's
+    }
+    if (!p.done()) fail("SYNTAX");
+  }
 
   function assign(name, value) {
     if (name.endsWith("$") !== (typeof value === "string")) fail("TYPE MISMATCH");
@@ -1552,8 +1627,10 @@ export function createBasic({
       if (edit) {
         const n = Number(edit[1]);
         if (n > (dialect === "int" ? 32767 : 63999)) fail(dialect === "int" ? ">32767" : "SYNTAX");
+        if (edit[2] && dialect === "int") for (const st of splitStatements(edit[2])) checkSyntax(st, false);
         if (edit[2]) program.set(n, edit[2]); else program.delete(n);
       } else if (!command(trimmed)) {
+        if (dialect === "int") for (const st of splitStatements(trimmed)) checkSyntax(st, true);
         // A statement typed without a line number runs at once.
         programCode = compile();
         dataItems = null;

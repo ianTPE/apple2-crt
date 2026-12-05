@@ -580,8 +580,8 @@ test("errors ring the bell, as both BASICs did; ?REENTER, ?EXTRA IGNORED and DOS
 });
 
 test("Integer BASIC: an error in a program says STOPPED AT, and so does Ctrl-C", async () => {
-  const { text } = await session(["INT", "NEW", "10 PRNT", "RUN", "PRNT"]);
-  assert.match(text, />RUN\n\*\*\* SYNTAX ERR\nSTOPPED AT 10\n>PRNT\n\*\*\* SYNTAX ERR$/);
+  const { text } = await session(["INT", "NEW", "10 PRINT 1/0", "RUN", "PRNT"]);
+  assert.match(text, />RUN\n\*\*\* >32767 ERR\nSTOPPED AT 10\n>PRNT\n\*\*\* SYNTAX ERR$/);
   let printed = "", beeps = 0;
   const b = createBasic({ log: (ch) => { printed += ch; }, bell: () => beeps++ });
   for (const line of ["INT", "10 GOTO 10", "RUN"]) { await settle(b); b.submit(line); }
@@ -596,4 +596,27 @@ test("dividing by zero: *** >32767 ERR in Integer BASIC, ?DIVISION BY ZERO ERROR
   assert.match(int.text, />RUN\n\*\*\* >32767 ERR\nSTOPPED AT 10\n>PRINT 5 MOD 0\n\*\*\* >32767 ERR$/);
   const fp = await session(["PRINT 1/0"]);
   assert.match(fp.text, /\?DIVISION BY ZERO ERROR$/);
+});
+
+test("Integer BASIC checks a line's syntax as it is typed, and doesn't keep a bad one", async () => {
+  const { b, text } = await session([
+    "INT", "NEW", "10 PRNT 1", "20 PRINT (1", "30 A = 40000", "40 HOME", "50 PRINT CHR$(65)", "60 STOP",
+    "70 NEW", '80 INPUT "X";A', "LIST",
+  ]);
+  for (const n of [10, 20, 40, 50, 60, 70, 80]) assert.match(text, new RegExp(`>${n} [^\\n]*\\n\\*\\*\\* SYNTAX ERR\\n`), String(n));
+  assert.match(text, />30 A = 40000\n\*\*\* >32767 ERR\n/);
+  assert.match(text, />LIST$/);                                  // none of them was kept
+  assert.equal(b.dialect, "int");
+});
+
+test("Integer BASIC accepts its own statements as typed", async () => {
+  const good = [
+    '10 PRINT "A";B,C$;', "20 INPUT A,B", '30 INPUT "WHO",W$', "40 FOR I = 1 TO 10 STEP 2: NEXT I",
+    "50 IF A # 0 THEN 10", "60 IF A > 1 AND B < 2 THEN PRINT A", "70 DIM A(10), B$(20)", "80 GOSUB 100: RETURN",
+    "90 GR: COLOR= 3: PLOT 1,2: HLIN 1,10 AT 5: VLIN 2,8 AT 3: TEXT", "100 POKE 768,0: CALL -936: VTAB 5",
+    "110 LET X = ABS(-3) + SGN(Y) + PEEK(0) + PDL(0) + RND(9) + ASC(A$) + LEN(A$) + SCRN(1,2) MOD 3",
+    "120 A$ = \"HI\": REM ANYTHING ; AT ALL", "130 END", "140 X = -32767",
+  ].filter((line) => !line.includes(" # "));    // "#" for not-equal is Integer BASIC's, but not done here
+  const { text } = await session(["INT", "NEW", ...good]);
+  assert.doesNotMatch(text, /ERR/);
 });
