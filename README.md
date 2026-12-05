@@ -122,6 +122,7 @@ All written for this project.
 | `GUESS` | find a number from 1 to 100 in 7 tries |
 | `ORCHARD` | run an apple farm for 8 years: weather, prices, when to sell and plant |
 | `ROCKET` | steer a rocket through the stars with the mouse: `XDRAW` animation |
+| `TUNE` | a scale played by a small 6502 routine, as magazine listings did |
 | `MOONDROP` | burn fuel in 5-second turns and touch down under 5 m/s |
 
 ### The BASIC
@@ -196,10 +197,39 @@ third bit plots first, and a 0 byte ends the shape. `ROCKET` on the disk
 `POKE`s one in from `DATA`.
 
 `CALL -151` opens the Monitor at a `*` prompt: `300` shows a byte, `300.30F` a
-range, `300:A9 01` stores bytes, and `3D0G` (or Ctrl-C) goes back to BASIC with
-the program still there.
-Not there yet: running machine code (`CALL` knows only the ROM addresses above,
-and the Monitor only looks at memory and changes it).
+range, `300:A9 01` stores bytes, `300L` lists 20 instructions (`L` the next 20),
+`300G` runs the code there, and `3D0G` (or Ctrl-C) goes back to BASIC with the
+program still there.
+
+### Machine code
+
+`CALL` to any other address runs 6502 machine code there, and `RTS` comes back
+to BASIC. The 6502 is the 1983 IIe's NMOS one: all 151 documented
+instructions, decimal mode, and the `JMP ($xxFF)` bug, at 1.023 MHz of the
+machine's time, so delay loops and speaker tones in machine code keep their
+speed and pitch. It shares the memory above: the screen, the soft switches,
+the speaker and the keyboard.
+
+There is no ROM to copy (Apple's is copyrighted). Instead, when the 6502
+reaches one of the routines machine code most often calls, the page does
+what the routine did and returns:
+
+| | |
+|---|---|
+| Text | `COUT` $FDED, `COUT1` $FDF0, `CROUT` $FD8E, `CROUT1` $FD8B, `PRBYTE` $FDDA, `PRHEX` $FDE3, `PRNTAX` $F941, `PRBLNK` $F948, `PRBL2` $F94A |
+| Screen | `HOME` $FC58, `CLREOP` $FC42, `CLREOL` $FC9C, `VTAB` $FC22, `TABV` $FB5B, `BASCALC` $FBC1, `SETINV` $FE80, `SETNORM` $FE84, `INIT` $FB2F, `SETGR` $FB40 |
+| Keyboard | `RDKEY` $FD0C, `KEYIN` $FD1B, `RDCHAR` $FD35, `GETLN` $FD6A (the line at $200, X its length), `GETLNZ` $FD67, `GETLN1` $FD6F |
+| Sound and time | `BELL` $FF3A, `BELL1` $FBDD, `WAIT` $FCA8 |
+| Lo-res | `PLOT` $F800, `HLINE` $F819, `VLINE` $F828, `CLRSCR` $F832, `CLRTOP` $F836, `SETCOL` $F864, `SCRN` $F871 |
+| Hi-res (Applesoft) | `HGR` $F3E2, `HGR2` $F3D8, `HCLR` $F3F2, `BKGND` $F3F6, `HPOSN` $F411, `HPLOT` $F457, `HLIN` $F53A, `HCOLOR` $F6EC |
+| Leaving | `MON` $FF65, `MONZ` $FF69, `OLDRST` $FF59 to the Monitor; $3D0, $3D3, $E003 back to BASIC; $E000 too, erasing the program |
+
+Running into any other ROM address, or into a `BRK`, stops as a `BRK` did:
+the address and registers, a beep, and the Monitor's `*`. Ctrl-C stops
+machine code that runs on (the real machine needed RESET). Reading the ROM
+gives 0, except the vectors and the IIe's ID byte ($FBB3 = 6); writes to it
+are ignored. Not there: routines in Applesoft that use its variables
+(`USR`, passing values to `CALL`), and the rest of the ROM.
 
 ### DOS 3.3 commands
 
@@ -259,7 +289,8 @@ Apple IIe era**:
 | `basic.js` | the interpreter; draws nothing, the page shows `screen()` |
 | `disk.js` | programs on the pretend disk |
 | `dot5x7.woff2` | 5 × 7 dot-matrix font, built by `make-font.py` (`pip install fonttools brotli`) |
-| `scripts/stamp.mjs` | `npm run stamp`: puts a hash of `basic.js` and `disk.js` in the page's import map, so browsers holding old copies fetch the new ones; `npm test` fails until it's run |
+| `cpu6502.js` | the 6502, and the disassembler the Monitor's `L` uses |
+| `scripts/stamp.mjs` | `npm run stamp`: puts a hash of `basic.js`, `disk.js` and `cpu6502.js` in the page's import map, so browsers holding old copies fetch the new ones; `npm test` fails until it's run |
 | `test/` | `npm test` (Node 20+): interpreter checks, and a bot plays each game |
 
 Split out of [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas),

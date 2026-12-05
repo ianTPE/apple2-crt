@@ -108,6 +108,7 @@ Ctrl-C 或 Esc 中斷執行中的程式，↑ / ↓ 叫回先前的指令。
 | `GUESS` | 7 次內猜出 1 到 100 的數字 |
 | `ORCHARD` | 經營蘋果園 8 年：天氣、市價、何時賣、何時種 |
 | `ROCKET` | 用滑鼠操控火箭穿過星空：`XDRAW` 動畫 |
+| `TUNE` | 用一小段 6502 機器碼演奏音階，就像當年雜誌上的程式 |
 | `MOONDROP` | 每回合 5 秒噴燃料，以低於 5 m/s 的速度觸地 |
 
 ### 支援的 BASIC
@@ -168,8 +169,32 @@ Monitor II 只有綠色，16 種顏色照真機的方式呈現：每種顏色的
 磁片上的 `ROCKET` 就是用 `DATA` 把一個圖形表 `POKE` 進記憶體。
 
 `CALL -151` 進入 Monitor，提示符號是 `*`：`300` 顯示一個位元組，`300.30F` 顯示一段範圍，
-`300:A9 01` 寫入位元組，`3D0G`（或 Ctrl-C）回到 BASIC，程式還在。
-還沒有的：執行機器碼（`CALL` 只認得上面那幾個 ROM 位址，Monitor 也只能看和改記憶體）。
+`300:A9 01` 寫入位元組，`300L` 反組譯 20 個指令（只打 `L` 接著列下 20 個），`300G` 執行那裡的程式，
+`3D0G`（或 Ctrl-C）回到 BASIC，程式還在。
+
+### 機器碼
+
+`CALL` 到其他位址，就會執行那裡的 6502 機器碼，遇到 `RTS` 回到 BASIC。
+這顆 6502 就是 1983 年 IIe 用的 NMOS 版本：151 個正式指令全部都有，包含十進位模式和 `JMP ($xxFF)` 的 bug；
+速度照機器時間的 1.023 MHz 計算，所以機器碼裡的延遲迴圈和喇叭音高都跟當年一樣。
+它和上面那些記憶體共用：螢幕、硬體開關、喇叭、鍵盤都通。
+
+Apple 的 ROM 有版權，不能放進來。取而代之的是：6502 跑到機器碼最常呼叫的那些 ROM 副程式時，
+由頁面做同樣的事，再返回：
+
+| | |
+|---|---|
+| 文字 | `COUT` $FDED、`COUT1` $FDF0、`CROUT` $FD8E、`CROUT1` $FD8B、`PRBYTE` $FDDA、`PRHEX` $FDE3、`PRNTAX` $F941、`PRBLNK` $F948、`PRBL2` $F94A |
+| 畫面 | `HOME` $FC58、`CLREOP` $FC42、`CLREOL` $FC9C、`VTAB` $FC22、`TABV` $FB5B、`BASCALC` $FBC1、`SETINV` $FE80、`SETNORM` $FE84、`INIT` $FB2F、`SETGR` $FB40 |
+| 鍵盤 | `RDKEY` $FD0C、`KEYIN` $FD1B、`RDCHAR` $FD35、`GETLN` $FD6A（一行字放在 $200，X 是長度）、`GETLNZ` $FD67、`GETLN1` $FD6F |
+| 聲音和時間 | `BELL` $FF3A、`BELL1` $FBDD、`WAIT` $FCA8 |
+| 低解析度 | `PLOT` $F800、`HLINE` $F819、`VLINE` $F828、`CLRSCR` $F832、`CLRTOP` $F836、`SETCOL` $F864、`SCRN` $F871 |
+| 高解析度（Applesoft） | `HGR` $F3E2、`HGR2` $F3D8、`HCLR` $F3F2、`BKGND` $F3F6、`HPOSN` $F411、`HPLOT` $F457、`HLIN` $F53A、`HCOLOR` $F6EC |
+| 離開 | `MON` $FF65、`MONZ` $FF69、`OLDRST` $FF59 進入 Monitor；$3D0、$3D3、$E003 回到 BASIC；$E000 也回到 BASIC，但會清掉程式 |
+
+跑到其他 ROM 位址或遇到 `BRK`，會像真機的 `BRK` 一樣停下來：印出位址和暫存器、嗶一聲，進入 Monitor 的 `*`。
+跑不停的機器碼可以按 Ctrl-C 停下（真機得按 RESET）。讀 ROM 會得到 0，只有中斷向量和 IIe 的識別位元組（$FBB3 = 6）例外；寫入 ROM 會被忽略。
+還沒有的：用到 Applesoft 變數的副程式（`USR`、傳值給 `CALL`），以及 ROM 的其他部分。
 
 ### DOS 3.3 指令
 
@@ -206,7 +231,8 @@ Monitor II 只有綠色，16 種顏色照真機的方式呈現：每種顏色的
 | `basic.js` | 直譯器；本身不畫任何東西，由頁面顯示 `screen()` |
 | `disk.js` | 模擬磁片上的程式 |
 | `dot5x7.woff2` | 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
-| `scripts/stamp.mjs` | `npm run stamp`：把 `basic.js` 和 `disk.js` 的雜湊值寫進頁面的 import map，讓存著舊檔的瀏覽器抓到新版；沒跑的話 `npm test` 會失敗 |
+| `cpu6502.js` | 6502，以及 Monitor 的 `L` 用的反組譯器 |
+| `scripts/stamp.mjs` | `npm run stamp`：把 `basic.js`、`disk.js` 和 `cpu6502.js` 的雜湊值寫進頁面的 import map，讓存著舊檔的瀏覽器抓到新版；沒跑的話 `npm test` 會失敗 |
 | `test/` | `npm test`（Node 20+）：直譯器測試，並讓自動玩家把每個遊戲玩完 |
 
 從 [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas) 拆出來，

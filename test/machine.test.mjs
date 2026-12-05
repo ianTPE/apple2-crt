@@ -1,0 +1,119 @@
+// Machine code through CALL and the Monitor. Run with: npm test
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createBasic } from "../basic.js";
+
+const settle = (b) => new Promise((r) => { const t = () => (b.mode === "running" ? setTimeout(t, 0) : r()); t(); });
+
+// A BASIC with all it printed in .printed, and a way to POKE bytes in.
+function machine(options = {}) {
+  const b = createBasic({ ...options, log: (ch) => { b.printed += ch; } });
+  b.printed = "";
+  b.run = async (line) => { b.submit(line); await settle(b); };
+  b.load = async (at, bytes) => {
+    for (let k = 0; k < bytes.length; k += 12) {
+      await b.run(bytes.slice(k, k + 12).map((v, j) => `POKE ${at + k + j},${v}`).join(": "));
+    }
+  };
+  return b;
+}
+
+test("CALL runs 6502 code; COUT prints and RTS comes back to BASIC", async () => {
+  const b = machine();
+  // LDX #0; loop: LDA $310,X; BEQ done; JSR COUT; INX; BNE loop; done: RTS
+  await b.load(0x300, [0xa2, 0, 0xbd, 0x10, 3, 0xf0, 6, 0x20, 0xed, 0xfd, 0xe8, 0xd0, 0xf5, 0x60]);
+  await b.load(0x310, [0xc8, 0xc9, 0xa1, 0x8d, 0]);                 // "HI!" and a return
+  await b.run('CALL 768: PRINT "BACK"');
+  assert.match(b.printed, /CALL 768: PRINT "BACK"\nHI!\nBACK\n$/);
+});
+
+test("the Monitor: G runs code, L lists it, a BRK stops with the registers", async () => {
+  const b = machine();
+  await b.load(0x300, [0xa9, 0x41, 0x20, 0xed, 0xfd, 0xa2, 0x07, 0x00]);  // LDA #$41; JSR COUT; LDX #7; BRK
+  await b.run("CALL -151");
+  await b.run("300L");
+  assert.match(b.printed, /0300- {3}A9 41 {7}LDA {3}#\$41\n0302- {3}20 ED FD {4}JSR {3}\$FDED\n0305- {3}A2 07 {7}LDX {3}#\$07\n0307- {3}00 {10}BRK\n/);
+  await b.run("300G");
+  assert.match(b.printed, /\*300G\nA\n0307- {4}A=41 X=07 Y=00 P=\w\w S=\w\w\n$/);
+  assert.match(b.screen().html, /<span class="inverse flash">A<\/span>/);   // $41, no high bit: a flashing A
+  assert.equal(b.screen().prompt, "*");
+  await b.run("3D0G");
+  assert.equal(b.screen().prompt, "]");
+});
+
+test("code that runs into the missing ROM stops as a BRK", async () => {
+  const b = machine();
+  await b.load(0x300, [0x20, 0x00, 0xe0 + 0x0e]);                    // JSR $EE00
+  await b.run("10 CALL 768", "RUN");
+  await b.run("RUN");
+  assert.match(b.printed, /\nEE00- {4}A=00 X=00 Y=00 P=\w\w S=\w\w\n$/);
+  assert.equal(b.screen().prompt, "*");
+});
+
+test("RDKEY waits for a key, GETLN for a line", async () => {
+  const b = machine();
+  // JSR RDKEY; JSR COUT; JSR GETLN; LDA $200; JSR COUT; TXA; ORA #$B0; JSR COUT; RTS
+  await b.load(0x300, [0x20, 0x0c, 0xfd, 0x20, 0xed, 0xfd, 0x20, 0x6a, 0xfd, 0xad, 0x00, 0x02,
+    0x20, 0xed, 0xfd, 0x8a, 0x09, 0xb0, 0x20, 0xed, 0xfd, 0x60]);
+  await b.run("CALL 768");
+  assert.equal(b.mode, "get");
+  b.key("q"); await settle(b);
+  assert.equal(b.mode, "input");
+  assert.equal(b.screen().prompt, "Q]");                              // GETLN's prompt is $33's "]"
+  b.submit("hello"); await settle(b);
+  assert.match(b.printed, /Q\]HELLO\nH5\n$/);
+});
+
+test("a speaker loop in machine code clicks at the machine's pitch", async () => {
+  const times = [];
+  const b = machine({ speaker: (c) => { times.push(...c); return 0; } });
+  // LDY #20; loop: LDA $C030; LDX #200; delay: DEX; BNE delay; DEY; BNE loop; RTS
+  await b.load(0x300, [0xa0, 20, 0xad, 0x30, 0xc0, 0xa2, 200, 0xca, 0xd0, 0xfd, 0x88, 0xd0, 0xf5, 0x60]);
+  await b.run("CALL 768");
+  assert.equal(times.length, 20);
+  // Each round: LDA 4, LDX 2, 200 DEX x 2 + 199 BNE taken x 3 + 1 not x 2, DEY 2, BNE 3 = 1010 cycles.
+  const ms = 1010 / 1023;
+  assert.ok(times.slice(1).every((t, k) => Math.abs(t - times[k] - ms) < 0.001), String(times[1] - times[0]));
+});
+
+test("WAIT, PLOT and HPLOT in the ROM; the ROM can't be POKEd", async () => {
+  const b = machine();
+  await b.run("GR");
+  // LDA #6; JSR SETCOL; LDY #3; LDA #4; JSR PLOT; RTS
+  await b.load(0x300, [0xa9, 6, 0x20, 0x64, 0xf8, 0xa0, 3, 0xa9, 4, 0x20, 0x00, 0xf8, 0x60]);
+  await b.run("CALL 768: PRINT SCRN(3,4)");
+  assert.match(b.printed, /\n6\n$/);
+  await b.run("HGR");
+  // LDX #10; LDY #0; LDA #20; JSR HPLOT; LDA #12; LDX #0; LDY #20; JSR HLIN; RTS
+  await b.load(0x300, [0xa2, 10, 0xa0, 0, 0xa9, 20, 0x20, 0x57, 0xf4, 0xa9, 12, 0xa2, 0, 0xa0, 20, 0x20, 0x3a, 0xf5, 0x60]);
+  await b.run("CALL 768");
+  const row = b.screen().graphics.pixels.slice(20 * 280, 20 * 280 + 14);
+  assert.deepEqual([...row], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0]);
+  await b.run("POKE 64435,0: PRINT PEEK(64435)");                     // $FBB3 stays $06: an Apple IIe
+  assert.match(b.printed, /\n6\n$/);
+});
+
+test("Ctrl-C stops a machine-code loop; with pace, code keeps the machine's time", async () => {
+  const b = machine({ pace: true });
+  await b.load(0x300, [0x4c, 0x00, 0x03]);                            // JMP $0300, for ever
+  b.submit("CALL 768");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(b.mode, "running");
+  b.interrupt();
+  assert.equal(b.mode, "ready");
+  // LDA #0; JSR WAIT: (26 + 27 x 256 + 5 x 256^2) / 2 cycles, about 164 ms.
+  await b.load(0x300, [0xa9, 0, 0x20, 0xa8, 0xfc, 0x60]);
+  const t0 = performance.now();
+  await b.run("CALL 768");
+  const ms = performance.now() - t0;
+  assert.ok(ms > 130 && ms < 400, `${ms} ms`);
+});
+
+test("TUNE plays its scale through the machine-code routine at 770", async () => {
+  const times = [];
+  const b = machine({ speaker: (c) => { times.push(...c); return 0; } });
+  await b.run("RUN TUNE");
+  assert.match(b.printed, /\nC D E F G A B C B A G F E D C \n/);
+  const hz = 1000 / (2 * (times[10] - times[9]));
+  assert.ok(Math.abs(hz - 262) < 2, `${hz} Hz`);                      // middle C first
+});

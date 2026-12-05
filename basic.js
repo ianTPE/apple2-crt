@@ -15,6 +15,7 @@
 // update() is called whenever the screen changed; clear() on HOME.
 
 import { DISK } from "./disk.js";
+import { createCpu, disassemble } from "./cpu6502.js";
 
 const WIDTH = 40, SLICE = 2000;
 // The page loads this file as basic.js?v=<hash of basic.js and disk.js>
@@ -98,7 +99,7 @@ export function createBasic({
   const textRow = (row, page = 1) => (page === 1 ? 0x400 : 0x800) + (row % 8) * 0x80 + Math.floor(row / 8) * 0x28;
   const hiresRow = (y, page = 1) => (page === 1 ? 0x2000 : 0x4000) + (y % 8) * 0x400 + (Math.floor(y / 8) % 8) * 0x80 + Math.floor(y / 64) * 0x28;
   let cx = 0, cy = 0;            // the cursor: column and row (CH and CV, 36 and 37)
-  let video = "0";               // what PRINT writes: "0" NORMAL, "1" INVERSE, "2" FLASH
+  let video = "0";             // what PRINT writes: "0" NORMAL, "1" INVERSE, "2" FLASH
   let dialect = "fp";            // "fp" = Applesoft ("]"), "int" = Integer BASIC (">")
   let speed = 255;               // SPEED= 0..255 (255 = full speed)
   let volume = 254;              // DOS 3.3 disk volume number (1..254)
@@ -116,6 +117,26 @@ export function createBasic({
   const display = { graphics: false, mixed: true, page2: false, hires: false };
   let gfxVersion = 0;            // goes up whenever what graphics show may have changed
   const setDisplay = (changes) => { Object.assign(display, changes); gfxVersion++; };
+  // TEXT, GR and HGR / HGR2, shared by the statements and the ROM's entry points.
+  function textMode() { ram[34] = 0; setDisplay({ graphics: false, page2: false }); cy = 23; cx = 0; }
+  // GR clears the top 20 rows to black and keeps text to the bottom 4.
+  function grMode() {
+    for (let r = 0; r < 20; r++) ram.fill(0, textRow(r), textRow(r) + WIDTH);
+    ram[34] = 20;
+    if (cy < 20) { cy = 23; cx = 0; }
+    setDisplay({ graphics: true, mixed: true, page2: false, hires: false });
+  }
+  function hgrMode(page) {
+    ram.fill(0, hiresRow(0, page), hiresRow(0, page) + 0x2000);
+    if (page === 1) { ram[34] = 20; if (cy < 20) { cy = 23; cx = 0; } }
+    setDisplay({ graphics: true, mixed: page === 1, page2: page === 2, hires: true });
+  }
+  // Applesoft keeps HCOLOR='s byte at $E4, the HGR page at $E6 and the text
+  // mode at $32 (INVFLG: $FF normal, $3F inverse, $7F flash); machine code reads them.
+  const HCOLOR_BYTES = [0x00, 0x2a, 0x55, 0x7f, 0x80, 0xaa, 0xd5, 0xff];
+  function setHcolor(c) { hcolor = c; ram[0xe4] = HCOLOR_BYTES[c]; }
+  function setHpage(page) { hpage = page; ram[0xe6] = page === 1 ? 0x20 : 0x40; }
+  function setVideo(bit) { video = bit; ram[0x32] = { 0: 0xff, 1: 0x3f, 2: 0x7f }[bit]; }
   const inDisplayMemory = (a) => (a >= 0x400 && a < 0xc00) || (a >= 0x2000 && a < 0x6000);
 
   // Characters to screen codes and back. Lower case shows as upper case.
@@ -158,14 +179,18 @@ export function createBasic({
       log(ch);
       if (ch === "\x07") { bell(); continue; } // CHR$(7): Apple II speaker beep
       if (ch === "\n") { lineFeed(); continue; }
-      if (cx >= WIDTH) lineFeed();
-      putCode(cy, cx, encode(ch, bit));
-      cx++;
+      putChar(encode(ch, bit));
     }
+  }
+  // One screen code at the cursor, wrapping at 40 columns.
+  function putChar(code) {
+    if (cx >= WIDTH) lineFeed();
+    putCode(cy, cx, code);
+    cx++;
   }
   const newline = () => write("\n", "0");
   // Back to the left edge of a fresh row, as the prompt and error messages are.
-  const freshLine = () => { if (cx > 0) lineFeed(); };
+  const freshLine = () => { if (cx > 0) { log("\n"); lineFeed(); } };
   // HOME: clear the text window and go to its top.
   function clearScreen() {
     for (let r = windowTop(); r < windowBottom(); r++) clearRow(r);
@@ -262,7 +287,7 @@ export function createBasic({
     graphicsCache = { key, value };
     return value;
   }
-  ram[35] = ROWS;
+  ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
   clearScreen();
   if (initial) { write(initial, "0"); newline(); }
 
@@ -431,7 +456,7 @@ export function createBasic({
     loops = []; calls = [];
     dataItems = null; dataNext = 0;
     pendingOut = [];
-    video = "0";
+    setVideo("0");
     pc = { li: 0, si: 0 };
     if (fromLine !== undefined) jump(fromLine);
     mode = "running";
@@ -440,8 +465,9 @@ export function createBasic({
   // Back to the prompt, which always starts a fresh line.
   function stop(message) {
     mode = "ready";
+    machine = null; machineWait = null;
     pendingOut = [];
-    video = "0";
+    setVideo("0");
     clearTimeout(timer);
     freshLine();
     if (message) write(message + "\n", "0");
@@ -474,6 +500,7 @@ export function createBasic({
     }
     try {
       for (let budget = SLICE; mode === "running" && budget > 0; budget--) {
+        if (machine) { if (!runMachineCode(paceUntil, sliceStart)) break; continue; }
         // About a millisecond a statement, as Applesoft took. Without pace, a
         // slice with sound stops after 50 ms of it, so the page can keep the
         // sound in time.
@@ -767,31 +794,17 @@ export function createBasic({
       case "END": stop(); return;
       case "STOP": stop(`BREAK IN ${current}`); return;
       case "HOME": screenOp(() => { clearScreen(); clear(); }); return end(p);
-      case "CLEAR": variables = new Map(); loops = []; calls = []; video = "0"; dataNext = 0; return;
-      case "INVERSE": video = "1"; return end(p);
-      case "FLASH": video = "2"; return end(p);
-      case "NORMAL": video = "0"; return end(p);
-      case "TEXT": end(p); screenOp(() => { ram[34] = 0; setDisplay({ graphics: false, page2: false }); cy = 23; cx = 0; }); return;
-      case "GR":
-        end(p);
-        plotColor = 0;
-        screenOp(() => {
-          // GR clears the top 20 rows to black and keeps text to the bottom 4.
-          for (let r = 0; r < 20; r++) ram.fill(0, textRow(r), textRow(r) + WIDTH);
-          ram[34] = 20;
-          if (cy < 20) { cy = 23; cx = 0; }
-          setDisplay({ graphics: true, mixed: true, page2: false, hires: false });
-        });
-        return;
+      case "CLEAR": variables = new Map(); loops = []; calls = []; setVideo("0"); dataNext = 0; return;
+      case "INVERSE": setVideo("1"); return end(p);
+      case "FLASH": setVideo("2"); return end(p);
+      case "NORMAL": setVideo("0"); return end(p);
+      case "TEXT": end(p); screenOp(textMode); return;
+      case "GR": end(p); plotColor = 0; screenOp(grMode); return;
       case "HGR": case "HGR2": {
         end(p);
         const page = word === "HGR" ? 1 : 2;
-        hpage = page;
-        screenOp(() => {
-          ram.fill(0, hiresRow(0, page), hiresRow(0, page) + 0x2000);
-          if (page === 1) { ram[34] = 20; if (cy < 20) { cy = 23; cx = 0; } }
-          setDisplay({ graphics: true, mixed: page === 1, page2: page === 2, hires: true });
-        });
+        setHpage(page);
+        screenOp(() => hgrMode(page));
         return;
       }
       case "ROT": case "SCALE": {
@@ -820,7 +833,7 @@ export function createBasic({
         p.need("=");
         const c = Math.floor(p.expression());
         if (c < 0 || c > 7) fail("ILLEGAL QUANTITY");
-        hcolor = c;
+        setHcolor(c);
         return end(p);
       }
       case "HPLOT": {
@@ -893,7 +906,7 @@ export function createBasic({
         } else if (addr === 65385 || addr === 65392) {                    // CALL -151: the Monitor
           stop();
           monitor = true;
-        }
+        } else startMachineCode(addr, "basic");                         // anything else runs as 6502 code
         return;
       }
       case "PRINT": return print(p);
@@ -1104,6 +1117,162 @@ export function createBasic({
     return dots;
   }
 
+  // --- Machine code ------------------------------------------------------------
+  // CALL to an address the BASIC doesn't know runs 6502 code there, at the
+  // machine's 1.023 MHz. There is no ROM: the Monitor and Applesoft routines
+  // machine code most often calls are done here instead, when the 6502
+  // reaches their address. Running into the rest of the ROM, or into a BRK,
+  // stops as a BRK did: the registers, a beep and the Monitor's "*".
+  const CYCLES_PER_MS = 1023;
+  const RETURN_TRAP = 0xc0ff;    // what CALL leaves on the stack: RTS here goes back to BASIC
+  const BRK_TRAP = 0xfa40;       // where the IRQ / BRK vector points
+  // The ROM bytes programs read: the vectors and the IIe's ID bytes.
+  const ROM = { 0xfbb3: 0x06, 0xfbc0: 0xea, 0xfffa: 0xfb, 0xfffb: 0x03, 0xfffc: 0x62, 0xfffd: 0xfa,
+    0xfffe: BRK_TRAP & 0xff, 0xffff: BRK_TRAP >> 8 };
+  let machine = null;            // { from: "basic" | "monitor" } while machine code runs
+  let machineWait = null;        // "key" or "line" while the ROM waits for the keyboard
+  const cpu = createCpu({ read: (a) => readMemory(a), write: (a, v) => writeMemory(a, v) });
+  const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
+  const hex4 = (n) => n.toString(16).toUpperCase().padStart(4, "0");
+
+  function startMachineCode(at, from) {
+    cpu.pc = at;
+    cpu.push((RETURN_TRAP - 1) >> 8); cpu.push((RETURN_TRAP - 1) & 0xff);
+    machine = { from };
+    mode = "running";
+  }
+  // The end of a ROM routine: back to whoever called it.
+  function returnFromRom() { const lo = cpu.pull(); cpu.pc = (((cpu.pull() << 8) | lo) + 1) & 0xffff; }
+  function leaveMachineCode() {
+    const from = machine?.from;
+    machine = null;
+    if (from === "monitor") { mode = "ready"; freshLine(); }
+  }
+  // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
+  function toMonitor() { stop(); monitor = true; }
+  function toBasic(cold) { stop(); monitor = false; if (cold) program.clear(); }
+  function brk(at) {
+    freshLine();
+    write(`${hex4(at)}-    A=${hex2(cpu.a)} X=${hex2(cpu.x)} Y=${hex2(cpu.y)} P=${hex2(cpu.p)} S=${hex2(cpu.s)}\n`, "0");
+    bell();
+    toMonitor();
+  }
+  // COUT: a character with the high bit set prints as INVFLG ($32) says;
+  // without it, it goes on the screen as it is (inverse or flashing).
+  function cout(a) {
+    const c = a & 0x7f;
+    if (a >= 0x80 && c < 0x20) {
+      if (c === 0x0d) newline();
+      else if (c === 0x07) bell();
+      else if (c === 0x08) { if (cx > 0) cx--; }
+      else if (c === 0x0a) { if (cy < windowBottom() - 1) cy++; else scrollWindow(); }
+      return;
+    }
+    log(String.fromCharCode(c));
+    if (a < 0x80) { putChar(a); return; }
+    const inv = ram[0x32];
+    putChar(encode(String.fromCharCode(c), inv === 0x3f ? "1" : inv === 0x7f ? "2" : "0"));
+  }
+  const setBase = (row) => { const a = textRow(row); ram[0x28] = a & 0xff; ram[0x29] = a >> 8; };
+  function waitForKey() {
+    if (kbd & 0x80) { cpu.a = kbd; kbd &= 0x7f; returnFromRom(); return; }
+    machineWait = "key"; mode = "get";
+  }
+  function getLine(prompt) {
+    inputPrompt = ram[0x33] >= 0xa0 && prompt ? String.fromCharCode(ram[0x33] & 0x7f) : "";
+    machineWait = "line"; mode = "input";
+  }
+  const hiresColor = () => Math.max(0, HCOLOR_BYTES.indexOf(ram[0xe4])) || (ram[0xe4] ? 3 : 0);
+  const hiresPage = () => (ram[0xe6] === 0x40 ? 2 : 1);
+  function hiresDots(dots) { const c = hiresColor(), page = hiresPage(); for (const [x, y] of dots) if (x < 280 && y < 192) hplot(page, x, y, c); gfxVersion++; }
+  function loresBlock(x, y, c) {
+    if (x > 39 || y > 47) return;
+    const a = textRow(y >> 1) + x;
+    ram[a] = y & 1 ? (ram[a] & 0x0f) | (c << 4) : (ram[a] & 0xf0) | c;
+    gfxVersion++;
+  }
+  // Each returns, as the routine's RTS did, unless it says otherwise.
+  const ROUTINES = new Map(Object.entries({
+    // Monitor: text
+    FDED: () => cout(cpu.a), FDF0: () => cout(cpu.a),                       // COUT, COUT1
+    FD8E: () => cout(0x8d), FD8B: () => { clearToEol(); cout(0x8d); },      // CROUT, CROUT1
+    FDDA: () => write(hex2(cpu.a), "0"), FDE3: () => write(hex2(cpu.a)[1], "0"), // PRBYTE, PRHEX
+    F941: () => write(hex2(cpu.a) + hex2(cpu.x), "0"), F944: () => write(hex2(cpu.x), "0"), // PRNTAX, PRNTX
+    F948: () => write("   ", "0"), F94A: () => write(" ".repeat(cpu.x || 256), "0"), // PRBLNK, PRBL2
+    FC58: () => { clearScreen(); clear(); }, FC42: clearToEnd, FC9C: clearToEol, // HOME, CLREOP, CLREOL
+    FC22: () => setBase(cy), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); setBase(cy); }, // VTAB, TABV
+    FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
+    FE80: () => { ram[0x32] = 0x3f; }, FE84: () => { ram[0x32] = 0xff; },   // SETINV, SETNORM
+    FE89: () => {}, FE93: () => {},                                         // SETKBD, SETVID
+    FB2F: textMode, FB39: textMode, FB40: grMode,                           // INIT, SETTXT, SETGR
+    FF3A: bell, FBDD: bell,                                                 // BELL, BELL1
+    FCA8: () => {                                                           // WAIT: A decides how long
+      const a = cpu.a || 256;
+      vtime += (26 + 27 * a + 5 * a * a) / 2 / CYCLES_PER_MS;
+      cpu.a = 0;
+    },
+    // Monitor: the keyboard. These wait for a key or a line, then return.
+    FD0C: () => { waitForKey(); return "wait"; }, FD1B: () => { waitForKey(); return "wait"; }, // RDKEY, KEYIN
+    FD35: () => { waitForKey(); return "wait"; },                           // RDCHAR
+    FD6A: () => { getLine(true); return "wait"; }, FD6F: () => { getLine(false); return "wait"; }, // GETLN, GETLN1
+    FD67: () => { newline(); getLine(true); return "wait"; },               // GETLNZ
+    // Monitor: lo-res graphics, the colour byte at $30
+    F800: () => loresBlock(cpu.y, cpu.a, ram[0x30] & 15),                  // PLOT: Y across, A down
+    F819: () => { for (let x = cpu.y; x <= ram[0x2c]; x++) loresBlock(x, cpu.a, ram[0x30] & 15); }, // HLINE to $2C
+    F828: () => { for (let y = cpu.a; y <= ram[0x2d]; y++) loresBlock(cpu.y, y, ram[0x30] & 15); }, // VLINE to $2D
+    F832: () => { for (let y = 0; y < 48; y++) for (let x = 0; x < 40; x++) loresBlock(x, y, 0); }, // CLRSCR
+    F836: () => { for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) loresBlock(x, y, 0); }, // CLRTOP
+    F864: () => { ram[0x30] = (cpu.a & 15) * 17; },                        // SETCOL
+    F871: () => {                                                           // SCRN: the colour in A
+      const a = textRow((cpu.a >> 1) % ROWS) + (cpu.y % 40);
+      cpu.a = cpu.a & 1 ? ram[a] >> 4 : ram[a] & 15;
+    },
+    // Applesoft: hi-res graphics, HCOLOR='s byte at $E4, the page at $E6
+    F3E2: () => { setHpage(1); hgrMode(1); }, F3D8: () => { setHpage(2); hgrMode(2); }, // HGR, HGR2
+    F3F2: () => { const a = hiresRow(0, hiresPage()); ram.fill(0, a, a + 0x2000); gfxVersion++; }, // HCLR
+    F3F6: () => { const c = hiresColor(), page = hiresPage(); for (let y = 0; y < 192; y++) for (let x = 0; x < 280; x++) hplot(page, x, y, c); gfxVersion++; }, // BKGND
+    F411: () => { lastPoint = [cpu.x | (cpu.y << 8), cpu.a]; },            // HPOSN: X, Y = x; A = y
+    F457: () => { lastPoint = [cpu.x | (cpu.y << 8), cpu.a]; hiresDots([lastPoint]); }, // HPLOT
+    F53A: () => {                                                           // HLIN: to A, X = x; Y = y
+      const to = [cpu.a | (cpu.x << 8), cpu.y];
+      hiresDots(lineDots(lastPoint ?? to, to));
+      lastPoint = to;
+    },
+    F6EC: () => { if (cpu.x < 8) ram[0xe4] = HCOLOR_BYTES[cpu.x]; },        // HCOLOR= from X
+    // Leaving: to the Monitor, or back to BASIC.
+    FF59: () => { toMonitor(); return "left"; }, FF69: () => { toMonitor(); return "left"; }, // OLDRST, MONZ
+    FF65: () => { bell(); toMonitor(); return "left"; },                    // MON
+    "3D0": () => { toBasic(false); return "left"; }, "3D3": () => { toBasic(false); return "left"; },
+    E003: () => { toBasic(false); return "left"; }, E000: () => { toBasic(true); return "left"; },
+  }).map(([a, fn]) => [parseInt(a, 16), fn]));
+
+  // Runs machine code until it returns, waits for the keyboard, leaves, or
+  // the slice is up (with pace, 16 ms ahead of the clock; otherwise 100,000
+  // cycles, about a tenth of a second). True when the slice may go on.
+  function runMachineCode(paceUntil, sliceStart) {
+    let budget = 100000;
+    while (machine) {
+      if (vtime >= paceUntil || (clicks.length && vtime - sliceStart >= 50) || budget <= 0) return false;
+      const at = cpu.pc;
+      if (at === RETURN_TRAP) { leaveMachineCode(); break; }
+      if (at === BRK_TRAP) { cpu.pull(); const lo = cpu.pull(); brk((((cpu.pull() << 8) | lo) - 2) & 0xffff); break; }
+      const routine = ROUTINES.get(at);
+      if (routine) {
+        const how = routine();
+        vtime += 20 / CYCLES_PER_MS;
+        if (how === "wait") { if (machineWait) return false; continue; }
+        if (how === "left") return false;
+        returnFromRom();
+        continue;
+      }
+      if (at >= 0xc000) { brk(at); break; }                              // no ROM here
+      const cycles = cpu.step();
+      vtime += cycles / CYCLES_PER_MS;
+      budget -= cycles;
+    }
+    return mode === "running";
+  }
+
   // --- Memory: PEEK, POKE and the soft switches ----------------------------------
   // RAM (with the screen in it, above), except the I/O page ($C000-$C0FF) and
   // the cursor position (36, 37).
@@ -1118,7 +1287,7 @@ export function createBasic({
   function io(a) {
     if (a === 0xc000) return kbd;                            // -16384 keyboard
     if (a === 0xc010) { kbd &= 0x7f; return kbd; }            // -16368 clear strobe
-    if (a === 0xc030) { clicks.push(vtime += 0.02); return 0; } // -16336 speaker
+    if (a === 0xc030) { clicks.push(machine ? vtime : (vtime += 0.02)); return 0; } // -16336 speaker
     if (a >= 0xc050 && a <= 0xc057) {
       const k = a - 0xc050;
       screenOp(() => setDisplay([{ graphics: true }, { graphics: false }, { mixed: false }, { mixed: true },
@@ -1134,6 +1303,7 @@ export function createBasic({
     if (v !== undefined) return v;
     if (a === 36) return cx;
     if (a === 37) return cy;
+    if (a >= 0xd000) return ROM[a] ?? 0;
     return ram[a];
   }
   function writeMemory(a, v) {
@@ -1141,6 +1311,7 @@ export function createBasic({
     if (a === 36) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
     if (a === 37) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
     if (inDisplayMemory(a)) { screenOp(() => { ram[a] = v; gfxVersion++; }); return; }
+    if (a >= 0xd000) return;                                 // ROM
     ram[a] = v;
   }
   // A key pressed while a program runs: it waits in the latch for PEEK or GET.
@@ -1236,15 +1407,15 @@ export function createBasic({
       }
       case "NEW":
         if (fromCtrlD) return false;
-        program.clear(); variables = new Map(); video = "0"; speed = 255;
+        program.clear(); variables = new Map(); setVideo("0"); speed = 255;
         return true;
       case "INT":
         echoDos();
-        dialect = "int"; program.clear(); variables = new Map(); video = "0"; speed = 255;
+        dialect = "int"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
         return true;
       case "FP":
         echoDos();
-        dialect = "fp"; program.clear(); variables = new Map(); video = "0"; speed = 255;
+        dialect = "fp"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
         return true;
       case "RUN":
         echoDos();
@@ -1286,6 +1457,8 @@ export function createBasic({
           "PEEK POKE PDL   PEEK(-16336) CLICKS",
           "DRAW XDRAW N AT X,Y  ROT= SCALE=",
           "CALL -151: MONITOR (3D0G TO LEAVE)",
+          "  300L LIST  300G RUN  300:A9 STORE",
+          "CALL 768: RUN 6502 MACHINE CODE",
         ].join("\n") + "\n", false);
         return true;
     }
@@ -1300,10 +1473,10 @@ export function createBasic({
   function submit(typed) {
     const line = typed.toUpperCase().replace(/\s+$/, "");
     if (mode === "running") return;
-    if (monitor) return monitorLine(line);
     if (mode === "input") return answer(line);
     if (mode === "get") return key(typed[0] ?? "\r");
-    video = "0";
+    if (monitor) return monitorLine(line);
+    setVideo("0");
     write(promptChar() + line + "\n", false);
     const trimmed = line.trim();
     if (!trimmed) return update();
@@ -1340,6 +1513,7 @@ export function createBasic({
   //   300        one byte          300.30F   a range, 8 bytes a row
   //   300:A9 1   store from 300    3D0G      back to BASIC (so does Ctrl-C)
   // Anything else beeps, as the Monitor did at what it couldn't read.
+  let listNext = 0;
   function monitorLine(line) {
     write("*" + line + "\n", "0");
     const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
@@ -1348,6 +1522,16 @@ export function createBasic({
     let m;
     if (!t) { /* nothing */ }
     else if (/^(3D0|3D3|E003|E000)G$/.test(t.replace(/ /g, ""))) { monitor = false; dialect = "fp"; }
+    else if ((m = /^([0-9A-F]{1,4}) ?G$/.exec(t))) {
+      startMachineCode(parseInt(m[1], 16), "monitor");
+      slice();
+      return;
+    } else if ((m = /^([0-9A-F]{1,4})? ?L$/.exec(t))) {
+      // 20 instructions, as the Monitor's L listed; L alone goes on from there.
+      let at = m[1] ? parseInt(m[1], 16) : listNext;
+      for (let k = 0; k < 20; k++) { const { text, size } = disassemble(readMemory, at); write(text + "\n", "0"); at = (at + size) & 0xffff; }
+      listNext = at;
+    }
     else if ((m = /^([0-9A-F]{1,4})(?:\.([0-9A-F]{1,4}))?$/.exec(t))) {
       const from = parseInt(m[1], 16), to = m[2] ? parseInt(m[2], 16) : from;
       let out = "";
@@ -1364,8 +1548,20 @@ export function createBasic({
   }
 
   function answer(line) {
-    video = "0";
+    setVideo("0");
     write(inputPrompt + line + "\n", false);
+    if (machineWait === "line") {
+      // GETLN: the line at $200 with the high bit set, then a return; X its length.
+      const text = line.slice(0, 255);
+      for (let k = 0; k < text.length; k++) ram[0x200 + k] = text.charCodeAt(k) | 0x80;
+      ram[0x200 + text.length] = 0x8d;
+      cpu.x = text.length;
+      machineWait = null;
+      mode = "running";
+      returnFromRom();
+      slice();
+      return;
+    }
     const values = inputTargets.length > 1 ? line.split(",") : [line];
     const parsed = [];
     for (let k = 0; k < inputTargets.length; k++) {
@@ -1399,6 +1595,7 @@ export function createBasic({
     ch = ch.toUpperCase();
     kbd = ch.charCodeAt(0) & 0x7f;
     mode = "running";
+    if (machineWait === "key") { machineWait = null; cpu.a = kbd | 0x80; returnFromRom(); slice(); return; }
     try {
       setGet(ch);
     } catch (e) {
@@ -1411,6 +1608,7 @@ export function createBasic({
   }
 
   function interrupt() {
+    if (monitor && mode !== "ready") { stop(); update(); return; }        // stops code run with G
     if (monitor) { write("*\n", "0"); monitor = false; update(); return; } // Ctrl-C, Return: back to BASIC
     if (mode === "ready") return;
     stop(current == null ? "BREAK" : `BREAK IN ${current}`);
@@ -1421,7 +1619,7 @@ export function createBasic({
     stop();
     plotColor = 0; hcolor = 3; hpage = 1; lastPoint = null; kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
-    ram.fill(0); ram[35] = ROWS;
+    ram.fill(0); ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
     speed = 255;
@@ -1444,7 +1642,7 @@ export function createBasic({
     code = programCode;
     variables = new Map();
     loops = []; calls = [];
-    video = "0";
+    setVideo("0");
     pc = { li: 0, si: 0 };
     mode = "running";
     while (mode === "running") slice();
