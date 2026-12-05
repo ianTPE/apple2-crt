@@ -453,3 +453,21 @@ test("machine code's COUT reaches DOS: BRUN jumps, READ feeds GETLN, an empty co
   assert.match(text, /\]BRUN LOADER\n+WORLD$/);
   assert.equal(b.mode, "ready");
 });
+
+test("booting the disk in the drive runs its HELLO on a cleared screen; eject brings the System Master back", async () => {
+  let text = "";
+  const b = createBasic({ log: (ch) => { text += ch; } });
+  b.insertDisk(sampleDisk());
+  b.submit('PRINT "OLD"');
+  assert.equal(b.bootDisk(), true);
+  await settle(b);
+  assert.match(b.screen().text, /^HELLO FROM THE DISK\n123$/);
+  b.eject();
+  b.submit("CATALOG");
+  await settle(b);
+  assert.match(b.screen().text, /DISK VOLUME 254/);
+  assert.doesNotMatch(b.screen().text, /GAME/);
+  b.insertDisk(buildDisk([{ name: "GAME", type: "A", bytes: applesoftFile(GAME) }]));
+  assert.equal(b.bootDisk(), false);                  // no HELLO: left at the prompt
+  assert.equal(b.mode, "ready");
+});

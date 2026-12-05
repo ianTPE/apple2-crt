@@ -2367,6 +2367,35 @@ export function createBasic({
     while (mode === "running") slice();
   }
 
+  // Booting the disk in the drive (Ctrl-Open-Apple-Reset with a disk in):
+  // a fresh machine, a cleared screen, and DOS runs the disk's greeting
+  // program, HELLO. False, at the prompt, if the disk has none.
+  function bootDisk() {
+    stop();
+    monitor = false;
+    speed = 255;
+    setVideo("0");
+    textMode();
+    clearScreen();
+    dialect = "fp";
+    placeProgram("fp");
+    program.clear();
+    variables = new Map();
+    openFiles = new Map(); reading = null;
+    if (!inserted || !insertedFile("HELLO")) { update(); return false; }
+    try {
+      loadInserted("HELLO");
+      start();
+    } catch (e) {
+      if (!(e instanceof BasicError)) throw e;
+      stop(errorLine(e.message));
+    }
+    update();
+    return true;
+  }
+  // Out of the drive: the System Master's files are back.
+  function eject() { inserted = null; openFiles = new Map(); reading = null; }
+
   loadFile("HELLO");
   // Put a disk image in the drive. Throws DiskError when it isn't a DOS 3.3 disk.
   // One that can't be read leaves the drive as it was and says I/O ERROR, as DOS did.
@@ -2380,5 +2409,5 @@ export function createBasic({
       return null;
     }
   }
-  return { submit, key, press, interrupt, reset, bootHello, screen, insertDisk, get mode() { return mode; }, get monitor() { return monitor; }, get dialect() { return dialect; } };
+  return { submit, key, press, interrupt, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; }, get monitor() { return monitor; }, get dialect() { return dialect; } };
 }

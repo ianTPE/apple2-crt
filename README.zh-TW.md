@@ -169,7 +169,7 @@ python3 -m http.server 8000     # 或 npm start
 ]RUN
 ```
 
-在提示字元下直接打 `OPEN`、`READ` 會印 `NOT DIRECT COMMAND`；`WRITE`、`APPEND` 與開新檔會印 `WRITE PROTECTED`。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。140 KB 的 ProDOS 磁片（1984 年才有，比這台機器晚一年）也讀得進來，當成 DOS 3.3 的磁片處理：檔案（子目錄裡的列成 `目錄/檔名`）用 DOS 的格式列出（`BAS` 顯示為 `A`、`INT` 為 `I`、`BIN` 為 `B` 並帶載入位址、`TXT` 為 `T`，其餘為 `S`），所以 `RUN`、`BRUN` 都能用；但不模擬 ProDOS 本身（開機選單、`CAT`、`/VOLUME/` 路徑）。兩者都不是的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 ROM 常式、軟開關或 DOS 內部的程式（或機器碼），不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
+在提示字元下直接打 `OPEN`、`READ` 會印 `NOT DIRECT COMMAND`；`WRITE`、`APPEND` 與開新檔會印 `WRITE PROTECTED`。要從磁片開機，跟真機一樣：放入磁片後按 `RESET`（Ctrl-Open-Apple-Reset），畫面清空、磁碟機燈亮一下，接著執行磁片上的 `HELLO`（沒有 `HELLO` 的磁片會改為列出目錄）。在提示字元下打 `PR#6` 也一樣，只是不重新開機。磁碟機下方的 **⏏ EJECT** 可以退片，退片後再按 `RESET` 就回到 System Master。140 KB 的 ProDOS 磁片（1984 年才有，比這台機器晚一年）也讀得進來，當成 DOS 3.3 的磁片處理：檔案（子目錄裡的列成 `目錄/檔名`）用 DOS 的格式列出（`BAS` 顯示為 `A`、`INT` 為 `I`、`BIN` 為 `B` 並帶載入位址、`TXT` 為 `T`，其餘為 `S`），所以 `RUN`、`BRUN` 都能用；但不模擬 ProDOS 本身（開機選單、`CAT`、`/VOLUME/` 路徑）。兩者都不是的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 ROM 常式、軟開關或 DOS 內部的程式（或機器碼），不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
 
 ### 去哪裡找老程式
 
