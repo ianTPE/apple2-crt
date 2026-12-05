@@ -379,7 +379,8 @@ test("a random-access text file: OPEN with ,L and READ with ,R", async () => {
 test("text file errors as DOS gave them", async () => {
   const cases = [
     ["OPEN NOTES", "NOT DIRECT COMMAND"],
-    ['10 PRINT CHR$(4);"READ NOTES"', "FILE NOT OPEN"],
+    ['10 PRINT CHR$(4);"READ NOPE"', "FILE NOT FOUND"],       // READ opens a file, but can't make one
+    ['10 PRINT CHR$(4);"OPEN NOTES": PRINT CHR$(4);"APPEND NOTES"', "WRITE PROTECTED"],
     ['10 PRINT CHR$(4);"OPEN HELLO"', "FILE TYPE MISMATCH"],
     ['10 PRINT CHR$(4);"OPEN NEWFILE"', "WRITE PROTECTED"],
     ['10 D$ = CHR$(4): PRINT D$;"OPEN NOTES": PRINT D$;"WRITE NOTES"', "WRITE PROTECTED"],
@@ -388,4 +389,28 @@ test("text file errors as DOS gave them", async () => {
     const { text } = await drive(textDisk(), line.startsWith("10") ? ["NEW", line, "RUN"] : [line]);
     assert.match(text, new RegExp(`\\n\\n${message}$`), line);
   }
+});
+
+test("READ opens a file not yet open, and END OF DATA closes it", async () => {
+  // HELLO, WORLD is two answers: one INPUT gives ?EXTRA IGNORED, as Applesoft did
+  const { text } = await drive(textDisk(), [
+    "NEW", "10 D$ = CHR$(4): ONERR GOTO 40",
+    '20 PRINT D$;"READ NOTES"', "30 INPUT A$: GOTO 30",
+    '40 POKE 216,0: PRINT D$;"READ NOTES": INPUT A$,B$: PRINT D$: PRINT A$;B$', "RUN",
+  ]);
+  assert.match(text, /\]RUN\n\?EXTRA IGNORED\nHELLOWORLD$/);  // read again from the top
+});
+
+test("ONERR GOTO catches END OF DATA: PEEK(222) is 5 and the program goes on", async () => {
+  const { text } = await drive(textDisk(), [
+    "NEW",
+    '10 D$ = CHR$(4): N = 0',
+    "20 ONERR GOTO 100",
+    '30 PRINT D$;"OPEN NOTES"',
+    '40 PRINT D$;"READ NOTES"',
+    "50 INPUT L$: N = N + 1: GOTO 50",
+    '100 E = PEEK(222): PRINT D$;"CLOSE": PRINT "--- ";N;" LINES, ERROR CODE ";E',
+    "RUN",
+  ]);
+  assert.match(text, /\]RUN\n\?EXTRA IGNORED\n--- 3 LINES, ERROR CODE 5$/);
 });

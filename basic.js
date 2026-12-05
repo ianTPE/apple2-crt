@@ -476,8 +476,11 @@ export function createBasic({
   // OPEN NAME[,L] opens a T file of the disk in the drive (,L: random access,
   // records of L bytes); READ NAME[,R][,B] makes INPUT and GET take from it
   // until the next DOS command, with no prompt shown. A line ends in a return,
-  // a sequential file at its first zero, and reading past the end is END OF
-  // DATA. The drive is write-protected, so WRITE and APPEND can't be.
+  // a sequential file at its first zero, and reading past the end closes the
+  // file and is END OF DATA. As in DOS 3.3's COMRDWR, READ, WRITE and POSITION
+  // open a file that isn't open yet; only OPEN may make a new one (bit 0 of
+  // its CMDATTRB), so for the others a missing file is FILE NOT FOUND. The
+  // drive is write-protected: a new file, WRITE and APPEND can't be.
   let openFiles = new Map();     // name -> { data, at, record }
   let reading = null;            // the open file INPUT and GET read from
   const dosOptions = (parts) => {
@@ -489,19 +492,25 @@ export function createBasic({
     }
     return out;
   };
-  function openText(arg) {
+  function openText(arg, create = true) {
     const [rawName, ...rest] = arg.split(",");
     const name = rawName.trim(), options = dosOptions(rest);
     if (!name) fail("SYNTAX ERROR");
     const file = inserted ? insertedFile(name) : null;
-    if (!file) fail(inserted ? "WRITE PROTECTED" : DISK[name] || savedFiles()[name] ? "FILE TYPE MISMATCH" : "FILE NOT FOUND");
+    if (!file) {
+      if (!inserted && (DISK[name] || savedFiles()[name])) fail("FILE TYPE MISMATCH");
+      fail(inserted && create ? "WRITE PROTECTED" : "FILE NOT FOUND");
+    }
     if (file.type !== "T") fail("FILE TYPE MISMATCH");
-    openFiles.set(name, { data: file.data(), at: 0, record: options.L ?? 0 });
+    const open = { name, data: file.data(), at: 0, record: options.L ?? 0 };
+    openFiles.set(name, open);
+    return open;
   }
+  const openedFile = (arg) => openFiles.get(arg.split(",")[0].trim()) ?? openText(arg.split(",")[0], false);
   function readText(arg) {
-    const [rawName, ...rest] = arg.split(",");
-    const name = rawName.trim(), options = dosOptions(rest);
-    const file = openFiles.get(name) ?? fail("FILE NOT OPEN");
+    const [, ...rest] = arg.split(",");
+    const options = dosOptions(rest);
+    const file = openedFile(arg);
     if (file.record) file.at = (options.R ?? 0) * file.record + (options.B ?? 0);
     else if (options.B !== undefined) file.at = options.B;
     reading = file;
@@ -517,9 +526,15 @@ export function createBasic({
     if (f.at >= f.data.length || (!f.record && f.data[f.at] === 0)) return null;
     return String.fromCharCode(f.data[f.at++] & 0x7f);
   }
+  // Out of data: DOS closes the file first (READTEXT's CLOSEONE), then errs.
+  function endOfData() {
+    openFiles.delete(reading.name);
+    reading = null;
+    fail("END OF DATA");
+  }
   function fileLine() {
     let line = "", ch = fileChar();
-    if (ch === null) fail("END OF DATA");
+    if (ch === null) endOfData();
     for (; ch !== null && ch !== "\r"; ch = fileChar()) line += ch;
     return line;
   }
@@ -537,6 +552,7 @@ export function createBasic({
         const text = items[used++];
         if (targets[got.length].name.endsWith("$")) got.push(text);
         else if (NUMBER.test(text)) got.push(Number(text));
+        else if (onErrActive()) fail("REENTER");   // with ONERR, error 254 (RESPERR)
         else { write("?REENTER\n", false); got.length = 0; bad = true; break; }
       }
       if (!bad && got.length === targets.length && dialect !== "int" && (used < items.length || extra)) write("?EXTRA IGNORED\n", false);
@@ -694,6 +710,50 @@ export function createBasic({
   let paceAnchor = null;         // with pace: performance.now() when vtime was 0
 
   const isDosError = (message) => /^(FILE |DISK |WRITE |I\/O |SYNTAX ERROR$|END OF DATA$|NOT DIRECT COMMAND$)/.test(message);
+
+  // --- ONERR GOTO and RESUME (Applesoft) -----------------------------------------
+  // ONERR GOTO n sets ERRFLG ($D8) and skips the rest of its line. An error
+  // then goes to HANDLERR ($F2E9) instead of being printed: its code to
+  // ERRNUM ($DE, PEEK(222)), the line to ERRLIN ($DA/$DB), and on to line n,
+  // ERRFLG left set. RESUME runs the failed statement again, with the stack
+  // as it was. A typed line clears ERRFLG (RESTART's LSR), so does POKE
+  // 216,0. The codes are offsets into the ROM's message table; 254 is a bad
+  // INPUT answer (RESPERR) and 255 Ctrl-C (ISCNTC). A DOS error comes with
+  // DOS's own number (its ERRHNDLR, which resets READ first).
+  const ERROR_CODES = {
+    "NEXT WITHOUT FOR": 0, SYNTAX: 16, "RETURN WITHOUT GOSUB": 22, "OUT OF DATA": 42, "ILLEGAL QUANTITY": 53,
+    OVERFLOW: 69, "OUT OF MEMORY": 77, "UNDEF'D STATEMENT": 90, "BAD SUBSCRIPT": 107, "REDIM'D ARRAY": 120,
+    "DIVISION BY ZERO": 133, "ILLEGAL DIRECT": 149, "TYPE MISMATCH": 163, "STRING TOO LONG": 176,
+    "FORMULA TOO COMPLEX": 191, "CAN'T CONTINUE": 210, "UNDEF'D FUNCTION": 224, REENTER: 254,
+    "LANGUAGE NOT AVAILABLE": 1, "RANGE ERROR": 2, "WRITE PROTECTED": 4, "END OF DATA": 5, "FILE NOT FOUND": 6,
+    "VOLUME MISMATCH": 7, "I/O ERROR": 8, "DISK FULL": 9, "FILE LOCKED": 10, "SYNTAX ERROR": 11,
+    "NO BUFFERS AVAILABLE": 12, "FILE TYPE MISMATCH": 13, "PROGRAM TOO LARGE": 14, "NOT DIRECT COMMAND": 15,
+  };
+  let onErrLine = 0;
+  let resumeAt = null;        // the statement that failed, and the stack then
+  let statementAt = null;     // the statement being run
+  const onErrActive = () => dialect !== "int" && (ram[0xd8] & 0x80) !== 0;
+  // True if ONERR took the error; the program goes on at its line.
+  function trapError(code) {
+    if (!onErrActive() || code === undefined || machine) return false;
+    ram[0xde] = code;
+    const line = current ?? 0xffff;
+    ram[0xda] = line & 255; ram[0xdb] = line >> 8;
+    resumeAt = { ...statementAt, line: current, loops: loops.slice(), calls: calls.slice() };
+    reading = null;
+    pendingOut = [];
+    mode = "running";
+    try {
+      jump(onErrLine);
+    } catch (e) {
+      if (!(e instanceof BasicError)) throw e;
+      stop(errorLine(e.message, current));     // the ROM would go round for ever
+      return true;
+    }
+    schedule();
+    return true;
+  }
+  const trapMessage = (message) => trapError(ERROR_CODES[message]);
   function formatError(message, lineNo = null) {
     if (isDosError(message)) return `\n${message}`;
     // Integer BASIC: "*** SYNTAX ERR", and in a program "STOPPED AT 10" on
@@ -790,6 +850,7 @@ export function createBasic({
         if (pc.si >= line.statements.length) { pc = { li: pc.li + 1, si: 0 }; continue; }
         current = line.n;
         const statement = line.statements[pc.si];
+        statementAt = { code, li: pc.li, si: pc.si };
         pc = { li: pc.li, si: pc.si + 1 };
         // REM and DATA hold free text, which needn't be BASIC.
         if (/^(REM|DATA)/.test(statement)) continue;
@@ -803,8 +864,10 @@ export function createBasic({
     } catch (caught) {
       const e = asBasicError(caught);
       if (!(e instanceof BasicError)) throw e;
-      freshLine();
-      stop(errorLine(e.message, current));
+      if (!trapMessage(e.message)) {
+        freshLine();
+        stop(errorLine(e.message, current));
+      }
     }
     let wait = flushClicks();
     if (pace) wait = Math.max(wait, vtime - (performance.now() - paceAnchor));
@@ -1003,7 +1066,8 @@ export function createBasic({
     "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT", "HGR", "HGR2", "HCOLOR", "HPLOT", "POKE",
     "DRAW", "XDRAW", "ROT", "SCALE",
     "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW", "LIST"]);
-  const isKeyword = (word) => KEYWORDS.has(word);
+  const APPLESOFT_ONLY = new Set(["ONERR", "RESUME"]);
+  const isKeyword = (word) => KEYWORDS.has(word) || (dialect !== "int" && APPLESOFT_ONLY.has(word));
   // Applesoft finds its keywords anywhere; Integer BASIC's lines go as typed.
   const crunch = (text) => (dialect === "int" ? text : crunchApplesoft(text));
 
@@ -1424,10 +1488,25 @@ export function createBasic({
       case "GET": {
         getTarget = p.target();
         end(p);
-        if (reading) { const ch = fileChar() ?? fail("END OF DATA"); setGet(ch); return; }
+        if (reading) { const ch = fileChar() ?? endOfData(); setGet(ch); return; }
         // A key already in the latch is taken at once.
         if (kbd & 0x80) { const ch = String.fromCharCode(kbd & 0x7f); kbd &= 0x7f; setGet(ch); return; }
         mode = "get";
+        return;
+      }
+      case "ONERR": {
+        p.need("GOTO");
+        const t = p.token();
+        onErrLine = t && t.type === "num" ? t.value : 0;
+        ram[0xd8] = (ram[0xd8] >> 1) | 0x80;           // SEC, ROR ERRFLG
+        pc = { li: pc.li + 1, si: 0 };                 // REMN: the rest of the line is skipped
+        return;
+      }
+      case "RESUME": {
+        end(p);
+        if (!resumeAt) return;
+        code = resumeAt.code; pc = { li: resumeAt.li, si: resumeAt.si }; current = resumeAt.line;
+        loops = resumeAt.loops.slice(); calls = resumeAt.calls.slice();
         return;
       }
       case "LET": case null: break;
@@ -1885,8 +1964,8 @@ export function createBasic({
         echoDos();
         if (verb === "OPEN") openText(arg);
         else if (verb === "READ") readText(arg);
-        else if (verb === "POSITION") openFiles.get(arg.split(",")[0].trim()) ?? fail("FILE NOT OPEN");
-        else { openFiles.get(arg.split(",")[0].trim()) ?? fail("FILE NOT OPEN"); writeProtect(); }
+        else if (verb === "POSITION") openedFile(arg);
+        else { openedFile(arg); writeProtect(); }
         return true;
       // BRUN: BLOAD, then JMP to it. From a program (PRINT CHR$(4)"BRUN ...") its
       // RTS goes on with the program, as a CALL's does; typed, back to the prompt.
@@ -1960,6 +2039,7 @@ export function createBasic({
     if (mode === "get") return key(typed[0] ?? "\r");
     if (monitor) return monitorLine(line);
     write(promptChar() + line + "\n", false);       // the echo is normal; INVFLG is left alone
+    ram[0xd8] >>= 1;                                 // RESTART: LSR ERRFLG, ONERR off
     const trimmed = line.trim();
     if (!trimmed) return update();
     const edit = /^(\d+)\s*(.*)$/.exec(trimmed);
@@ -2126,6 +2206,7 @@ export function createBasic({
       if (inputTargets[inputGot.length].name.endsWith("$")) inputGot.push(text);
       else if (NUMBER.test(text)) inputGot.push(Number(text));
       else {
+        if (onErrActive()) { inputGot = []; inputPrompt = inputFirstPrompt; trapError(ERROR_CODES.REENTER); update(); return; }
         write("?REENTER\n", false);
         inputGot = []; inputPrompt = inputFirstPrompt;
         update();
@@ -2141,6 +2222,7 @@ export function createBasic({
       inputTargets.forEach((into, k) => into.set(parsed[k]));
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
+      if (trapMessage(e.message)) { update(); return; }
       stop(errorLine(e.message, current));
       update();
       return;
@@ -2164,6 +2246,7 @@ export function createBasic({
       setGet(ch);
     } catch (e) {
       if (!(e instanceof BasicError)) throw e;
+      if (trapMessage(e.message)) { update(); return; }
       stop(errorLine(e.message, current));
       update();
       return;
@@ -2175,6 +2258,7 @@ export function createBasic({
     if (monitor && mode !== "ready") { stop(); update(); return; }        // stops code run with G
     if (monitor) { write("*\n", "0"); monitor = false; update(); return; } // Ctrl-C, Return: back to BASIC
     if (mode === "ready") return;
+    if (mode === "running" && trapError(255)) { update(); return; }   // ISCNTC: Ctrl-C is error 255 under ONERR
     breakBell();
     stop(breakLine());
     update();

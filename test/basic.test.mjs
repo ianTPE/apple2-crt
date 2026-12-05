@@ -757,3 +757,39 @@ test("LIST 10,30 is LIST 10-30, and LIST is a statement that goes on", async () 
   const int = await session(["INT", "NEW", "10 PRINT 1", "20 LIST 10,10", "RUN"]);
   assert.match(int.text, />RUN\n1\n10 PRINT 1$/);
 });
+
+test("Applesoft ONERR GOTO: the ROM's error codes in PEEK(222), the line in 218/219, RESUME", async () => {
+  const { text } = await session(["NEW", 
+    "10 ONERR GOTO 100: PRINT \"SKIPPED\"",
+    "20 X = 1 / D",
+    "30 PRINT \"BACK\";X: A(11) = 1",
+    "40 PRINT \"DONE\": END",
+    "100 E = PEEK(222): PRINT E;\" IN \";PEEK(218) + 256 * PEEK(219)",
+    "110 IF E = 133 THEN D = 4: RESUME",
+    "120 GOTO 40", "RUN",
+  ]);
+  assert.match(text, /\]RUN\n133 IN 20\nBACK\.25\n107 IN 30\nDONE$/);
+  assert.doesNotMatch(text, /\nSKIPPED|ERROR/);
+});
+
+test("ONERR: POKE 216,0 turns it off, a typed line turns it off, and a bad INPUT answer is 254", async () => {
+  const off = await session(["NEW", "10 ONERR GOTO 100", "20 POKE 216,0: X = 1 / 0", "100 PRINT \"CAUGHT\"", "RUN"]);
+  assert.match(off.text, /\?DIVISION BY ZERO ERROR IN 20/);
+  const typed = await session(["NEW", "10 ONERR GOTO 100", "20 END", "100 PRINT \"CAUGHT\"", "RUN", "X = 1 / 0"]);
+  assert.match(typed.text, /\]X = 1 \/ 0\n\?DIVISION BY ZERO ERROR$/);
+  assert.doesNotMatch(typed.text, /\nCAUGHT/);
+  const input = await session(["NEW", "10 ONERR GOTO 100", "20 INPUT N", "30 END", "100 PRINT \"CODE \";PEEK(222)", "RUN", "ABC"]);
+  assert.match(input.text, /CODE 254/);
+  assert.doesNotMatch(input.text, /REENTER/);
+});
+
+test("ONERR: Ctrl-C while the program runs is error 255", async () => {
+  const b = createBasic({});
+  for (const l of ["NEW", "10 ONERR GOTO 100", "20 GOTO 20", '100 PRINT "CODE ";PEEK(222)', "RUN"]) b.submit(l);
+  await new Promise((r) => setTimeout(r, 20));
+  b.interrupt();
+  await settle(b);
+  assert.match(b.screen().text, /\]RUN\nCODE 255/);
+  assert.equal(b.mode, "ready");
+  assert.doesNotMatch(b.screen().text, /BREAK/);
+});

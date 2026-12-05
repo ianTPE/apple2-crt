@@ -89,7 +89,7 @@ python3 -m http.server 8000     # 或 npm start
 
 ### 支援的 BASIC 語法
 
-- **敘述：** `PRINT`（`;`、`,`、`TAB()`、`SPC()`）、`INPUT`、`GET`、`LET`、`IF … THEN`、`GOTO`、`GOSUB` / `RETURN`、`ON … GOTO` / `ON … GOSUB`、`FOR … TO … STEP` / `NEXT`、`END`、`STOP`、`REM`、`DIM`（未宣告陣列預設各維度 `0..10`）、`READ` / `DATA` / `RESTORE`、`DEF FN`、`HOME`、`VTAB`、`HTAB`、`INVERSE`、`FLASH`、`NORMAL`、`TEXT`、`GR`、`COLOR=`、`PLOT`、`HLIN … AT`、`VLIN … AT`、`HGR`、`HGR2`、`HCOLOR=`、`HPLOT … TO`、`DRAW … AT`、`XDRAW … AT`、`ROT=`、`SCALE=`、`SPEED=`、`POKE`、`CALL`、`CLEAR`。
+- **敘述：** `PRINT`（`;`、`,`、`TAB()`、`SPC()`）、`INPUT`、`GET`、`LET`、`IF … THEN`、`GOTO`、`GOSUB` / `RETURN`、`ON … GOTO` / `ON … GOSUB`、`FOR … TO … STEP` / `NEXT`、`END`、`STOP`、`REM`、`DIM`（未宣告陣列預設各維度 `0..10`）、`READ` / `DATA` / `RESTORE`、`DEF FN`、`HOME`、`VTAB`、`HTAB`、`INVERSE`、`FLASH`、`NORMAL`、`TEXT`、`GR`、`COLOR=`、`PLOT`、`HLIN … AT`、`VLIN … AT`、`HGR`、`HGR2`、`HCOLOR=`、`HPLOT … TO`、`DRAW … AT`、`XDRAW … AT`、`ROT=`、`SCALE=`、`SPEED=`、`POKE`、`CALL`、`CLEAR`、`ONERR GOTO` / `RESUME`（照 ROM 的 HANDLERR：錯誤碼在 `PEEK(222)`，出錯的行號是 `PEEK(218) + 256 * PEEK(219)`；`POKE 216,0` 或在提示字元下輸入一行即取消；`INPUT` 輸入不符是 254、Ctrl-C 是 255，DOS 錯誤則是 DOS 的錯誤碼，例如 `END OF DATA` 是 5）。
 - **型別與運算子：** 浮點數（最多 9 位有效數字、省略前導零）、16 位元整數（`INT` 模式下 `-32767..32767`）、字串（`A$`）、多維數值與字串陣列、`AND`、`OR`、`NOT`、`^`、`MOD`、`=`、`<>`、`<`、`>`、`<=`、`>=`。
 - **函數：** `RND`、`INT`、`ABS`、`SGN`、`SQR`、`SIN`、`COS`、`TAN`、`ATN`、`LOG`、`EXP`、`LEN`、`VAL`、`ASC`、`STR$`、`CHR$`、`LEFT$`、`RIGHT$`、`MID$`、`POS`、`FRE`、`SCRN`、`PEEK`、`PDL`。
 - **BASIC 直接處理的 `CALL` 位址：** `CALL -936` 清空畫面（同 `HOME`）；`CALL -958` 清除游標以下畫面；`CALL -868` 清除游標至該列結尾；`CALL -198`（及 `CHR$(7)`）觸發喇叭嗶聲；`CALL 62450` 清空目前高解析度頁；`CALL 62454` 以目前的 `HCOLOR=` 填滿高解析度頁；`CALL -151` 進入 System Monitor（`*`）。`CALL` 其他位址則直接啟動 6502 執行該處機器碼。
@@ -161,7 +161,7 @@ python3 -m http.server 8000     # 或 npm start
 
 ### 真的磁片映像檔
 
-把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並照兩種 BASIC 的 `LIST` 還原方式，把 Applesoft（`A`）和 Integer BASIC（`I`）檔從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用，並自動切換到該檔的 BASIC。`BLOAD NAME` 把 `B` 檔的內容放到它當初存檔的位址（可用 `,A$2000`、`,L$100` 指定位址和長度），`BRUN NAME` 載入後直接跳過去執行：直接打的話，機器碼 `RTS` 後回到提示字元；從程式裡（`PRINT CHR$(4);"BRUN NAME"`）執行的話，程式會接著跑下去。磁片是防寫的（`SAVE`、`BSAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`T` 檔照 DOS 的方式由程式讀取：`OPEN NAME`（加 `,L` 為隨機存取）與 `READ NAME`（可加 `,R`、`,B`）之後，`INPUT` 和 `GET` 改從檔案讀，直到下一個 DOS 指令為止（單獨一行 `PRINT D$` 即可結束）；讀過檔尾會印 `END OF DATA`。想看磁片上的 `README` 這類文字檔，可以打：
+把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並照兩種 BASIC 的 `LIST` 還原方式，把 Applesoft（`A`）和 Integer BASIC（`I`）檔從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用，並自動切換到該檔的 BASIC。`BLOAD NAME` 把 `B` 檔的內容放到它當初存檔的位址（可用 `,A$2000`、`,L$100` 指定位址和長度），`BRUN NAME` 載入後直接跳過去執行：直接打的話，機器碼 `RTS` 後回到提示字元；從程式裡（`PRINT CHR$(4);"BRUN NAME"`）執行的話，程式會接著跑下去。磁片是防寫的（`SAVE`、`BSAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`T` 檔照 DOS 的方式由程式讀取：`OPEN NAME`（加 `,L` 為隨機存取）與 `READ NAME`（可加 `,R`、`,B`）之後，`INPUT` 和 `GET` 改從檔案讀，直到下一個 DOS 指令為止（單獨一行 `PRINT D$` 即可結束）；讀過檔尾會關閉檔案並印 `END OF DATA`（`ONERR GOTO` 收到的錯誤碼是 5）。跟 DOS 3.3 一樣，`READ` 遇到還沒開的檔案會自己開。想看磁片上的 `README` 這類文字檔，可以打：
 
 ```
 ]10 D$ = CHR$(4): PRINT D$;"OPEN README": PRINT D$;"READ README"
