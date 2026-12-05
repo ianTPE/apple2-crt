@@ -175,7 +175,7 @@ python3 -m http.server 8000     # 或 npm start
 
 - **瀏覽器支援：** 依賴 `html-in-canvas` + WebGPU（Chrome 158+ / Edge），Firefox 與 Safari 目前無法顯示畫面。
 - **不含原廠 ROM：** 讀取 `$D000–$FFFF` 除硬體向量、`$FBC0` 與 IIe 識別位元組（`$FBB3 = 6`）外皆回傳 `0`，寫入 ROM 會被忽略。依賴 Applesoft 內部變數表或零頁結構的副程式（如 `USR`、`CALL` 傳參）、卡帶介面與其餘未列出的 ROM 位址均未實作。
-- **BASIC 程式未以 token 形式存入 RAM：** 程式行與變數存在 JS 結構中而非 `$0800+`，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。
+- **BASIC 程式是從 JS 結構執行，不是從 RAM 裡的 token：** 程式行與變數存在 JS 結構中，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。不過從磁片映像載入的程式，其位元組也會放到 ROM 原本放的位置（Applesoft 在 `$801`，Integer BASIC 在 `HIMEM` `$9600` 正下方），並設好指標（`TXTTAB`/`PRGEND`、`PP`/`HIMEM`），所以會 `PEEK` 自己內容的程式（例如把機器碼藏在程式裡）找得到；`INT` 與 `FP` 也會把 `HIMEM` 設在 DOS 下方的 `$9600`。
 - **6502 簡化部分：** 未公開（undocumented）opcode 一律視為 1 位元組、2 週期的 `NOP`；未模擬硬體 IRQ/NMI 中斷線與掃描線週期級別的 beam racing（畫面中段切換軟開關）。
 - **僅模擬單色綠幕：** 只模擬綠色磷光的 Monitor II，未實作彩色 NTSC 複合訊號的色偏條紋（artifact color）。
 - **高階磁片模擬：** 磁片映像只讀出其中的檔案（見上文），不是逐磁區執行：不支援 `.woz`、無 `$B7B5` RWTS 介面、無法 `BSAVE` 到內建磁片、無 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。

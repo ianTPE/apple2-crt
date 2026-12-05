@@ -243,3 +243,40 @@ test("the built-in disk has no B files to BLOAD", async () => {
   for (const line of ["BLOAD GUESS", "BLOAD NOPE", "BRUN GUESS"]) b.submit(line);
   assert.match(text, /\]BLOAD GUESS\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BRUN GUESS\n\nFILE TYPE MISMATCH/);
 });
+
+test("a loaded Integer program sits below HIMEM ($9600) with PP pointing at it, as Journey needs", async () => {
+  // Like Journey: machine code kept in the program (here in a REM line), found
+  // from PP, moved to $300 with the Monitor's MOVE (CALL -468), then run.
+  const code = [0xa9, 0xc8, 0x20, 0xed, 0xfd, 0xa9, 0xc9, 0x20, 0xed, 0xfd, 0x60];   // prints HI
+  const poke = (a, v) => [0x64, ...num(a), 0x65, ...num(v), 0x03];
+  const build = (pp) => {
+    const a1 = pp + 4, a2 = a1 + code.length - 1;
+    return integerFile([
+      intLine(5, [0x5d, ...code]),
+      intLine(10, [...poke(60, a1 & 255), ...poke(61, a1 >> 8), ...poke(62, a2 & 255), ...poke(63, a2 >> 8),
+        ...poke(66, 0), ...poke(67, 3), 0x4d, 0x36, ...num(468), 0x03, 0x4d, ...num(768)]),
+    ]);
+  };
+  const length = build(0).length - 2;
+  const pp = 0x9600 - length;
+  const disk = buildDisk([{ name: "JOURNEY", type: "I", bytes: build(pp) }]);
+  const { text } = await drive(disk, ["RUN JOURNEY", "PRINT PEEK(202)", "PRINT PEEK(203)", "PRINT PEEK(76)", "PRINT PEEK(77)"]);
+  assert.match(text, /\]RUN JOURNEY\nHI\n>/);
+  assert.match(text, new RegExp(`PEEK\\(202\\)\\n${pp & 255}\\n>PRINT PEEK\\(203\\)\\n${pp >> 8}\\n>PRINT PEEK\\(76\\)\\n0\\n>PRINT PEEK\\(77\\)\\n150$`));
+});
+
+test("a loaded Applesoft program sits at $801, with TXTTAB, its end and HIMEM set", async () => {
+  const file = applesoftFile(GAME);
+  const length = file[0] | (file[1] << 8);
+  const disk = buildDisk([{ name: "GAME", type: "A", bytes: file }]);
+  const { text } = await drive(disk, ["LOAD GAME",
+    "PRINT PEEK(103) + 256 * PEEK(104); PEEK(175) + 256 * PEEK(176); PEEK(115) + 256 * PEEK(116)",
+    "PRINT PEEK(2049); PEEK(2050); PEEK(2051)"]);
+  assert.match(text, new RegExp(`\\n2049${2049 + length}38400\\n`));
+  assert.match(text, new RegExp(`\\n${file[2]}${file[3]}${file[4]}$`));
+});
+
+test("INT and FP set HIMEM to $9600, below DOS", async () => {
+  const { text } = await drive(sampleDisk(), ["INT", "PRINT PEEK(77)", "FP", "PRINT PEEK(116)"]);
+  assert.match(text, />PRINT PEEK\(77\)\n150\n>FP\n\]PRINT PEEK\(116\)\n150$/);
+});

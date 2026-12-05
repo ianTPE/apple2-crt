@@ -436,6 +436,31 @@ export function createBasic({
   let inserted = null;           // { volume, files } from readDisk
   const insertedFile = (name) => inserted.files.find((f) => f.name === name);
   const writeProtect = () => { if (inserted) fail("WRITE PROTECTED"); };
+  // The BASIC's pointers into memory, and the program's bytes where the ROM kept
+  // them, for programs that PEEK their own code (Journey finds machine code
+  // after its lines from PP, and moves it to $300). DOS 3.3 sets HIMEM below
+  // itself, at $9600. Integer BASIC: the program runs down from HIMEM, PP
+  // ($CA) to HIMEM ($4C), LOMEM ($4A) at $800. Applesoft: from $801 (TXTTAB,
+  // $67) to the end (VARTAB $69, PRGEND $AF), HIMEM at $73. The program run
+  // is still the one in this interpreter; POKEs into these bytes don't change it.
+  const DOS_HIMEM = 0x9600;
+  function placeProgram(kind, image = new Uint8Array(0)) {
+    const put16 = (a, v) => { ram[a] = v & 255; ram[a + 1] = (v >> 8) & 255; };
+    if (kind === "int") {
+      const pp = DOS_HIMEM - image.length;
+      ram.set(image, pp);
+      put16(0x4a, 0x800); put16(0xcc, 0x800); put16(0x4c, DOS_HIMEM); put16(0xca, pp);
+    } else {
+      const bytes = image.length ? image : new Uint8Array(2);  // an empty program: its 0 0 link
+      ram[0x800] = 0;
+      ram.set(bytes, 0x801);
+      const end = 0x801 + bytes.length;
+      put16(0x67, 0x801);
+      for (const a of [0x69, 0x6b, 0x6d, 0xaf]) put16(a, end);
+      put16(0x73, DOS_HIMEM); put16(0x6f, DOS_HIMEM);
+    }
+    gfxVersion++;
+  }
   function loadInserted(name) {
     const file = insertedFile(name) ?? fail("FILE NOT FOUND");
     if (file.type !== "A" && file.type !== "I") fail("FILE TYPE MISMATCH");
@@ -444,6 +469,8 @@ export function createBasic({
     variables = new Map();
     program.clear();
     for (const [n, text] of lines) program.set(n, text);
+    const data = file.data(), length = data[0] | (data[1] << 8);
+    placeProgram(dialect, data.subarray(2, 2 + length));
   }
   // BLOAD NAME[,A$2000][,L$100]: a B file's bytes into memory, at the address
   // its first two bytes give (or A), as many as the next two say (or L).
@@ -486,6 +513,7 @@ export function createBasic({
       : savedFiles()[name];
     if (!entry) fail("FILE NOT FOUND");
     dialect = entry.type === "I" ? "int" : "fp";
+    placeProgram(dialect);
     variables = new Map();
     program.clear();
     for (const row of entry.program.trim().split("\n")) {
@@ -1753,6 +1781,7 @@ export function createBasic({
       case "INT": case "FP":
         echoDos();
         dialect = verb === "INT" ? "int" : "fp"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
+        placeProgram(dialect);
         if (mode === "running") stop();
         return true;
       // DOS commands that need nothing doing here: no files are ever open, one
@@ -2068,6 +2097,7 @@ export function createBasic({
     ram.fill(0); ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
+    placeProgram("fp");
     speed = 255;
     volume = 254;
     monCommands = false;
