@@ -161,7 +161,7 @@ python3 -m http.server 8000     # 或 npm start
 
 ### 真的磁片映像檔
 
-把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並照兩種 BASIC 的 `LIST` 還原方式，把 Applesoft（`A`）和 Integer BASIC（`I`）檔從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用，並自動切換到該檔的 BASIC。磁片是防寫的（`SAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`B` 與 `T` 檔會印 `FILE TYPE MISMATCH`（還沒有 `BLOAD`）。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。不是 140 KB DOS 3.3 映像的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 `CALL`、`POKE` 或載入機器碼的程式，不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
+把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並照兩種 BASIC 的 `LIST` 還原方式，把 Applesoft（`A`）和 Integer BASIC（`I`）檔從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用，並自動切換到該檔的 BASIC。`BLOAD NAME` 把 `B` 檔的內容放到它當初存檔的位址（可用 `,A$2000`、`,L$100` 指定位址和長度），`BRUN NAME` 載入後直接跳過去執行：直接打的話，機器碼 `RTS` 後回到提示字元；從程式裡（`PRINT CHR$(4);"BRUN NAME"`）執行的話，程式會接著跑下去。磁片是防寫的（`SAVE`、`BSAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`T` 檔會印 `FILE TYPE MISMATCH`（還不支援文字檔）。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。不是 140 KB DOS 3.3 映像的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 ROM 常式、軟開關或 DOS 內部的程式（或機器碼），不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
 
 ## 為什麼鎖定在 1983 年
 
@@ -178,7 +178,7 @@ python3 -m http.server 8000     # 或 npm start
 - **BASIC 程式未以 token 形式存入 RAM：** 程式行與變數存在 JS 結構中而非 `$0800+`，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。
 - **6502 簡化部分：** 未公開（undocumented）opcode 一律視為 1 位元組、2 週期的 `NOP`；未模擬硬體 IRQ/NMI 中斷線與掃描線週期級別的 beam racing（畫面中段切換軟開關）。
 - **僅模擬單色綠幕：** 只模擬綠色磷光的 Monitor II，未實作彩色 NTSC 複合訊號的色偏條紋（artifact color）。
-- **高階磁片模擬：** 磁片映像只讀出其中的檔案（見上文），不是逐磁區執行：不支援 `.woz`、無 `$B7B5` RWTS 介面、無 `BLOAD` / `BSAVE` / `BRUN` 與 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。
+- **高階磁片模擬：** 磁片映像只讀出其中的檔案（見上文），不是逐磁區執行：不支援 `.woz`、無 `$B7B5` RWTS 介面、無法 `BSAVE` 到內建磁片、無 DOS 文字檔讀寫（`OPEN` / `READ` / `WRITE`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。
 - **觸控點擊投影誤差：** `updateElementGeometry()` 只接受單一投影矩陣；滑鼠與觸控筆懸停時會即時追蹤曲面切平面（誤差小於 1 px），手指觸控因無事前懸停，第一次點擊改用面板平均鼓起深度平面（`4/9` 拱高：正面誤差最多約 10 表單像素，最斜視角約 25 像素）。
 - **Web Audio 自動播放限制：** 瀏覽器在首次點擊或按鍵前會靜音音訊，因此剛打開網頁的第一次開機不會出聲；點 `RESET`、按螢幕電源鍵或輸入 `PR#6` 即可聽見開機嗶聲與軟碟機步進聲。
 

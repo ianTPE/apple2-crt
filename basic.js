@@ -445,6 +445,35 @@ export function createBasic({
     program.clear();
     for (const [n, text] of lines) program.set(n, text);
   }
+  // BLOAD NAME[,A$2000][,L$100]: a B file's bytes into memory, at the address
+  // its first two bytes give (or A), as many as the next two say (or L).
+  // Returns the address. The built-in disk holds no B files.
+  function bload(arg) {
+    const [rawName, ...options] = arg.split(",");
+    const name = rawName.trim();
+    if (!name) fail("SYNTAX");
+    const given = {};
+    for (const option of options) {
+      const m = /^\s*([ALSDV])\s*(\$[0-9A-F]{1,4}|\d{1,5})\s*$/.exec(option);
+      if (!m) fail("SYNTAX");
+      const v = m[2][0] === "$" ? parseInt(m[2].slice(1), 16) : Number(m[2]);
+      if (v > 65535) fail("SYNTAX");
+      given[m[1]] = v;
+    }
+    if (!inserted) fail(DISK[name] || savedFiles()[name] ? "FILE TYPE MISMATCH" : "FILE NOT FOUND");
+    const file = insertedFile(name) ?? fail("FILE NOT FOUND");
+    if (file.type !== "B") fail("FILE TYPE MISMATCH");
+    const data = file.data();
+    const at = given.A ?? (data[0] | (data[1] << 8));
+    const length = Math.min(given.L ?? (data[2] | (data[3] << 8)), Math.max(0, data.length - 4), 0x10000 - at);
+    for (let k = 0; k < length; k++) {
+      const a = at + k, v = data[4 + k];
+      if (a >= 0xc000) break;                                // I/O and ROM: not RAM
+      if (a === 36 || a === 37) writeMemory(a, v); else ram[a] = v;
+    }
+    gfxVersion++;
+    return at;
+  }
   function loadFile(rawName) {
     // DOS's ,S6 ,D1 ,V254 after a name choose the slot, drive and volume: one drive here.
     const name = rawName.replace(/(\s*,\s*[SDV]\d+)+\s*$/, "").trim();
@@ -1410,7 +1439,7 @@ export function createBasic({
   function leaveMachineCode() {
     const from = machine?.from;
     machine = null;
-    if (from === "monitor") { mode = "ready"; freshLine(); }
+    if (from === "monitor" || from === "dos") { mode = "ready"; freshLine(); }
   }
   // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
   function toMonitor() { stop(); monitor = true; }
@@ -1700,6 +1729,19 @@ export function createBasic({
         else { if (arg) loadFile(arg); start(); }
         return true;
       case "LOAD": if (!arg) fail("SYNTAX"); echoDos(); loadFile(arg); return true;
+      case "BLOAD": if (!arg) fail("SYNTAX"); echoDos(); bload(arg); return true;
+      // BRUN: BLOAD, then JMP to it. From a program (PRINT CHR$(4)"BRUN ...") its
+      // RTS goes on with the program, as a CALL's does; typed, back to the prompt.
+      case "BRUN": {
+        if (!arg) fail("SYNTAX");
+        echoDos();
+        const at = bload(arg);
+        if (mode === "running") { startMachineCode(at, "basic"); return true; }
+        startMachineCode(at, "dos");
+        slice();
+        return true;
+      }
+      case "BSAVE": if (!inserted) return false; echoDos(); writeProtect(); return true;
       case "SAVE": if (!arg) fail("SYNTAX"); echoDos(); saveFile(arg); return true;
       case "DELETE": if (!arg) fail("SYNTAX"); echoDos(); deleteFile(arg); return true;
       case "LOCK": if (!arg) fail("SYNTAX"); echoDos(); lockFile(arg, true); return true;

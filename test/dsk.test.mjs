@@ -200,3 +200,40 @@ test("an Integer BASIC file on a disk: CATALOG shows I, RUN switches to Integer 
   assert.match(text, /\]RUN INTPROG\nHI THERE\n5\nBIG\nOK\n>LIST 20\n20 X1 = 5: PRINT X1$/);
   assert.equal(b.dialect, "int");
 });
+
+// LDA #"H" JSR COUT LDA #"I" JSR COUT RTS, to load at $300.
+const CODE = [0xa9, 0xc8, 0x20, 0xed, 0xfd, 0xa9, 0xc9, 0x20, 0xed, 0xfd, 0x60];
+const codeDisk = () => buildDisk([
+  { name: "PICTURE", type: "B", bytes: [0, 0x20, 4, 0, 1, 2, 3, 4] },
+  { name: "CODE", type: "B", bytes: [0, 3, CODE.length, 0, ...CODE] },
+  { name: "HELLO", type: "A", bytes: applesoftFile(HELLO) },
+]);
+
+test("BLOAD puts a B file's bytes where it says, or at ,A for ,L bytes", async () => {
+  const { text } = await drive(codeDisk(), [
+    "BLOAD PICTURE", "PRINT PEEK(8192); PEEK(8193); PEEK(8194); PEEK(8195)",
+    "BLOAD PICTURE,A$300,L2,S6,D1", "PRINT PEEK(768); PEEK(769); PEEK(770)",
+    "BLOAD PICTURE,A800", "PRINT PEEK(803)",
+    "BLOAD HELLO", "BLOAD NOPE", "BLOAD PICTURE,X1", "BSAVE PICTURE,A$2000,L4",
+  ]);
+  assert.match(text, /\]PRINT PEEK\(8192\); PEEK\(8193\); PEEK\(8194\); PEEK\(8195\)\n1234\n/);
+  assert.match(text, /\]PRINT PEEK\(768\); PEEK\(769\); PEEK\(770\)\n120\n/);
+  assert.match(text, /\]PRINT PEEK\(803\)\n4\n/);
+  assert.match(text, /\]BLOAD HELLO\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BLOAD PICTURE,X1\n\?SYNTAX ERROR\n\]BSAVE PICTURE,A\$2000,L4\n\nWRITE PROTECTED$/);
+});
+
+test("BRUN runs the code it loads: typed, back to the prompt; from a program, on with the program", async () => {
+  const typed = await drive(codeDisk(), ["BRUN CODE", "PRINT 7"]);
+  assert.match(typed.text, /\]BRUN CODE\nHI\n\]PRINT 7\n7$/);
+  // DOS takes the PRINT's return for itself, so AFTER follows HI on its row.
+  const run = await drive(codeDisk(), ["NEW", '10 PRINT CHR$(4);"BRUN CODE"', '20 PRINT "AFTER"', "RUN"]);
+  assert.match(run.text, /\]RUN\nHIAFTER$/);
+  assert.equal(run.b.mode, "ready");
+});
+
+test("the built-in disk has no B files to BLOAD", async () => {
+  let text = "";
+  const b = createBasic({ log: (ch) => { text += ch; } });
+  for (const line of ["BLOAD GUESS", "BLOAD NOPE", "BRUN GUESS"]) b.submit(line);
+  assert.match(text, /\]BLOAD GUESS\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BRUN GUESS\n\nFILE TYPE MISMATCH/);
+});
