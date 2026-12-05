@@ -472,6 +472,78 @@ export function createBasic({
     const data = file.data(), length = data[0] | (data[1] << 8);
     placeProgram(dialect, data.subarray(2, 2 + length));
   }
+  // --- DOS text files: OPEN, READ, CLOSE -------------------------------------------
+  // OPEN NAME[,L] opens a T file of the disk in the drive (,L: random access,
+  // records of L bytes); READ NAME[,R][,B] makes INPUT and GET take from it
+  // until the next DOS command, with no prompt shown. A line ends in a return,
+  // a sequential file at its first zero, and reading past the end is END OF
+  // DATA. The drive is write-protected, so WRITE and APPEND can't be.
+  let openFiles = new Map();     // name -> { data, at, record }
+  let reading = null;            // the open file INPUT and GET read from
+  const dosOptions = (parts) => {
+    const out = {};
+    for (const part of parts) {
+      const m = /^\s*([LRBSDV])\s*(\d{1,5})\s*$/.exec(part);
+      if (!m) fail("SYNTAX ERROR");
+      out[m[1]] = Number(m[2]);
+    }
+    return out;
+  };
+  function openText(arg) {
+    const [rawName, ...rest] = arg.split(",");
+    const name = rawName.trim(), options = dosOptions(rest);
+    if (!name) fail("SYNTAX ERROR");
+    const file = inserted ? insertedFile(name) : null;
+    if (!file) fail(inserted ? "WRITE PROTECTED" : DISK[name] || savedFiles()[name] ? "FILE TYPE MISMATCH" : "FILE NOT FOUND");
+    if (file.type !== "T") fail("FILE TYPE MISMATCH");
+    openFiles.set(name, { data: file.data(), at: 0, record: options.L ?? 0 });
+  }
+  function readText(arg) {
+    const [rawName, ...rest] = arg.split(",");
+    const name = rawName.trim(), options = dosOptions(rest);
+    const file = openFiles.get(name) ?? fail("FILE NOT OPEN");
+    if (file.record) file.at = (options.R ?? 0) * file.record + (options.B ?? 0);
+    else if (options.B !== undefined) file.at = options.B;
+    reading = file;
+  }
+  function closeText(arg) {
+    const name = arg.split(",")[0].trim();
+    if (name) openFiles.delete(name); else openFiles.clear();
+    reading = null;
+  }
+  // The next character of the file being read, its high bit off; null at the end.
+  function fileChar() {
+    const f = reading;
+    if (f.at >= f.data.length || (!f.record && f.data[f.at] === 0)) return null;
+    return String.fromCharCode(f.data[f.at++] & 0x7f);
+  }
+  function fileLine() {
+    let line = "", ch = fileChar();
+    if (ch === null) fail("END OF DATA");
+    for (; ch !== null && ch !== "\r"; ch = fileChar()) line += ch;
+    return line;
+  }
+  // INPUT from the file: Applesoft's rules (commas between answers, ?REENTER,
+  // ?EXTRA IGNORED), lines read as answers are needed; Integer BASIC gives a
+  // string the whole line.
+  function inputFromFile(targets) {
+    const got = [];
+    while (got.length < targets.length) {
+      const line = fileLine();
+      if (dialect === "int" && targets[got.length].name.endsWith("$")) { got.push(line); continue; }
+      const { items, extra } = splitAnswer(line);
+      let used = 0, bad = false;
+      while (got.length < targets.length && used < items.length) {
+        const text = items[used++];
+        if (targets[got.length].name.endsWith("$")) got.push(text);
+        else if (NUMBER.test(text)) got.push(Number(text));
+        else { write("?REENTER\n", false); got.length = 0; bad = true; break; }
+      }
+      if (!bad && got.length === targets.length && dialect !== "int" && (used < items.length || extra)) write("?EXTRA IGNORED\n", false);
+    }
+    targets.forEach((into, k) => into.set(got[k]));
+  }
+
   // BLOAD NAME[,A$2000][,L$100]: a B file's bytes into memory, at the address
   // its first two bytes give (or A), as many as the next two say (or L).
   // Returns the address. The built-in disk holds no B files.
@@ -621,7 +693,7 @@ export function createBasic({
   let timer = null;
   let paceAnchor = null;         // with pace: performance.now() when vtime was 0
 
-  const isDosError = (message) => /^(FILE |DISK |WRITE |I\/O |SYNTAX ERROR$)/.test(message);
+  const isDosError = (message) => /^(FILE |DISK |WRITE |I\/O |SYNTAX ERROR$|END OF DATA$|NOT DIRECT COMMAND$)/.test(message);
   function formatError(message, lineNo = null) {
     if (isDosError(message)) return `\n${message}`;
     // Integer BASIC: "*** SYNTAX ERR", and in a program "STOPPED AT 10" on
@@ -655,6 +727,7 @@ export function createBasic({
   }
   let programCode = [];
   function start(fromLine) {
+    openFiles = new Map(); reading = null;     // RUN closes DOS's files
     programCode = compile();
     code = programCode;
     variables = new Map();
@@ -671,6 +744,7 @@ export function createBasic({
   // reset or a cold start.
   function stop(message) {
     mode = "ready";
+    reading = null;
     machine = null; machineWait = null;
     pendingOut = [];
     clearTimeout(timer);
@@ -1350,6 +1424,7 @@ export function createBasic({
       case "GET": {
         getTarget = p.target();
         end(p);
+        if (reading) { const ch = fileChar() ?? fail("END OF DATA"); setGet(ch); return; }
         // A key already in the latch is taken at once.
         if (kbd & 0x80) { const ch = String.fromCharCode(kbd & 0x7f); kbd &= 0x7f; setGet(ch); return; }
         mode = "get";
@@ -1723,8 +1798,13 @@ export function createBasic({
     // DOS 3.3 CHR$(4) (Ctrl-D) hook at the start of a printed line.
     if (atLineStart && newlineAfter && buf.startsWith("\x04")) {
       const dosCmd = buf.slice(1).trim().toUpperCase();
-      // DOS took the line whatever it was: one it didn't know is its SYNTAX ERROR.
-      if (dosCmd) { if (!command(dosCmd, true)) fail("SYNTAX ERROR"); return; }
+      // Any DOS command ends READ (PRINT D$ alone is the usual way, and prints
+      // nothing). DOS took the line whatever it was: one it didn't know is its
+      // SYNTAX ERROR.
+      reading = null;
+      if (!dosCmd) return;
+      if (!command(dosCmd, true)) fail("SYNTAX ERROR");
+      return;
     }
     emitPrint(buf + (newlineAfter ? "\n" : ""));
   }
@@ -1739,6 +1819,7 @@ export function createBasic({
     const targets = [p.target()];
     while (p.take(",")) targets.push(p.target());
     end(p);
+    if (reading) { inputFromFile(targets); return; }
     inputTargets = targets;
     inputGot = [];
     if (dialect === "int") {
@@ -1786,10 +1867,11 @@ export function createBasic({
         return true;
       // DOS commands that need nothing doing here: no files are ever open, one
       // drive is all there is, and PR#/IN# other than 6 change nothing visible.
-      case "MAXFILES": case "CLOSE":
-        if (!fromCtrlD && verb === "MAXFILES" && !/^\d+$/.test(arg)) return false;
+      case "MAXFILES":
+        if (!fromCtrlD && !/^\d+$/.test(arg)) return false;
         echoDos();
         return true;
+      case "CLOSE": echoDos(); closeText(arg); return true;
       case "RUN":
         echoDos();
         if (/^\d+$/.test(arg)) start(Number(arg));
@@ -1797,6 +1879,15 @@ export function createBasic({
         return true;
       case "LOAD": if (!arg) fail("SYNTAX"); echoDos(); loadFile(arg); return true;
       case "BLOAD": if (!arg) fail("SYNTAX"); echoDos(); bload(arg); return true;
+      case "OPEN": case "READ": case "WRITE": case "APPEND": case "POSITION":
+        if (!fromCtrlD) fail("NOT DIRECT COMMAND");
+        if (!arg) fail("SYNTAX ERROR");
+        echoDos();
+        if (verb === "OPEN") openText(arg);
+        else if (verb === "READ") readText(arg);
+        else if (verb === "POSITION") openFiles.get(arg.split(",")[0].trim()) ?? fail("FILE NOT OPEN");
+        else { openFiles.get(arg.split(",")[0].trim()) ?? fail("FILE NOT OPEN"); writeProtect(); }
+        return true;
       // BRUN: BLOAD, then JMP to it. From a program (PRINT CHR$(4)"BRUN ...") its
       // RTS goes on with the program, as a CALL's does; typed, back to the prompt.
       case "BRUN": {
@@ -2132,6 +2223,7 @@ export function createBasic({
   function insertDisk(bytes, fileName = "") {
     try {
       inserted = readDisk(bytes, { prodosOrder: /\.po$/i.test(fileName) });
+      openFiles = new Map(); reading = null;
       return { volume: inserted.volume, files: inserted.files.length };
     } catch (e) {
       if (mode === "ready" && !monitor) { write(errorLine("I/O ERROR") + "\n", false); update(); }

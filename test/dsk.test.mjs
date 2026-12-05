@@ -346,3 +346,46 @@ test("a ProDOS disk in the drive: CATALOG, RUN its BAS file, BRUN its BIN file",
   assert.match(text, /DISK VOLUME 254\n\n A 002 HELLO\n\*B 006 CODE\n T 002 SUB\/NOTES\n/);
   assert.match(text, /HELLO FROM THE DISK\n123\n\]BRUN CODE\nHI\n\]PRINT 5\n5$/);
 });
+
+// Text files as DOS kept them: high-bit characters, a return after each line.
+const textFile = (s) => [...s].map((c) => (c === "\n" ? 0x8d : c.charCodeAt(0) | 0x80));
+const textDisk = () => buildDisk([
+  { name: "NOTES", type: "T", bytes: textFile("HELLO, WORLD\nSECOND\n42\n") },
+  { name: "TABLE", type: "T", bytes: [...textFile("AB\n"), 0, ...textFile("CD\n"), 0] },  // records of 4
+  { name: "HELLO", type: "A", bytes: applesoftFile(HELLO) },
+]);
+
+test("OPEN and READ a text file: INPUT and GET take from it, until PRINT D$; then END OF DATA", async () => {
+  const { text } = await drive(textDisk(), [
+    "NEW",
+    '10 D$ = CHR$(4): PRINT D$;"OPEN NOTES": PRINT D$;"READ NOTES"',
+    "20 INPUT A$,B$: INPUT C$: GET G$: GET H$",
+    '30 PRINT D$: PRINT A$;"|";B$;"|";C$;"|";G$;H$',
+    '40 PRINT D$;"READ NOTES": GET R$: PRINT D$: PRINT ASC(R$): PRINT D$;"READ NOTES": INPUT X',
+    "RUN",
+  ]);
+  // the GETs took 4 and 2; the next GET, the return after them; then nothing is left
+  assert.match(text, /\]RUN\nHELLO\|WORLD\|SECOND\|42\n13\n\nEND OF DATA$/);
+});
+
+test("a random-access text file: OPEN with ,L and READ with ,R", async () => {
+  const { text } = await drive(textDisk(), [
+    "NEW", '10 D$ = CHR$(4): PRINT D$;"OPEN TABLE,L4": PRINT D$;"READ TABLE,R1": INPUT A$',
+    '20 PRINT D$;"READ TABLE,R0": INPUT B$: PRINT D$;"CLOSE": PRINT A$;B$', "RUN",
+  ]);
+  assert.match(text, /\]RUN\nCDAB$/);
+});
+
+test("text file errors as DOS gave them", async () => {
+  const cases = [
+    ["OPEN NOTES", "NOT DIRECT COMMAND"],
+    ['10 PRINT CHR$(4);"READ NOTES"', "FILE NOT OPEN"],
+    ['10 PRINT CHR$(4);"OPEN HELLO"', "FILE TYPE MISMATCH"],
+    ['10 PRINT CHR$(4);"OPEN NEWFILE"', "WRITE PROTECTED"],
+    ['10 D$ = CHR$(4): PRINT D$;"OPEN NOTES": PRINT D$;"WRITE NOTES"', "WRITE PROTECTED"],
+  ];
+  for (const [line, message] of cases) {
+    const { text } = await drive(textDisk(), line.startsWith("10") ? ["NEW", line, "RUN"] : [line]);
+    assert.match(text, new RegExp(`\\n\\n${message}$`), line);
+  }
+});
