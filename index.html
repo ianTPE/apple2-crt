@@ -61,6 +61,21 @@
     #reset { position: fixed; right: 12px; cursor: pointer;
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px; padding: 6px 8px; }
     #reset { top: 108px; font-weight: 600; letter-spacing: 0.04em; }
+    /* The disk drive: a Disk II front, under RESET. Click it (or drop on the page)
+       to put a .dsk in; the IN USE light shows while it reads. */
+    #drive { position: fixed; top: 152px; right: 12px; width: 132px; padding: 8px 8px 6px; cursor: pointer;
+      display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center;
+      background: linear-gradient(#e2d9c1, #cfc5aa); border: 1px solid #97937e; border-radius: 4px;
+      box-shadow: 0 2px 5px #17201b40; color: #3a3426; font: 600 11px system-ui, sans-serif; text-align: left; }
+    #drive:hover, #drive.over { outline: 3px solid #41ff5f; outline-offset: 2px; }
+    #drive .slot { grid-column: 1 / -1; height: 12px; border-radius: 2px;
+      background: linear-gradient(#0d0d0b, #2a2822); box-shadow: inset 0 2px 3px #000; position: relative; }
+    #drive .slot::after { content: ""; position: absolute; top: -3px; left: 42%; width: 18%; height: 18px;
+      border-radius: 2px; background: #b9ae92; border: 1px solid #8b8370; } /* the door latch */
+    #drive .light { width: 9px; height: 9px; border-radius: 50%; background: #5a1a14; box-shadow: inset 0 1px 2px #0008; }
+    #drive.busy .light { background: #ff3b2b; box-shadow: 0 0 8px #ff3b2b; }
+    #drive .name { grid-column: 1 / -1; font: 500 11px/1.3 ui-monospace, monospace; color: #24352c;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #notice {
       position: fixed; z-index: 10; left: 50%; top: 12px; transform: translateX(-50%);
       max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
@@ -106,6 +121,12 @@
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
   <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6)">RESET</button>
+  <button type="button" id="drive" title="Put a DOS 3.3 disk image (.dsk, .do or .po) from this computer in the drive. You can also drop one anywhere on the page."
+    aria-label="Disk drive: insert a disk image">
+    <span class="slot"></span><span>Disk II</span><span class="light" aria-hidden="true"></span>
+    <span class="name" aria-live="polite">SYSTEM MASTER</span>
+  </button>
+  <input type="file" id="disk-file" accept=".dsk,.do,.po" hidden>
   <pre id="log" aria-live="polite"></pre>
 
   <form id="screen" class="running" autocomplete="off">
@@ -1169,8 +1190,10 @@
         booting = false;
         banner.hidden = true;
         form.classList.remove("boot-wait");
-        basic.bootHello();
+        basic.bootHello();                 // the System Master: out with any disk
+        driveName.textContent = "SYSTEM MASTER";
         placeCursor();
+        if (pendingDisk) { const file = pendingDisk; pendingDisk = null; insertDisk(file); }
         if (poweredOn && !form.inert) requestAnimationFrame(() => input.focus({ preventScroll: true }));
       });
     }
@@ -1199,18 +1222,49 @@
       basic.submit(line);
       refresh();
     });
-    // Drop a DOS 3.3 disk image (.dsk, .do or .po) on the page to put it in
-    // the drive; at the prompt it is catalogued, as if CATALOG were typed.
-    window.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); });
-    window.addEventListener("drop", async (e) => {
+    // A DOS 3.3 disk image (.dsk, .do or .po), from the drive button or dropped
+    // anywhere (the screen too: listening while the event is captured, before
+    // the screen's own form sees it), goes in the drive; at the prompt it is
+    // catalogued, as if CATALOG were typed. One chosen while booting waits for
+    // the prompt.
+    const drive = document.getElementById("drive");
+    const driveName = drive.querySelector(".name");
+    const diskFile = document.getElementById("disk-file");
+    let pendingDisk = null;
+    async function insertDisk(file) {
+      if (booting) { pendingDisk = file; return; }
+      drive.classList.add("busy");
+      const disk = basic.insertDisk(new Uint8Array(await file.arrayBuffer()), file.name);
+      if (disk) driveName.textContent = file.name.toUpperCase();
+      if (disk && basic.mode === "ready" && !basic.monitor) basic.submit("CATALOG");
+      refresh();
+      setTimeout(() => drive.classList.remove("busy"), 700);
+      if (!form.inert) input.focus({ preventScroll: true });
+    }
+    drive.addEventListener("click", () => diskFile.click());
+    diskFile.addEventListener("change", () => {
+      const file = diskFile.files[0];
+      diskFile.value = "";                 // the same file can be chosen again
+      if (file) insertDisk(file);
+    });
+    const hasFiles = (e) => e.dataTransfer?.types.includes("Files");
+    for (const type of ["dragenter", "dragover"]) {
+      window.addEventListener(type, (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        drive.classList.add("over");
+      }, { capture: true });
+    }
+    window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) drive.classList.remove("over"); }, { capture: true });
+    window.addEventListener("drop", (e) => {
+      drive.classList.remove("over");
       const file = e.dataTransfer?.files[0];
       if (!file) return;
       e.preventDefault();
-      if (booting) return;
-      const disk = basic.insertDisk(new Uint8Array(await file.arrayBuffer()), file.name);
-      if (disk && basic.mode === "ready" && !basic.monitor) basic.submit("CATALOG");
-      refresh();
-    });
+      e.stopPropagation();
+      insertDisk(file);
+    }, { capture: true });
     // Ctrl-C (or Esc) stops a program; Ctrl-C with a selection still copies.
     input.addEventListener("keydown", event => {
       const ctrlC = event.ctrlKey && event.key.toLowerCase() === "c" && input.selectionStart === input.selectionEnd;
