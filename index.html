@@ -1067,6 +1067,7 @@
 
     const label = input.closest("label");
     let booting = false, bootTimers = [], bootAudioNodes = [], audioCtx = null;
+    let pasteQueue = [], pasteTimer = null;      // a pasted listing's lines still to enter
 
     function stopBootAudio() {
       for (const node of bootAudioNodes) { try { node.stop(); } catch {} }
@@ -1303,6 +1304,7 @@
     //    inverse "BE SURE CAPS LOCK IS DOWN" notice, and drops to the "]" prompt.
     function boot({ cold = true, sound = false } = {}) {
       clearBoot();
+      clearPaste();
       basic.reset("");
       silenceSpeaker();
       showGraphics(null);
@@ -1373,6 +1375,43 @@
       basic.submit(line);
       refresh();
     });
+    // A pasted listing: text without a line break is pasted as the browser
+    // pastes it, to edit before Enter. With line breaks, the text around the
+    // caret and the paste are split into lines, and the lines go in one by one,
+    // as if each were typed and entered: whenever the machine is at its prompt
+    // or an INPUT, up to PASTE_BATCH a tick, waiting while a line (RUN, NEW,
+    // HOME, a GET) keeps it busy. A final empty line isn't entered, nor are
+    // blank lines at the prompt. Ctrl-C, Esc, RESET and a reboot drop what's left.
+    const PASTE_BATCH = 20;
+    function clearPaste() {
+      pasteQueue = [];
+      clearTimeout(pasteTimer);
+      pasteTimer = null;
+    }
+    function feedPaste() {
+      pasteTimer = null;
+      if (booting) return;
+      for (let k = 0; k < PASTE_BATCH && pasteQueue.length; k++) {
+        if (basic.mode !== "ready" && basic.mode !== "input") break;
+        const line = pasteQueue.shift();
+        if (basic.mode === "ready" && !line.trim()) continue;
+        basic.submit(line);
+      }
+      refresh();
+      if (pasteQueue.length) pasteTimer = setTimeout(feedPaste, basic.mode === "ready" || basic.mode === "input" ? 0 : 30);
+    }
+    input.addEventListener("paste", event => {
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      if (!/[\r\n]/.test(text)) return;
+      event.preventDefault();
+      if (booting) return;
+      const lines = (input.value.slice(0, input.selectionStart) + text + input.value.slice(input.selectionEnd)).split(/\r\n|\r|\n/);
+      if (lines.at(-1) === "") lines.pop();
+      input.value = "";
+      pasteQueue.push(...lines);
+      if (!pasteTimer) feedPaste();
+      requestAnimationFrame(placeCursor);
+    });
     // A DOS 3.3 disk image (.dsk, .do or .po), from the drive button or dropped
     // anywhere (the screen too: listening while the event is captured, before
     // the screen's own form sees it), goes in the drive; at the prompt it is
@@ -1419,6 +1458,7 @@
     // Ctrl-C (or Esc) stops a program; Ctrl-C with a selection still copies.
     input.addEventListener("keydown", event => {
       const ctrlC = event.ctrlKey && event.key.toLowerCase() === "c" && input.selectionStart === input.selectionEnd;
+      if ((ctrlC || event.key === "Escape") && pasteQueue.length) { event.preventDefault(); clearPaste(); }
       if ((ctrlC || event.key === "Escape") && (basic.mode !== "ready" || basic.monitor)) {
         event.preventDefault();
         basic.interrupt();
