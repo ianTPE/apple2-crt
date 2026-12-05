@@ -363,3 +363,85 @@ test("ROCKET flies, flies again, and says BYE", async () => {
   for (const k of ["Y", "N"]) { b.key(k); await settle(b); }
   assert.match(b.screen().text, /BYE\.$/);
 });
+
+// --- Mixed graphics, the text window, zero page, strings ---------------------------
+
+test("with graphics above, the text shown is rows 20-23 only, not the picture's memory", async () => {
+  for (const setup of ["GR: HOME", "GR: COLOR= 15: HLIN 0,39 AT 10: VTAB 21", "HGR: HOME"]) {
+    const { b } = await session(["NEW", setup]);
+    const s = b.screen();
+    assert.doesNotMatch(s.text + s.below, /@/, setup);           // GR's 0 bytes are inverse @ as text
+    assert.ok(s.rows <= 3, `${setup}: ${s.rows} rows above the cursor`);
+  }
+  const { b } = await session(["NEW", "GR: HOME", 'PRINT "A"', 'PRINT "B"']);
+  assert.equal(b.screen().text, "]PRINT \"A\"\nA\n]PRINT \"B\"\nB".split("\n").slice(-3).join("\n"));
+});
+
+test("a blank row above the cursor is still a row", async () => {
+  const { b } = await session(["NEW", "HOME: VTAB 2"]);
+  // HOME leaves row 1 blank and VTAB 2 puts the prompt on row 2.
+  assert.deepEqual([b.screen().text, b.screen().rows], ["", 1]);
+});
+
+test("TEXT gives the whole screen back to the text window, 35 included", async () => {
+  const { b, text } = await session(["NEW", "POKE 34,5: POKE 35,10: TEXT: PRINT PEEK(34); PEEK(35)", 'PRINT "NEXT"']);
+  assert.match(text, /\n024\n/);
+  assert.match(b.screen().text, /024\n\]PRINT "NEXT"\nNEXT$/);
+});
+
+test("PRINT follows INVFLG (50) and the flash bit, however they were set", async () => {
+  const { b } = await session(["NEW", 'POKE 50,63: PRINT "INV": POKE 50,127: PRINT "FL": NORMAL']);
+  assert.match(b.screen().html, /<span class="inverse">INV<\/span>/);
+  assert.match(b.screen().html, /<span class="inverse flash">FL<\/span>/);
+  const { b: c } = await session(["NEW", 'FLASH: PRINT "!": NORMAL']);
+  assert.match(c.screen().html, /<span class="inverse flash">!<\/span>/);   // FLASH's $F3 bit makes "!" flash
+});
+
+test("HPLOT uses the page at 230 and the colour byte at 228", async () => {
+  const { text } = await session([
+    "NEW", "HGR: HCOLOR= 3: POKE 230,64: HPLOT 0,0: PRINT PEEK(8192); \" \"; PEEK(16384)",
+    "POKE 230,32: POKE 228,255: HPLOT 1,0: PRINT PEEK(8192)",
+  ]);
+  assert.match(text, /\n0 1\n/);          // drawn on page 2, not page 1
+  assert.match(text, /\n130$/);           // dot 1 and the high bit, from $FF
+});
+
+test("XDRAW flips dots whatever HCOLOR= is; HPLOT TO the same point plots it", async () => {
+  const dot = (b, x, y) => b.screen().graphics.pixels[y * 280 + x];
+  const { b } = await session(["NEW", `HGR: ${SQUARE}: HCOLOR= 0: XDRAW 1 AT 10,10`]);
+  assert.deepEqual([dot(b, 10, 10), dot(b, 11, 10), dot(b, 11, 11), dot(b, 10, 11)], [1, 1, 1, 1]);
+  const { text } = await session(["NEW", "HGR: HCOLOR= 3: HPLOT 5,0 TO 5,0: HPLOT TO 5,0: PRINT PEEK(8192)"]);
+  assert.match(text, /\n32$/);            // dot 5 of the first byte
+});
+
+test("LEFT$, RIGHT$ and MID$ check their numbers as Applesoft did", async () => {
+  for (const bad of ['LEFT$("HELLO",-2)', 'LEFT$("HELLO",0)', 'RIGHT$("HELLO",0)', 'RIGHT$("HELLO",256)',
+    'MID$("HELLO",0,2)', 'MID$("HELLO",256)', 'MID$("HELLO",2,-1)']) {
+    const { text } = await session([`PRINT ${bad}`]);
+    assert.match(text, /\?ILLEGAL QUANTITY ERROR$/, bad);
+  }
+  const { text } = await session(['PRINT LEFT$("HELLO",9);"/";RIGHT$("HELLO",2);"/";MID$("HELLO",2,0);"/";MID$("HELLO",9)']);
+  assert.match(text, /\nHELLO\/LO\/\/$/);
+});
+
+test("NEW is a statement: after a colon, inside a program, and with nothing after it", async () => {
+  const { b, text } = await session([
+    "NEW", '10 PRINT "OLD"', "A = 5: DIM Z(3)", "TEXT: HOME: NEW", "LIST", "PRINT A; Z(3)",
+  ]);
+  assert.doesNotMatch(text, /SYNTAX/);
+  assert.doesNotMatch(text.split("]LIST")[1], /OLD/);
+  assert.match(text, /\]PRINT A; Z\(3\)\n00$/);                    // variables and arrays gone too
+  const run = await session([
+    "NEW", '10 FOR I = 1 TO 3: GOSUB 100: READ D', '20 PRINT "BYE": NEW: PRINT "NO"', "100 RETURN",
+    "110 DATA 7", "RUN", "LIST", "NEXT I",
+  ]);
+  assert.match(run.text, /\]RUN\nBYE\n\]LIST\n\]NEXT I\n\?NEXT WITHOUT FOR ERROR$/);   // stopped; FOR gone
+  const bad = await session(["NEW", "10 PRINT 1", "NEW 10", "LIST"]);
+  assert.match(bad.text, /\]NEW 10\n\?SYNTAX ERROR\n\]LIST\n10 PRINT 1$/);
+  void b;
+});
+
+test("PRINT CHR$(4);\"NEW\" is not a DOS command, so it prints", async () => {
+  const { text } = await session(["NEW", "10 PRINT 1", 'PRINT CHR$(4);"NEW"', "LIST"]);
+  assert.match(text, /\]LIST\n10 PRINT 1$/);
+});

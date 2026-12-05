@@ -159,3 +159,24 @@ test("$E000 starts Applesoft cold the same way from the Monitor and from code", 
   for (const line of ["CALL -151", "3D0G", "LIST"]) await b.run(line);
   assert.match(b.printed, /10 PRINT 42/);                            // $3D0 is a warm start
 });
+
+test("SETINV from code changes what PRINT writes; the Monitor's printers follow INVFLG", async () => {
+  const b = machine();
+  await b.load(0x300, [0x20, 0x80, 0xfe, 0x60]);                     // JSR SETINV; RTS
+  await b.run('CALL 768: PRINT "INV": NORMAL');
+  assert.match(b.screen().html, /<span class="inverse">INV<\/span>/);
+  // LDA #$AB; JSR PRBYTE; LDX #5; JSR PRBLNK; STX $320; JSR SETNORM; RTS
+  await b.load(0x300, [0xa9, 0xab, 0x20, 0xda, 0xfd, 0xa2, 0x05, 0x20, 0x48, 0xf9, 0x8e, 0x20, 0x03, 0x20, 0x84, 0xfe, 0x60]);
+  await b.run("INVERSE: CALL 768: NORMAL: PRINT: PRINT PEEK(800)");
+  assert.match(b.screen().html, /<span class="inverse">AB {3}<\/span>/);
+  assert.match(b.printed, /\n0\n$/);                                 // PRBLNK leaves X = 0
+});
+
+test("HLIN from code to the point it starts at plots it", async () => {
+  const b = machine();
+  // LDX #5; LDY #0; LDA #0; JSR HPOSN; LDA #5; LDX #0; LDY #0; JSR HLIN; RTS
+  await b.load(0x300, [0xa2, 0x05, 0xa0, 0x00, 0xa9, 0x00, 0x20, 0x11, 0xf4,
+    0xa9, 0x05, 0xa2, 0x00, 0xa0, 0x00, 0x20, 0x3a, 0xf5, 0x60]);
+  await b.run("HGR: HCOLOR= 3: CALL 768: PRINT PEEK(8192)");
+  assert.match(b.printed, /\n32\n$/);
+});

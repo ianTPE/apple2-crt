@@ -88,9 +88,9 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=afda2e6f0f",
-      "./cpu6502.js": "./cpu6502.js?v=afda2e6f0f",
-      "./disk.js": "./disk.js?v=afda2e6f0f",
+      "./basic.js": "./basic.js?v=d41dd94eec",
+      "./cpu6502.js": "./cpu6502.js?v=d41dd94eec",
+      "./disk.js": "./disk.js?v=d41dd94eec",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -1011,10 +1011,11 @@
     // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
     function refresh() {
       if (booting) return;
-      const { text, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
+      const { text, rows, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
-      // A <pre> doesn't show an empty last row; one more newline keeps it.
-      transcript.innerHTML = text.endsWith("\n") ? html + "\n" : html;
+      // A <pre> doesn't show an empty last row; one more newline keeps it
+      // (and a single blank row, whose text is "", needs one too).
+      transcript.innerHTML = rows > 0 && (text === "" || text.endsWith("\n")) ? html + "\n" : html;
       transcript.scrollTop = transcript.scrollHeight;
       // The cursor's row: the prompt and typing, or what a running program has put there.
       prompt.innerHTML = promptHtml;
@@ -1215,7 +1216,8 @@
     // While a program runs, a key waits in the keyboard latch for PEEK(-16384) or GET.
     input.addEventListener("keydown", event => {
       if (!["get", "running"].includes(basic.mode) || booting) return;
-      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      // Alt is paddle button 0 / 1, held while other keys are pressed: let them through.
+      if (event.isComposing || event.ctrlKey || event.metaKey) return;
       const ch = event.key.length === 1 ? event.key : GET_KEYS[event.key];
       if (!ch) return;
       event.preventDefault();

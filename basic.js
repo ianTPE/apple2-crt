@@ -99,7 +99,6 @@ export function createBasic({
   const textRow = (row, page = 1) => (page === 1 ? 0x400 : 0x800) + (row % 8) * 0x80 + Math.floor(row / 8) * 0x28;
   const hiresRow = (y, page = 1) => (page === 1 ? 0x2000 : 0x4000) + (y % 8) * 0x400 + (Math.floor(y / 8) % 8) * 0x80 + Math.floor(y / 64) * 0x28;
   let cx = 0, cy = 0;            // the cursor: column and row (CH and CV, 36 and 37)
-  let video = "0";             // what PRINT writes: "0" NORMAL, "1" INVERSE, "2" FLASH
   let dialect = "fp";            // "fp" = Applesoft ("]"), "int" = Integer BASIC (">")
   let speed = 255;               // SPEED= 0..255 (255 = full speed)
   let volume = 254;              // DOS 3.3 disk volume number (1..254)
@@ -110,15 +109,15 @@ export function createBasic({
   const windowTop = () => Math.min(ram[34], ROWS - 1);
   const windowBottom = () => Math.max(windowTop() + 1, Math.min(ram[35] || ROWS, ROWS));
 
-  // Lo-res colour for PLOT; hi-res colour, the page HPLOT draws on, and its last point.
-  let hcolor = 3, hpage = 1, lastPoint = null;   // COLOR= is at $30, as the Monitor keeps it
+  // PLOT's colour is at $30, as the Monitor keeps it; HPLOT's colour byte, page
+  // and last point are Applesoft's, at $E4, $E6 and $E0-$E2 (see below).
   let rot = 0, scale = 1;        // ROT= and SCALE= for DRAW and XDRAW
   // The display soft switches ($C050-$C057), which GR, HGR, HGR2, TEXT and POKE set.
   const display = { graphics: false, mixed: true, page2: false, hires: false };
   let gfxVersion = 0;            // goes up whenever what graphics show may have changed
   const setDisplay = (changes) => { Object.assign(display, changes); gfxVersion++; };
   // TEXT, GR and HGR / HGR2, shared by the statements and the ROM's entry points.
-  function textMode() { ram[34] = 0; setDisplay({ graphics: false, page2: false }); cy = 23; cx = 0; }
+  function textMode() { ram[34] = 0; ram[35] = ROWS; setDisplay({ graphics: false, page2: false }); cy = 23; cx = 0; }
   // GR clears the top 20 rows to black and keeps text to the bottom 4.
   function grMode() {
     for (let r = 0; r < 20; r++) ram.fill(0, textRow(r), textRow(r) + WIDTH);
@@ -134,18 +133,28 @@ export function createBasic({
   // Applesoft keeps HCOLOR='s byte at $E4, the HGR page at $E6 and the text
   // mode at $32 (INVFLG: $FF normal, $3F inverse, $7F flash); machine code reads them.
   const HCOLOR_BYTES = [0x00, 0x2a, 0x55, 0x7f, 0x80, 0xaa, 0xd5, 0xff];
-  function setHcolor(c) { hcolor = c; ram[0xe4] = HCOLOR_BYTES[c]; }
-  function setHpage(page) { hpage = page; ram[0xe6] = page === 1 ? 0x20 : 0x40; }
-  function setVideo(bit) { video = bit; ram[0x32] = { 0: 0xff, 1: 0x3f, 2: 0x7f }[bit]; }
+  function setHcolor(c) { ram[0xe4] = HCOLOR_BYTES[c]; }
+  function setHpage(page) { ram[0xe6] = page === 1 ? 0x20 : 0x40; }
+  const hiresPage = () => (ram[0xe6] === 0x40 ? 2 : 1);
+  const lastPoint = () => [ram[0xe0] | (ram[0xe1] << 8), ram[0xe2]];
+  function setLastPoint([x, y]) { ram[0xe0] = x & 0xff; ram[0xe1] = x >> 8; ram[0xe2] = y; }
+  // NORMAL, INVERSE and FLASH ("0", "1", "2") set INVFLG ($32) and Applesoft's
+  // flash bit ($F3); PRINT ORs a character with $F3 and ANDs it with $32, as
+  // Applesoft did, so a POKE to either (or SETINV from code) changes PRINT too.
+  function setVideo(bit) { ram[0x32] = { 0: 0xff, 1: 0x3f, 2: 0x7f }[bit]; ram[0xf3] = bit === "2" ? 0x40 : 0; }
+  const ATTRS = { 0: { and: 0xff, or: 0 }, 1: { and: 0x3f, or: 0 }, 2: { and: 0x7f, or: 0x40 } };
+  const printAttr = () => ({ and: ram[0x32], or: ram[0xf3] });   // what PRINT uses now
+  const coutAttr = () => ({ and: ram[0x32], or: 0 });              // the Monitor's COUT: INVFLG only
   const inDisplayMemory = (a) => (a >= 0x400 && a < 0xc00) || (a >= 0x2000 && a < 0x6000);
 
   // Characters to screen codes and back. Lower case shows as upper case.
+  // bit is "0", "1" or "2", or the { and, or } masks the ROM applied.
   function encode(ch, bit) {
     let c = ch.charCodeAt(0) & 0x7f;
     if (c >= 0x60) c -= 0x20;
-    if (bit === "0") return c | 0x80;
-    const six = c & 0x3f;              // inverse and flash have 64 characters: @A-Z[\]^_ !"#...?
-    return bit === "1" ? six : six | 0x40;
+    if (c < 0x20) return c | 0x80;    // control characters aren't masked
+    const { and, or } = typeof bit === "object" ? bit : ATTRS[bit] ?? ATTRS[0];
+    return ((c | 0x80) | or) & and;     // inverse and flash have 64 characters: @A-Z[\]^_ !"#...?
   }
   function decode(code) {
     const c = code & 0x3f;
@@ -173,7 +182,7 @@ export function createBasic({
   }
   // Text wraps at 40 columns, as on the screen. A full row wraps only when the
   // next character comes, so a 40-character PRINT doesn't leave a blank row.
-  function write(text, bit = video) {
+  function write(text, bit = printAttr()) {
     if (bit === false || bit == null) bit = "0";
     for (const ch of String(text)) {
       log(ch);
@@ -245,11 +254,15 @@ export function createBasic({
     const before = { text: here.text.slice(0, cx), mask: here.mask.slice(0, cx) };
     let last = ROWS;
     while (last > cy + 1 && !all[last - 1].text) last--;
-    const below = all.slice(cy + 1, last);
+    // With graphics above, only rows 20-23 are text; the rest is the picture.
+    const first = display.graphics && display.mixed ? 20 : 0;
+    const above = all.slice(first, Math.max(first, cy));
+    const below = all.slice(Math.max(cy + 1, first), last);
     const tail = { ready: promptChar(), input: inputPrompt, get: "" }[mode];
     return {
-      text: all.slice(0, cy).map((r) => r.text).join("\n"),
-      html: html(all.slice(0, cy)),
+      text: above.map((r) => r.text).join("\n"),
+      rows: above.length,          // text has this many rows, even when they're all blank
+      html: html(above),
       prompt: mode === "running" ? null : before.text + tail,
       promptHtml: mode === "running" ? renderRowHtml(all[cy].text, all[cy].mask) : renderRowHtml(before.text, before.mask) + esc(tail),
       row: all[cy].text,
@@ -542,6 +555,7 @@ export function createBasic({
     const take = (value) => (peek(value) ? (i++, true) : false);
     const need = (value) => { if (!take(value)) fail("SYNTAX"); };
     const num = (v) => (typeof v === "number" ? v : fail("TYPE MISMATCH"));
+    const byteArg = (v, low) => { const n = Math.floor(num(v)); if (n < low || n > 255) fail("ILLEGAL QUANTITY"); return n; };
     const str = (v) => (typeof v === "string" ? v : fail("TYPE MISMATCH"));
     const truth = (b) => (b ? 1 : 0);
     const checkNum = (v) => {
@@ -567,8 +581,11 @@ export function createBasic({
       },
       LEN: (s) => str(s).length, VAL: (s) => parseFloat(str(s)) || 0, ASC: (s) => str(s).charCodeAt(0) || fail("ILLEGAL QUANTITY"),
       "STR$": (x) => formatNumber(num(x)), "CHR$": (x) => String.fromCharCode(num(x)),
-      "LEFT$": (s, n) => str(s).slice(0, num(n)), "RIGHT$": (s, n) => (num(n) <= 0 ? "" : str(s).slice(-n)),
-      "MID$": (s, a, n) => str(s).substr(num(a) - 1, n === undefined ? undefined : num(n)),
+      // Applesoft: a length of 1-255 for LEFT$ and RIGHT$; MID$ starts at 1-255
+      // and takes 0-255 characters.
+      "LEFT$": (s, n) => str(s).slice(0, byteArg(n, 1)),
+      "RIGHT$": (s, n) => { const k = byteArg(n, 1), t = str(s); return t.slice(Math.max(0, t.length - k)); },
+      "MID$": (s, a, n) => str(s).substr(byteArg(a, 1) - 1, n === undefined ? undefined : byteArg(n, 0)),
       SIN: (x) => Math.sin(num(x)), COS: (x) => Math.cos(num(x)), TAN: (x) => Math.tan(num(x)),
       ATN: (x) => Math.atan(num(x)), EXP: (x) => checkNum(Math.exp(num(x))),
       LOG: (x) => (num(x) <= 0 ? fail("ILLEGAL QUANTITY") : Math.log(x)),
@@ -695,7 +712,7 @@ export function createBasic({
     "DIM", "DATA", "READ", "RESTORE", "ON", "DEF", "FN", "GET",
     "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT", "HGR", "HGR2", "HCOLOR", "HPLOT", "POKE",
     "DRAW", "XDRAW", "ROT", "SCALE",
-    "AND", "OR", "NOT", "TAB", "SPC", "CLEAR"]);
+    "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW"]);
   const isKeyword = (word) => KEYWORDS.has(word);
 
   function assign(name, value) {
@@ -795,6 +812,9 @@ export function createBasic({
     switch (word) {
       case "REM": return;
       case "END": stop(); return;
+      // NEW is a statement like any other, after a colon or in a program, and
+      // nothing after it runs.
+      case "NEW": end(p); scratch(); stop(); return;
       case "STOP": stop(`BREAK IN ${current}`); return;
       case "HOME": screenOp(() => { clearScreen(); clear(); }); return end(p);
       case "CLEAR": variables = new Map(); loops = []; calls = []; setVideo("0"); dataNext = 0; return;
@@ -820,15 +840,15 @@ export function createBasic({
       }
       case "DRAW": case "XDRAW": {
         const n = Math.floor(p.expression());
-        let at = lastPoint ?? [0, 0];
+        let at = lastPoint();
         if (p.take("AT")) {
           const x = Math.floor(p.expression()); p.need(","); const y = Math.floor(p.expression());
           if (x < 0 || x > 279 || y < 0 || y > 191) fail("ILLEGAL QUANTITY");
           at = [x, y];
         }
         end(p);
-        const dots = shapeDots(n, at), c = hcolor, page = hpage, xor = word === "XDRAW";
-        lastPoint = at;
+        const dots = shapeDots(n, at), c = ram[0xe4], page = hiresPage(), xor = word === "XDRAW";
+        setLastPoint(at);
         screenOp(() => { for (const [x, y] of dots) (xor ? hflip : hplot)(page, x, y, c); gfxVersion++; });
         return;
       }
@@ -847,12 +867,12 @@ export function createBasic({
         };
         const dots = [];
         let from;
-        if (p.peek("TO")) from = lastPoint ?? [0, 0];
+        if (p.peek("TO")) from = lastPoint();
         else { from = point(); dots.push(from); }
         while (p.take("TO")) { const to = point(); dots.push(...lineDots(from, to)); from = to; }
         end(p);
-        lastPoint = from;
-        const c = hcolor, page = hpage;
+        setLastPoint(from);
+        const c = ram[0xe4], page = hiresPage();
         screenOp(() => { for (const [x, y] of dots) hplot(page, x, y, c); gfxVersion++; });
         return;
       }
@@ -901,7 +921,7 @@ export function createBasic({
         else if (addr === 64668) screenOp(clearToEol);                   // CALL -868
         else if (addr === 65338 || addr === 65245) bell();               // CALL -198 / -291
         else if (addr === 62450 || addr === 62454) {                     // HGR's clear, and fill with HCOLOR
-          const page = hpage, c = addr === 62454 ? hcolor : 0;
+          const page = hiresPage(), c = addr === 62454 ? ram[0xe4] : 0;
           screenOp(() => {
             for (let y = 0; y < 192; y++) for (let x = 0; x < 280; x++) hplot(page, x, y, c);
             gfxVersion++;
@@ -1049,8 +1069,10 @@ export function createBasic({
     });
   }
 
-  // The dots from a to b, b included and a not, as HPLOT ... TO draws them.
+  // The dots from a to b, b included and a not, as HPLOT ... TO draws them;
+  // a line to the point it starts from still plots that point.
   function lineDots([x0, y0], [x1, y1]) {
+    if (x0 === x1 && y0 === y1) return [[x1, y1]];
     const dots = [], dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
     const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
     let err = dx + dy, x = x0, y = y0;
@@ -1062,22 +1084,21 @@ export function createBasic({
     }
     return dots;
   }
-  // One dot in HCOLOR c. Green and orange (1, 5) light only odd columns, violet
-  // and blue (2, 6) only even ones, as the colour patterns did; 4-7 also set the
-  // byte's high bit, shifting its dots half a dot.
+  // One dot in the colour byte c ($E4), as Applesoft's HPLOT put it: the dot's
+  // bit and the byte's high bit are copied from c. In odd bytes a two-colour
+  // pattern (bits 5 and 6 differ, as in $2A and $55) is inverted, so green and
+  // orange (1, 5) light only odd columns and violet and blue (2, 6) only even
+  // ones; 4-7 set the high bit, shifting the byte's dots half a dot.
   function hplot(page, x, y, c) {
-    const bits = c & 3;
-    const lit = bits === 3 || (bits === 1 && x % 2 === 1) || (bits === 2 && x % 2 === 0);
-    const a = hiresRow(y, page) + Math.floor(x / 7), bit = 1 << (x % 7);
-    ram[a] = ((lit ? ram[a] | bit : ram[a] & ~bit) & 0x7f) | (c >= 4 ? 0x80 : 0);
+    const col = Math.floor(x / 7), a = hiresRow(y, page) + col;
+    if (col & 1 && ((c >> 6) & 1) !== ((c >> 5) & 1)) c ^= 0x7f;
+    const mask = 0x80 | (1 << (x % 7));
+    ram[a] = (ram[a] & ~mask) | (c & mask);
   }
 
-  // XDRAW's dot: the dot HCOLOR c would light is flipped, so drawing twice
-  // puts the screen back.
-  function hflip(page, x, y, c) {
-    const bits = c & 3;
-    const lit = bits === 3 || (bits === 1 && x % 2 === 1) || (bits === 2 && x % 2 === 0);
-    if (!lit) return;
+  // XDRAW's dot: flipped whatever HCOLOR= is, so drawing twice puts the
+  // screen back. (The byte's high bit is left alone.)
+  function hflip(page, x, y) {
     const a = hiresRow(y, page) + Math.floor(x / 7);
     ram[a] ^= 1 << (x % 7);
   }
@@ -1175,8 +1196,7 @@ export function createBasic({
     }
     log(String.fromCharCode(c));
     if (a < 0x80) { putChar(a); return; }
-    const inv = ram[0x32];
-    putChar(encode(String.fromCharCode(c), inv === 0x3f ? "1" : inv === 0x7f ? "2" : "0"));
+    putChar(encode(String.fromCharCode(c), coutAttr()));
   }
   const setBase = (row) => { const a = textRow(row); ram[0x28] = a & 0xff; ram[0x29] = a >> 8; };
   function waitForKey() {
@@ -1187,9 +1207,7 @@ export function createBasic({
     inputPrompt = ram[0x33] >= 0xa0 && prompt ? String.fromCharCode(ram[0x33] & 0x7f) : "";
     machineWait = "line"; mode = "input";
   }
-  const hiresColor = () => Math.max(0, HCOLOR_BYTES.indexOf(ram[0xe4])) || (ram[0xe4] ? 3 : 0);
-  const hiresPage = () => (ram[0xe6] === 0x40 ? 2 : 1);
-  function hiresDots(dots) { const c = hiresColor(), page = hiresPage(); for (const [x, y] of dots) if (x < 280 && y < 192) hplot(page, x, y, c); gfxVersion++; }
+  function hiresDots(dots) { const c = ram[0xe4], page = hiresPage(); for (const [x, y] of dots) if (x < 280 && y < 192) hplot(page, x, y, c); gfxVersion++; }
   function loresBlock(x, y, c) {
     if (x > 39 || y > 47) return;
     const a = textRow(y >> 1) + x;
@@ -1201,9 +1219,10 @@ export function createBasic({
     // Monitor: text
     FDED: () => cout(cpu.a), FDF0: () => cout(cpu.a),                       // COUT, COUT1
     FD8E: () => cout(0x8d), FD8B: () => { clearToEol(); cout(0x8d); },      // CROUT, CROUT1
-    FDDA: () => write(hex2(cpu.a), "0"), FDE3: () => write(hex2(cpu.a)[1], "0"), // PRBYTE, PRHEX
-    F941: () => write(hex2(cpu.a) + hex2(cpu.x), "0"), F944: () => write(hex2(cpu.x), "0"), // PRNTAX, PRNTX
-    F948: () => write("   ", "0"), F94A: () => write(" ".repeat(cpu.x || 256), "0"), // PRBLNK, PRBL2
+    FDDA: () => write(hex2(cpu.a), coutAttr()), FDE3: () => write(hex2(cpu.a)[1], coutAttr()), // PRBYTE, PRHEX
+    F941: () => write(hex2(cpu.a) + hex2(cpu.x), coutAttr()), F944: () => write(hex2(cpu.x), coutAttr()), // PRNTAX, PRNTX
+    F948: () => { write("   ", coutAttr()); cpu.x = 0; cpu.a = 0xa0; },  // PRBLNK: 3 blanks
+    F94A: () => { write(" ".repeat(cpu.x || 256), coutAttr()); cpu.x = 0; cpu.a = 0xa0; }, // PRBL2: X blanks
     FC58: () => { clearScreen(); clear(); }, FC42: clearToEnd, FC9C: clearToEol, // HOME, CLREOP, CLREOL
     FC22: () => setBase(cy), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); setBase(cy); }, // VTAB, TABV
     FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
@@ -1235,13 +1254,13 @@ export function createBasic({
     // Applesoft: hi-res graphics, HCOLOR='s byte at $E4, the page at $E6
     F3E2: () => { setHpage(1); hgrMode(1); }, F3D8: () => { setHpage(2); hgrMode(2); }, // HGR, HGR2
     F3F2: () => { const a = hiresRow(0, hiresPage()); ram.fill(0, a, a + 0x2000); gfxVersion++; }, // HCLR
-    F3F6: () => { const c = hiresColor(), page = hiresPage(); for (let y = 0; y < 192; y++) for (let x = 0; x < 280; x++) hplot(page, x, y, c); gfxVersion++; }, // BKGND
-    F411: () => { lastPoint = [cpu.x | (cpu.y << 8), cpu.a]; },            // HPOSN: X, Y = x; A = y
-    F457: () => { lastPoint = [cpu.x | (cpu.y << 8), cpu.a]; hiresDots([lastPoint]); }, // HPLOT
+    F3F6: () => { const c = ram[0xe4], page = hiresPage(); for (let y = 0; y < 192; y++) for (let x = 0; x < 280; x++) hplot(page, x, y, c); gfxVersion++; }, // BKGND
+    F411: () => { setLastPoint([cpu.x | (cpu.y << 8), cpu.a]); },          // HPOSN: X, Y = x; A = y
+    F457: () => { setLastPoint([cpu.x | (cpu.y << 8), cpu.a]); hiresDots([lastPoint()]); }, // HPLOT
     F53A: () => {                                                           // HLIN: to A, X = x; Y = y
       const to = [cpu.a | (cpu.x << 8), cpu.y];
-      hiresDots(lineDots(lastPoint ?? to, to));
-      lastPoint = to;
+      hiresDots(lineDots(lastPoint(), to));
+      setLastPoint(to);
     },
     F6EC: () => { if (cpu.x < 8) setHcolor(cpu.x); },        // HCOLOR= from X
     // Leaving: to the Monitor, or back to BASIC.
@@ -1335,7 +1354,7 @@ export function createBasic({
   function screenOp(fn) {
     if (pendingOut.length) pendingOut.push({ fn }); else fn();
   }
-  function emitPrint(text, bit = video) {
+  function emitPrint(text, bit = printAttr()) {
     if (speed < 255 && mode === "running") {
       for (const ch of String(text)) pendingOut.push({ ch, bit: ch === "\n" ? "0" : bit });
     } else {
@@ -1393,6 +1412,12 @@ export function createBasic({
   }
 
   // --- Typed lines & DOS 3.3 commands -----------------------------------------------
+  // NEW: no program, no variables or arrays, no FOR or GOSUB in progress, DATA
+  // read from the start.
+  function scratch() {
+    program.clear(); variables = new Map(); loops = []; calls = []; dataItems = null; dataNext = 0;
+    setVideo("0"); speed = 255;
+  }
   function command(line, fromCtrlD = false) {
     const trimmed = line.trim();
     const [verb, ...rest] = trimmed.split(/\s+/);
@@ -1410,10 +1435,6 @@ export function createBasic({
         }
         return true;
       }
-      case "NEW":
-        if (fromCtrlD) return false;
-        program.clear(); variables = new Map(); setVideo("0"); speed = 255;
-        return true;
       case "INT":
         echoDos();
         dialect = "int"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
@@ -1621,7 +1642,7 @@ export function createBasic({
 
   function reset(screenText = "") {
     stop();
-    hcolor = 3; hpage = 1; lastPoint = null; kbd = 0; clicks = [];
+    kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
     cpu.p = 0x24; cpu.s = 0xff; cpu.a = cpu.x = cpu.y = 0;   // RESET: the ROM's handler does CLD first
     ram.fill(0); ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
