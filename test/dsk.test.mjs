@@ -170,7 +170,7 @@ test("something that isn't a DOS 3.3 disk is I/O ERROR, and the drive keeps its 
 // An Integer BASIC file, byte by byte as the ROM kept it: each line its
 // length, its number, its tokens and $01. Text and names have bit 7 set; a
 // number is $B0 + its first digit, then its value.
-const hi = (s) => [...s].map((c) => c.charCodeAt(0) | 0x80);
+const high = (s) => [...s].map((c) => c.charCodeAt(0) | 0x80);
 const num = (v) => [0xb0 + Number(String(v)[0]), v & 255, v >> 8];
 const intLine = (n, tokens) => [tokens.length + 4, n & 255, n >> 8, ...tokens, 0x01];
 function integerFile(lines) {
@@ -178,11 +178,11 @@ function integerFile(lines) {
   return [body.length & 255, body.length >> 8, ...body];
 }
 const INT_PROGRAM = integerFile([
-  intLine(10, [0x61, 0x28, ...hi("HI THERE"), 0x29]),                         // PRINT "HI THERE"
-  intLine(20, [...hi("X1"), 0x71, ...num(5), 0x03, 0x62, ...hi("X1")]),       // X1=5: PRINT X1
-  intLine(30, [0x5d, ...hi(" NOTE: $5!")]),                                    // REM NOTE: $5!
-  intLine(40, [0x60, ...hi("X1"), 0x19, ...num(3), 0x25, 0x61, 0x28, ...hi("BIG"), 0x29]), // IF X1>3 THEN PRINT "BIG"
-  intLine(50, [...hi("A"), 0x40, 0x70, 0x28, ...hi("OK"), 0x29, 0x03, 0x61, ...hi("A"), 0x40]), // A$="OK": PRINT A$
+  intLine(10, [0x61, 0x28, ...high("HI THERE"), 0x29]),                         // PRINT "HI THERE"
+  intLine(20, [...high("X1"), 0x71, ...num(5), 0x03, 0x62, ...high("X1")]),       // X1=5: PRINT X1
+  intLine(30, [0x5d, ...high(" NOTE: $5!")]),                                    // REM NOTE: $5!
+  intLine(40, [0x60, ...high("X1"), 0x19, ...num(3), 0x25, 0x61, 0x28, ...high("BIG"), 0x29]), // IF X1>3 THEN PRINT "BIG"
+  intLine(50, [...high("A"), 0x40, 0x70, 0x28, ...high("OK"), 0x29, 0x03, 0x61, ...high("A"), 0x40]), // A$="OK": PRINT A$
   intLine(60, [0x51]),                                                         // END
 ]);
 
@@ -413,4 +413,43 @@ test("ONERR GOTO catches END OF DATA: PEEK(222) is 5 and the program goes on", a
     "RUN",
   ]);
   assert.match(text, /\]RUN\n\?EXTRA IGNORED\n--- 3 LINES, ERROR CODE 5$/);
+});
+
+// Machine code that prints a zero-ended message through COUT, then goes on
+// with `tail`; the message follows the code. At `origin`.
+function printing(origin, message, tail) {
+  const at = origin + 13 + tail.length;
+  return [0xa2, 0x00, 0xbd, at & 255, at >> 8, 0xf0, 0x06, 0x20, 0xed, 0xfd, 0xe8, 0xd0, 0xf5, ...tail, ...message, 0];
+}
+const hi = (s) => [...s].map((c) => c.charCodeAt(0) | 0x80);
+
+test("DOS commands need no space after their name, as DOS 3.3's table search found them", async () => {
+  const { text } = await drive(codeDisk(), ["NEW", '10 PRINT CHR$(4);"BLOADPICTURE": PRINT PEEK(8192)', "RUN"]);
+  assert.match(text, /\]RUN\n1$/);
+});
+
+test("machine code's COUT reaches DOS: BRUN jumps, READ feeds GETLN, an empty command ends it", async () => {
+  // LOADER prints Ctrl-D BRUN NEXT. NEXT opens NOTES, READs from byte $7,
+  // takes a line with GETLN1, ends the READ, prints the line and goes to $3D0.
+  const loader = printing(0x6000, [0x8d, 0x84, ...high("BRUN NEXT"), 0x8d], [0x60]);
+  const o = 0x6100, m1 = [0x8d, 0x84, ...high("OPEN NOTES"), 0x8d, 0x84, ...high("READ NOTES,B$7"), 0x8d];
+  const m2 = [0x8d, 0x84, 0x8d];
+  const tail = [
+    0x20, 0x6f, 0xfd,                                                   // JSR GETLN1
+    ...printing(o + 16, [], []).slice(0, 13),                           // print m2 (its address set below)
+    0xa2, 0x00, 0xbd, 0x00, 0x02, 0x20, 0xed, 0xfd, 0xe8, 0xc9, 0x8d, 0xd0, 0xf5,   // print $200 to the return
+    0x4c, 0xd0, 0x03,                                                   // JMP $3D0
+  ];
+  const next = printing(o, m1, tail);
+  const m2At = o + 13 + tail.length + m1.length + 1;
+  next[16 + 3] = m2At & 255; next[16 + 4] = m2At >> 8;
+  next.push(...m2, 0);
+  const disk = buildDisk([
+    { name: "NOTES", type: "T", bytes: textFile("HELLO, WORLD\nSECOND\n") },
+    { name: "LOADER", type: "B", bytes: [0x00, 0x60, loader.length & 255, loader.length >> 8, ...loader] },
+    { name: "NEXT", type: "B", bytes: [0x00, 0x61, next.length & 255, next.length >> 8, ...next] },
+  ]);
+  const { b, text } = await drive(disk, ["BRUN LOADER"]);
+  assert.match(text, /\]BRUN LOADER\n+WORLD$/);
+  assert.equal(b.mode, "ready");
 });

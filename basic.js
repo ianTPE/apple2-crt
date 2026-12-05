@@ -486,9 +486,9 @@ export function createBasic({
   const dosOptions = (parts) => {
     const out = {};
     for (const part of parts) {
-      const m = /^\s*([LRBSDV])\s*(\d{1,5})\s*$/.exec(part);
+      const m = /^\s*([LRBSDV])\s*(\$[0-9A-F]{1,4}|\d{1,5})\s*$/.exec(part);    // DOS took $hex as well
       if (!m) fail("SYNTAX ERROR");
-      out[m[1]] = Number(m[2]);
+      out[m[1]] = m[2][0] === "$" ? parseInt(m[2].slice(1), 16) : Number(m[2]);
     }
     return out;
   };
@@ -1629,6 +1629,7 @@ export function createBasic({
     cpu.pc = at;
     cpu.push((RETURN_TRAP - 1) >> 8); cpu.push((RETURN_TRAP - 1) & 0xff);
     machine = { from };
+    coutCommand = null;
     mode = "running";
   }
   // The end of a ROM routine: back to whoever called it.
@@ -1655,8 +1656,26 @@ export function createBasic({
   }
   // COUT: a character with the high bit set prints as INVFLG ($32) says;
   // without it, it goes on the screen as it is (inverse or flashing).
+  // DOS's output hook saw COUT too: a Ctrl-D at the start of a line begins a
+  // command, gathered unseen until the return and then run, as a program's
+  // PRINT D$ would (Mystery House sends BRUN ADVENTURE this way). Returns how
+  // the machine code goes on: "jump" if BRUN went to new code (DOS JMPs to it,
+  // never back), "left" if RUN went back to BASIC.
+  let coutCommand = null, dosJumped = false;
   function cout(a) {
     const c = a & 0x7f;
+    if (coutCommand !== null) {
+      if (c !== 0x0d) { coutCommand += String.fromCharCode(c); return; }
+      const line = coutCommand.toUpperCase();
+      coutCommand = null;
+      dosJumped = false;
+      reading = null;                      // any DOS command, an empty one too, ends READ
+      if (line.trim() && !command(line, true)) fail("SYNTAX ERROR");
+      if (!machine) return "left";
+      if (dosJumped) { dosJumped = false; return "jump"; }
+      return;
+    }
+    if (c === 0x04 && cx === 0) { coutCommand = ""; return; }
     if (a >= 0x80 && c < 0x20) {
       if (c === 0x0d) newline();
       else if (c === 0x07) bell();
@@ -1669,11 +1688,22 @@ export function createBasic({
     putChar(encode(String.fromCharCode(c), coutAttr()));
   }
   const setBase = (row) => { const a = textRow(row); ram[0x28] = a & 0xff; ram[0x29] = a >> 8; };
+  // While DOS is READing a file, its input hook gives machine code the file's
+  // characters, not keys, and nothing is echoed (NOMON).
   function waitForKey() {
+    if (reading) { cpu.a = (fileChar() ?? endOfData()).charCodeAt(0) | 0x80; returnFromRom(); return; }
     if (kbd & 0x80) { cpu.a = kbd; kbd &= 0x7f; returnFromRom(); return; }
     machineWait = "key"; mode = "get";
   }
   function getLine(prompt) {
+    if (reading) {
+      const text = fileLine().slice(0, 255);
+      for (let k = 0; k < text.length; k++) ram[0x200 + k] = text.charCodeAt(k) | 0x80;
+      ram[0x200 + text.length] = 0x8d;
+      cpu.x = text.length;
+      returnFromRom();
+      return;
+    }
     inputPrompt = ram[0x33] >= 0xa0 && prompt ? String.fromCharCode(ram[0x33] & 0x7f) : "";
     machineWait = "line"; mode = "input";
   }
@@ -1769,6 +1799,7 @@ export function createBasic({
         vtime += 20 / CYCLES_PER_MS;
         if (how === "wait") { if (machineWait) return false; continue; }
         if (how === "left") return false;
+        if (how === "jump") continue;
         returnFromRom();
         continue;
       }
@@ -1923,10 +1954,26 @@ export function createBasic({
       if (n >= from && n <= to) emitPrint(`${n} ${text}\n`, false);
     }
   }
+  // DOS 3.3 found a command by trying its table (CMDTXTBL) in order against the
+  // start of the line, skipping spaces (PURGECMD), so no space is needed after
+  // the name: PRINT D$;"BLOADAUTO LOAD OBJ" is BLOAD AUTO LOAD OBJ.
+  const DOS_COMMANDS = ["INIT", "LOAD", "SAVE", "RUN", "CHAIN", "DELETE", "LOCK", "UNLOCK", "CLOSE", "READ", "EXEC",
+    "WRITE", "POSITION", "OPEN", "APPEND", "RENAME", "CATALOG", "MON", "NOMON", "PR#", "IN#", "MAXFILES", "FP", "INT",
+    "BSAVE", "BLOAD", "BRUN", "VERIFY"];
+  function dosCommand(text) {
+    for (const name of DOS_COMMANDS) {
+      let i = 0;
+      const matched = [...name].every((ch) => { while (text[i] === " ") i++; return text[i++] === ch; });
+      if (matched) return [name, text.slice(i).trim()];
+    }
+    return null;
+  }
   function command(line, fromCtrlD = false) {
     const trimmed = line.trim();
-    const [verb, ...rest] = trimmed.split(/\s+/);
-    const arg = rest.join(" ");
+    let [verb, ...rest] = trimmed.split(/\s+/);
+    let arg = rest.join(" ");
+    const found = fromCtrlD ? dosCommand(trimmed) : null;
+    if (found && found[0] !== "PR#" && found[0] !== "IN#") [verb, arg] = found;
     const echoDos = () => { if (monCommands && fromCtrlD) write(trimmed + "\n", false); };
     switch (verb) {
       case "LIST": {
@@ -1953,6 +2000,7 @@ export function createBasic({
       case "CLOSE": echoDos(); closeText(arg); return true;
       case "RUN":
         echoDos();
+        machine = null; machineWait = null;      // from machine code's COUT: on to BASIC
         if (/^\d+$/.test(arg)) start(Number(arg));
         else { if (arg) loadFile(arg); start(); }
         return true;
@@ -1973,6 +2021,7 @@ export function createBasic({
         if (!arg) fail("SYNTAX");
         echoDos();
         const at = bload(arg);
+        if (machine) { cpu.pc = at; dosJumped = true; return true; }   // from machine code's COUT: JMP (ADRPRSD)
         if (mode === "running") { startMachineCode(at, "basic"); return true; }
         startMachineCode(at, "dos");
         slice();
