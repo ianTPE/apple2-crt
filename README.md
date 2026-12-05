@@ -157,7 +157,7 @@ Executing `BRK` or jumping to any unmapped `$C000–$FFFF` address prints the PC
 ]10 PRINT CHR$(4);"CATALOG"         issue a DOS command from BASIC via Ctrl-D
 ```
 
-Total disk capacity is 560 sectors (matching a 140 KB 5.25-inch DOS 3.3 floppy). `CATALOG` labels files `A` (Applesoft) or `I` (Integer BASIC), and `LOAD` / `RUN` switches dialect automatically. Integer BASIC enforces `-32767..32767` (`*** >32767 ERR`), truncating integer division, and `RND(N)` returning `0..N-1`. Disk errors print without a leading `?` or `ERROR` (`FILE LOCKED`, `FILE NOT FOUND`), matching DOS 3.3.
+Total disk capacity is 560 sectors (matching a 140 KB 5.25-inch DOS 3.3 floppy). `CATALOG` labels files `A` (Applesoft) or `I` (Integer BASIC), and `LOAD` / `RUN` switches dialect automatically. Integer BASIC enforces `-32767..32767` (`*** >32767 ERR`), truncating integer division, and `RND(N)` returning `0..N-1`. Its `INPUT` follows the Integer BASIC ROM: `INPUT "WHO",W$` (a comma after the prompt), `?` only for numbers, a string takes the whole line, and a bad number prints the error and `RETYPE LINE`. Disk errors print without a leading `?` or `ERROR` (`FILE LOCKED`, `FILE NOT FOUND`), matching DOS 3.3.
 
 ## Why circa 1983
 

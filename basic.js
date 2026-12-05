@@ -1416,16 +1416,22 @@ export function createBasic({
   }
 
   // INPUT "PROMPT";A  shows the prompt as is; INPUT A,B  shows "?".
+  // Integer BASIC: INPUT "QUANTITY",Q takes a comma after the prompt, and
+  // only a number asks with "?"; a string waits without one.
   function input(p) {
-    let prompt = "?";
+    let prompt = "?", text = null;
     const t = p.token();
-    if (t && t.type === "str") { p.i++; p.need(";"); prompt = t.value; }
+    if (t && t.type === "str") { p.i++; p.need(dialect === "int" ? "," : ";"); prompt = text = t.value; }
     const targets = [p.target()];
     while (p.take(",")) targets.push(p.target());
     end(p);
-    inputPrompt = prompt;
     inputTargets = targets;
     inputGot = [];
+    if (dialect === "int") {
+      intInput = { next: 0, numbers: [] };
+      prompt = (text ?? "") + (targets[0].name.endsWith("$") ? "" : "?");
+    }
+    inputPrompt = prompt;
     mode = "input";
   }
 
@@ -1612,6 +1618,49 @@ export function createBasic({
       k++;
     }
   }
+  // Integer BASIC's INPUT, as its ROM did it. A string takes the whole line,
+  // commas and all. A number line is numbers between commas: they go to the
+  // number variables in turn, and when a line runs out the next number is
+  // asked for with "?"; numbers left over are dropped without a word. A line
+  // that isn't numbers is the error (*** SYNTAX ERR, or *** >32767 ERR) and
+  // "RETYPE LINE", and that item is asked for again; what was already given
+  // stays given.
+  let intInput = { next: 0, numbers: [] };
+  function intAnswer(line) {
+    const at = intInput;
+    const isString = (k) => inputTargets[k].name.endsWith("$");
+    const set = (k, v) => {
+      try { inputTargets[k].set(v); return true; } catch (e) {
+        if (!(e instanceof BasicError)) throw e;
+        stop(formatError(e.message, current)); update(); return false;
+      }
+    };
+    if (isString(at.next)) {
+      if (!set(at.next, line)) return;
+      at.next++;
+    } else {
+      const fields = line.replace(/ /g, "") === "" ? [] : line.split(",").map((f) => f.replace(/ /g, ""));
+      const bad = fields.find((f) => !/^[-+]?\d+$/.test(f));
+      if (bad !== undefined || fields.some((f) => Math.abs(Number(f)) > 32767)) {
+        write(formatError(bad !== undefined ? "SYNTAX" : ">32767") + "\nRETYPE LINE\n", false);
+        inputPrompt = "?";
+        update();
+        return;
+      }
+      at.numbers = fields.map(Number);
+      while (at.next < inputTargets.length && !isString(at.next) && at.numbers.length) {
+        if (!set(at.next, at.numbers.shift())) return;
+        at.next++;
+      }
+    }
+    if (at.next < inputTargets.length) {
+      inputPrompt = isString(at.next) ? "" : "?";
+      update();
+      return;
+    }
+    mode = "running";
+    slice();
+  }
   const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(E[-+]?\d+)?$/;
   let inputGot = [], inputFirstPrompt = "";   // answers so far; the prompt to go back to
   function answer(line) {
@@ -1629,39 +1678,27 @@ export function createBasic({
       return;
     }
     let parsed;
-    if (dialect === "int") {
-      // Integer BASIC: the old way, commas between answers and ?REENTER if short.
-      const values = inputTargets.length > 1 ? line.split(",") : [line];
-      parsed = [];
-      for (let k = 0; k < inputTargets.length; k++) {
-        const raw = (values[k] ?? "").trim();
-        if (inputTargets[k].name.endsWith("$")) parsed.push(raw);
-        else if (/^[-+]?\d+$/.test(raw) && Math.abs(Number(raw)) <= 32767) parsed.push(Number(raw));
-        else { write("?REENTER\n", false); update(); return; }
+    if (dialect === "int") { intAnswer(line); return; }
+    // Applesoft: a bad number is ?REENTER and the whole INPUT again; too few
+    // answers asks for the rest with "??"; too many is ?EXTRA IGNORED.
+    if (!inputGot.length) inputFirstPrompt = inputPrompt;
+    const { items, extra } = splitAnswer(line);
+    let used = 0;
+    while (inputGot.length < inputTargets.length && used < items.length) {
+      const text = items[used++];
+      if (inputTargets[inputGot.length].name.endsWith("$")) inputGot.push(text);
+      else if (NUMBER.test(text)) inputGot.push(Number(text));
+      else {
+        write("?REENTER\n", false);
+        inputGot = []; inputPrompt = inputFirstPrompt;
+        update();
+        return;
       }
-      if (values.length < inputTargets.length) { write("?REENTER\n", false); update(); return; }
-    } else {
-      // Applesoft: a bad number is ?REENTER and the whole INPUT again; too few
-      // answers asks for the rest with "??"; too many is ?EXTRA IGNORED.
-      if (!inputGot.length) inputFirstPrompt = inputPrompt;
-      const { items, extra } = splitAnswer(line);
-      let used = 0;
-      while (inputGot.length < inputTargets.length && used < items.length) {
-        const text = items[used++];
-        if (inputTargets[inputGot.length].name.endsWith("$")) inputGot.push(text);
-        else if (NUMBER.test(text)) inputGot.push(Number(text));
-        else {
-          write("?REENTER\n", false);
-          inputGot = []; inputPrompt = inputFirstPrompt;
-          update();
-          return;
-        }
-      }
-      if (inputGot.length < inputTargets.length) { inputPrompt = "??"; update(); return; }
-      if (used < items.length || extra) write("?EXTRA IGNORED\n", false);
-      parsed = inputGot;
-      inputGot = []; inputPrompt = inputFirstPrompt;
     }
+    if (inputGot.length < inputTargets.length) { inputPrompt = "??"; update(); return; }
+    if (used < items.length || extra) write("?EXTRA IGNORED\n", false);
+    parsed = inputGot;
+    inputGot = []; inputPrompt = inputFirstPrompt;
     mode = "running";
     try {
       inputTargets.forEach((into, k) => into.set(parsed[k]));

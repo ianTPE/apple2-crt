@@ -540,3 +540,21 @@ test("INPUT: a bad number is ?REENTER and the whole INPUT again", async () => {
   const { text } = await session(["NEW", '10 INPUT "X,Y? ";X,Y', '20 PRINT X+Y', "RUN", "1", "Z", "4,5"]);
   assert.match(text, /X,Y\? 1\n\?\?Z\n\?REENTER\nX,Y\? 4,5\n9$/);
 });
+
+test("Integer BASIC INPUT: ? only for numbers, strings take the whole line", async () => {
+  const { b, text } = await session(["INT", "NEW", '10 INPUT "WHO",W$', "20 INPUT N", '30 PRINT W$;"/";N', "RUN", "SMITH, JOHN", "7"]);
+  assert.match(text, /\nWHOSMITH, JOHN\n\?7\nSMITH, JOHN\/7$/);
+  assert.equal(b.dialect, "int");
+});
+
+test("Integer BASIC INPUT: numbers between commas, ? for the rest, extras dropped", async () => {
+  const short = await session(["INT", "NEW", "10 INPUT A,B,C", '20 PRINT A;" ";B;" ";C', "RUN", "1, 2", "-3,4,5"]);
+  assert.match(short.text, /\]?RUN\n\?1, 2\n\?-3,4,5\n1 2 -3$/);
+  const empty = await session(["INT", "NEW", "10 INPUT A", "20 PRINT A", "RUN", "", "9"]);
+  assert.match(empty.text, /RUN\n\?\n\?9\n9$/);                       // nothing typed: asked again
+});
+
+test("Integer BASIC INPUT: a bad line is the error and RETYPE LINE, for that item only", async () => {
+  const { text } = await session(["INT", "NEW", "10 INPUT A,B", '20 PRINT A;" ";B', "RUN", "1", "X", "40000", "2"]);
+  assert.match(text, /\?1\n\?X\n\*\*\* SYNTAX ERR\nRETYPE LINE\n\?40000\n\*\*\* >32767 ERR\nRETYPE LINE\n\?2\n1 2$/);
+});
