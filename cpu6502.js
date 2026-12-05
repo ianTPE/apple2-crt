@@ -1,6 +1,8 @@
 // A 6502, the NMOS one in the 1983 Apple IIe: the 151 documented opcodes,
-// decimal mode as the NMOS part did it (N, V and Z from the binary sum), the
-// JMP ($xxFF) page-wrap bug, and cycle counts with the page-crossing extras.
+// decimal mode as the NMOS part did it (ADC takes N and V from the sum after
+// the low digit is adjusted and Z from the binary sum; SBC's flags are all
+// binary), the JMP ($xxFF) page-wrap bug, and cycle counts with the
+// page-crossing extras.
 // Undocumented opcodes run as 1-byte, 2-cycle NOPs.
 //
 //   const cpu = createCpu({ read: (a) => byte, write: (a, v) => {} });
