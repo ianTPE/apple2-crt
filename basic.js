@@ -24,6 +24,8 @@ const VERSION = (new URL(import.meta.url).searchParams.get("v") ?? "local").toUp
 const STORE = "apple2-crt-disk";
 
 class BasicError extends Error {}
+// The host's stack running out (too deep a nesting) is the 6502's running out.
+const asBasicError = (e) => (e instanceof RangeError ? new BasicError("OUT OF MEMORY") : e);
 const fail = (message) => { throw new BasicError(message); };
 
 // --- Tokens -----------------------------------------------------------------
@@ -574,7 +576,8 @@ export function createBasic({
           return;
         }
       }
-    } catch (e) {
+    } catch (caught) {
+      const e = asBasicError(caught);
       if (!(e instanceof BasicError)) throw e;
       freshLine();
       stop(errorLine(e.message, current));
@@ -893,16 +896,22 @@ export function createBasic({
   }
 
   // DEF FN A(X) = X * X: kept among the variables as "FN A".
+  // A function that calls itself ran Applesoft out of stack: ?OUT OF MEMORY.
+  // Bounded here, so it is an error and not a frozen machine.
+  let fnDepth = 0;
   function callFn(fnName, arg) {
     const fn = variables.get("FN " + fnName) ?? fail("UNDEF'D FUNCTION");
+    if (fnDepth >= 100) fail("OUT OF MEMORY");
     const saved = variables.get(fn.param);
     variables.set(fn.param, arg);
+    fnDepth++;
     try {
       const p = parser(fn.body, 0);
       const v = p.expression();
       if (!p.done()) fail("SYNTAX");
       return v;
     } finally {
+      fnDepth--;
       if (saved === undefined) variables.delete(fn.param); else variables.set(fn.param, saved);
     }
   }
@@ -1677,7 +1686,8 @@ export function createBasic({
         slice();
         return;
       }
-    } catch (e) {
+    } catch (caught) {
+      const e = asBasicError(caught);
       if (!(e instanceof BasicError)) throw e;
       write(errorLine(e.message) + "\n", false);
     }

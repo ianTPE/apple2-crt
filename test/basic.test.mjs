@@ -687,3 +687,13 @@ test("after THEN only REM itself is a remark: REMAIN and REM$ are variables", as
   const fp = await session(["NEW", "10 IF 1 THEN REMAIN=7: PRINT REMAIN", "20 IF 1 THEN REM: PRINT 99", "RUN"]);
   assert.match(fp.text, /\]RUN\n7$/);
 });
+
+test("a DEF FN that calls itself is ?OUT OF MEMORY ERROR, and the machine goes on", { timeout: 5000 }, async () => {
+  const { b, text } = await session(["NEW", "10 DEF FN A(X) = FN A(X)", "20 PRINT FN A(1)", "RUN", "PRINT 2+3"]);
+  assert.match(text, /\]RUN\n\?OUT OF MEMORY ERROR IN 20\n\]PRINT 2\+3\n5$/);
+  assert.equal(b.mode, "ready");
+  const direct = await session(["NEW", "10 DEF FN B(X) = FN B(X) + 1", "RUN", "PRINT FN B(1)", "PRINT 7"]);
+  assert.match(direct.text, /\?OUT OF MEMORY ERROR\n\]PRINT 7\n7$/);
+  const fine = await session(["NEW", "10 DEF FN S(X) = X * X", "20 DEF FN T(X) = FN S(X) + 1", "30 PRINT FN T(3)", "RUN"]);
+  assert.match(fine.text, /10$/);                                // functions calling others still work
+});
