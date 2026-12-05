@@ -299,16 +299,41 @@
       return path;
     }
 
-    function loftLoops(loops, outward = false) {
+    function sampleRoundedRect(w, h, r, cx = 0, cy = 0, edgeSegs = 16, cornerSegs = 10) {
+      const pts = [], hx = w / 2 - r, hy = h / 2 - r;
+      const corners = [
+        [cx + hx, cy - hy, -Math.PI / 2, 0],
+        [cx + hx, cy + hy, 0, Math.PI / 2],
+        [cx - hx, cy + hy, Math.PI / 2, Math.PI],
+        [cx - hx, cy - hy, Math.PI, 1.5 * Math.PI],
+      ];
+      for (let c = 0; c < 4; c++) {
+        const [ox, oy, a0, a1] = corners[c];
+        for (let j = 0; j < cornerSegs; j++) {
+          const a = a0 + (a1 - a0) * (j / cornerSegs);
+          pts.push({ x: ox + r * Math.cos(a), y: oy + r * Math.sin(a) });
+        }
+        const [nx, ny, na0] = corners[(c + 1) % 4];
+        const x0 = ox + r * Math.cos(a1), y0 = oy + r * Math.sin(a1);
+        const x1 = nx + r * Math.cos(na0), y1 = ny + r * Math.sin(na0);
+        for (let j = 0; j < edgeSegs; j++) {
+          const t = j / edgeSegs;
+          pts.push({ x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t });
+        }
+      }
+      return pts;
+    }
+
+    function loftLoops(loops, outward = false, edgeSegs = 16) {
       const geo = new THREE.BufferGeometry();
       const vertices = [], indices = [];
       for (const [width, height, radius, z, cy = 0] of loops) {
-        const loop = roundedRect(new THREE.Path(), width, height, radius, 0, cy).getPoints(12);
-        loop.pop(); // roundedRect returns to its starting point
+        const loop = sampleRoundedRect(width, height, radius, 0, cy, edgeSegs, 10);
         const start = vertices.length / 3;
         const firstIndex = indices.length;
         for (let i = 0; i < loop.length; i++) {
-          vertices.push(loop[i].x, loop[i].y, z);
+          const vz = typeof z === "function" ? z(loop[i].x, loop[i].y) : z;
+          vertices.push(loop[i].x, loop[i].y, vz);
           if (start === 0) continue;
           const next = (i + 1) % loop.length;
           const prev = start - loop.length;
@@ -535,13 +560,23 @@
     bezel.position.z = 0.048 - BROWN_DEPTH - BROWN_BEVEL;
     head.add(bezel);
 
-    // The reveal slopes back from the wide brown inner bezel to a dark charcoal CRT gasket.
+    // Spherical 12-inch 1R CRT bulb contour: radius 2.85 (~520 mm, ~2.2 cm corner-to-center sag),
+    // with the glass crown rising to z = 0.044 and the four corners receding into the bezel.
+    const TUBE_R = 2.85, CRT_APEX = 0.044, HX = FACE_W / 2, HY = 0.5;
+    const bulge = (x, y) => CRT_APEX - (TUBE_R - Math.sqrt(TUBE_R * TUBE_R - x * x - y * y));
+    const slope = (x, y) => {
+      const zs = Math.sqrt(TUBE_R * TUBE_R - x * x - y * y);
+      return [-x / zs, -y / zs];
+    };
+
+    // The reveal slopes back from the flat brown inner bezel and moulds onto the spherical CRT gasket:
+    // shallow at the top/bottom midpoints, deeper along the left/right sides, and deepest in the four corners.
     const reveal = loftLoops([
-      [1.384, 1.036, 0.064, 0.048],
-      [1.336, 1.000, 0.070, 0.020],
-      [FACE_W - 0.01, 0.99, 0.071, 0.012],
-      [FACE_W - 0.03, 0.97, 0.070, 0.010],
-    ]);
+      [1.366, 1.018, 0.059, 0.042],
+      [1.342, 1.002, 0.068, (x, y) => 0.42 * 0.042 + 0.58 * (bulge(x, y) + 0.004)],
+      [FACE_W - 0.008, 0.992, 0.075, (x, y) => bulge(x, y) + 0.0035],
+      [FACE_W - 0.028, 0.972, 0.074, (x, y) => bulge(x, y) + 0.0012],
+    ], false, 24);
     head.add(new THREE.Mesh(reveal, [brownReveal, brownReveal, darkRecess]));
 
     // Upper-right latching square power push-button and green pilot light.
@@ -585,28 +620,24 @@
     texture.flipY = false; // the snapshot is uploaded as-is; the plane's UVs flip it
 
     // --- The faceplate ------------------------------------------------------------
-    // A "pillow": z = S (1 - u²)(1 - v²) with u = x / (FACE_W / 2), v = y / 0.5. It
-    // is 0 along the whole rim, so the rim is still the flat FACE_W × 1 rectangle the
-    // hit testing maps the form onto, and it meets the flat bezel without a gap.
-    // Only z moves: x, y and the UVs stay as on the flat plane, so the form is
-    // not stretched and looks undistorted head-on.
-    const SAG = 0.06, HX = FACE_W / 2, HY = 0.5;
-    const bulge = (x, y) => SAG * (1 - (x / HX) ** 2) * (1 - (y / HY) ** 2);
-    const slope = (x, y) => [
-      -2 * x / HX ** 2 * SAG * (1 - (y / HY) ** 2),
-      -2 * y / HY ** 2 * SAG * (1 - (x / HX) ** 2),
-    ];
+    // A spherical cap z = CRT_APEX - (R - sqrt(R² - x² - y²)) matching an early-1980s
+    // 1R 12-inch tube, with the inner bezel reveal moulded around its receding rim and
+    // corners. Only z moves: x, y and the UVs stay on the FACE_W × 1 grid so hit testing
+    // maps the form cleanly onto the glass.
     // Displaced on the CPU, not with a positionNode: the Raycaster (touch ripple,
     // hit testing) and the bounding sphere only see the geometry's own positions.
     const geometry = new THREE.PlaneGeometry(FACE_W, 1, 56, 42);
     const position = geometry.attributes.position, normal = geometry.attributes.normal;
     const n = new THREE.Vector3();
+    let sumZ = 0;
     for (let i = 0; i < position.count; i++) {
-      const x = position.getX(i), y = position.getY(i), [gx, gy] = slope(x, y);
-      position.setZ(i, bulge(x, y));
+      const x = position.getX(i), y = position.getY(i), z = bulge(x, y), [gx, gy] = slope(x, y);
+      position.setZ(i, z);
+      sumZ += z;
       n.set(-gx, -gy, 1).normalize();
       normal.setXYZ(i, n.x, n.y, n.z);
     }
+    const avgZ = sumZ / position.count;
     // WebGPU texture rows run top-down, like the DOM, so flip V on the plane.
     const uvs = geometry.attributes.uv;
     for (let i = 0; i < uvs.count; i++) uvs.setY(i, 1 - uvs.getY(i));
@@ -644,9 +675,9 @@
     const line = p.y.div(4).sub(0.375);
     const scanFade = smoothstep(0.25, 0.5, fwidth(line)).oneMinus();
     picture = picture.mul(mix(float(1), cos(line.mul(2 * Math.PI)).mul(0.25).add(0.85), scanFade));
-    // Vignette, and the picture's rounded corners (the bezel opening's 0.07 units).
+    // Vignette, and the picture's rounded corners matching the moulded CRT gasket.
     picture = picture.mul(pow(st.x.mul(st.y).mul(st.x.oneMinus()).mul(st.y.oneMinus()).mul(16), 0.12));
-    const CORNER = 0.07 * form.offsetHeight;
+    const CORNER = 0.085 * form.offsetHeight;
     const q = abs(p.sub(pxSize.mul(0.5))).sub(pxSize.mul(0.5).sub(CORNER));
     const corner = length(max(q, vec2(0))).add(min(max(q.x, q.y), 0)).sub(CORNER);
     const edge = max(fwidth(corner), 0.01);
@@ -798,9 +829,9 @@
     // hit-tests where the pointer is, though, so for a mouse or pen the plane is
     // the faceplate's tangent plane under the pointer: exact there, and still
     // well under a pixel off one pointer event later. A finger has no hover, so
-    // a tap lands on the plane at the bulge's average depth (4/9 of the sag),
+    // a tap lands on the plane at the faceplate's average depth (avgZ),
     // and its click and focus follow that first hit: measured in Chrome 158,
-    // up to ~10 form px off from the default view and ~25 px from the steepest
+    // up to ~16 form px off from the default view and ~35 px from the steepest
     // allowed angle. The fields and button are big enough for that; once the
     // finger is down (dragging a text selection, say) the tangent plane is back.
     const local = new THREE.Matrix4(), toCss = new THREE.Matrix4(), m = new THREE.Matrix4();
@@ -821,7 +852,7 @@
       // The layout size, not getBoundingClientRect(): once a canvas transform is
       // set, the bounding rect is the projected quad.
       const width = form.offsetWidth, height = form.offsetHeight;
-      let x0 = 0, y0 = 0, z0 = 4 / 9 * SAG, gx = 0, gy = 0;
+      let x0 = 0, y0 = 0, z0 = avgZ, gx = 0, gy = 0;
       if (aim) {
         const bounds = canvas.getBoundingClientRect();
         pointer.set(2 * (aim[0] - bounds.left) / bounds.width - 1, 1 - 2 * (aim[1] - bounds.top) / bounds.height);
