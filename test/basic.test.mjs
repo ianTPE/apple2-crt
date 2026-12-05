@@ -590,3 +590,10 @@ test("Integer BASIC: an error in a program says STOPPED AT, and so does Ctrl-C",
   assert.match(printed, />RUN\nSTOPPED AT 10\n$/);
   assert.equal(beeps, 0);                                   // Ctrl-C in Integer BASIC is quiet
 });
+
+test("dividing by zero: *** >32767 ERR in Integer BASIC, ?DIVISION BY ZERO ERROR in Applesoft", async () => {
+  const int = await session(["INT", "NEW", "10 PRINT 1/0", "RUN", "PRINT 5 MOD 0"]);
+  assert.match(int.text, />RUN\n\*\*\* >32767 ERR\nSTOPPED AT 10\n>PRINT 5 MOD 0\n\*\*\* >32767 ERR$/);
+  const fp = await session(["PRINT 1/0"]);
+  assert.match(fp.text, /\?DIVISION BY ZERO ERROR$/);
+});

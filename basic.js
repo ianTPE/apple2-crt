@@ -653,17 +653,20 @@ export function createBasic({
         else return v;
       }
     }
+    // Integer BASIC's divide routine (for / and MOD) gives ">32767" for a zero
+    // divisor; Applesoft has its own DIVISION BY ZERO.
+    const divideByZero = () => fail(dialect === "int" ? ">32767" : "DIVISION BY ZERO");
     function product() {
       let v = unary();
       for (;;) {
         if (take("*")) v = checkNum(num(v) * num(unary()));
         else if (take("/")) {
           const r = num(unary());
-          if (r === 0) fail("DIVISION BY ZERO");
+          if (r === 0) divideByZero();
           v = checkNum(dialect === "int" ? Math.trunc(num(v) / r) : num(v) / r);
         } else if (take("MOD")) {
           const r = num(unary());
-          if (r === 0) fail("DIVISION BY ZERO");
+          if (r === 0) divideByZero();
           v = checkNum(Math.trunc(num(v)) % Math.trunc(r));
         } else return v;
       }
