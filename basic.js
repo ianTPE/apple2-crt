@@ -702,6 +702,7 @@ export function createBasic({
           const args = [expression()];
           while (take(",")) args.push(expression());
           need(")");
+          if (dry && dialect === "int" && args.length !== INT_FUNCTIONS.get(t.value)) fail("SYNTAX");
           if (dry) return t.value.endsWith("$") ? "" : 0;
           const v = FUNCTIONS[t.value](...args);
           if (typeof v === "number" && !Number.isFinite(v)) fail("OVERFLOW");
@@ -765,8 +766,10 @@ export function createBasic({
   // kept (a number over 32767 was "*** >32767 ERR"). These are the statements
   // and functions of its table that this BASIC does; Applesoft's others (HOME,
   // GET, READ, CHR$ ...) were never Integer BASIC's.
-  const INT_FUNCTIONS = new Set(["ABS", "ASC", "LEN", "PDL", "PEEK", "RND", "SCRN", "SGN"]);
+  // Integer BASIC's functions and how many arguments each takes.
+  const INT_FUNCTIONS = new Map([["ABS", 1], ["ASC", 1], ["LEN", 1], ["PDL", 1], ["PEEK", 1], ["RND", 1], ["SCRN", 2], ["SGN", 1]]);
   function checkSyntax(statement, direct) {
+    if (/^REM\b/.test(statement)) return;            // a remark is free text, $ and ! included
     try {
       checkStatement(tokenize(statement), 0, direct);
     } catch (e) {
@@ -810,7 +813,14 @@ export function createBasic({
         break;
       case "IF":
         expr(); p.need("THEN");
-        if (p.token()?.type === "num") { p.i++; break; }
+        if (p.done()) fail("SYNTAX");                    // THEN needs a line number or a statement
+        if (p.token().type === "num") {
+          const n = p.token().value;
+          if (n > 32767) fail(">32767");
+          if (!Number.isInteger(n)) fail("SYNTAX");
+          p.i++;
+          break;
+        }
         checkStatement(tokens, p.i, false);
         return;
       case "LET": case null:

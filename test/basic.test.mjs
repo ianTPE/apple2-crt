@@ -620,3 +620,25 @@ test("Integer BASIC accepts its own statements as typed", async () => {
   const { text } = await session(["INT", "NEW", ...good]);
   assert.doesNotMatch(text, /ERR/);
 });
+
+test("Integer BASIC's typing check: THEN needs something, and a bad line leaves the old one", async () => {
+  const { text } = await session(["INT", "NEW", "10 PRINT 42", "10 IF 1 THEN", "10 IF 1 THEN 40000", "LIST"]);
+  assert.match(text, />10 IF 1 THEN\n\*\*\* SYNTAX ERR\n/);
+  assert.match(text, />10 IF 1 THEN 40000\n\*\*\* >32767 ERR\n/);
+  assert.match(text, />LIST\n10 PRINT 42$/);                     // line 10 as it was
+  const ok = await session(["INT", "NEW", "10 IF 1 THEN 20", "20 IF 0 THEN PRINT 1", "LIST"]);
+  assert.doesNotMatch(ok.text, /ERR/);
+});
+
+test("Integer BASIC: a REM is free text, after a colon too", async () => {
+  const { text } = await session(["INT", "NEW", "10 REM COST = $5!", '20 A = 1: REM 50% OFF; "OK"?', "30 PRINT A", "RUN", "LIST"]);
+  assert.doesNotMatch(text, /ERR/);
+  assert.match(text, />RUN\n1\n>LIST\n10 REM COST = \$5!\n20 A = 1: REM 50% OFF; "OK"\?\n30 PRINT A$/);
+});
+
+test("Integer BASIC checks how many arguments a function gets", async () => {
+  const { text } = await session(["INT", "NEW", "10 PRINT SCRN(1)", "20 PRINT ABS(1,2)", "30 PRINT ABS(-5); SCRN(1,2)", "LIST", "RUN"]);
+  assert.match(text, />10 PRINT SCRN\(1\)\n\*\*\* SYNTAX ERR\n/);
+  assert.match(text, />20 PRINT ABS\(1,2\)\n\*\*\* SYNTAX ERR\n/);
+  assert.match(text, />LIST\n30 PRINT ABS\(-5\); SCRN\(1,2\)\n>RUN\n5\d+$/);   // 5, then the text page's nibble
+});
