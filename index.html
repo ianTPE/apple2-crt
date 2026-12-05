@@ -822,15 +822,27 @@
 
     let allocated = [0, 0], uploads = 0, failures = 0, gpuTexture = null;
 
+    // The browser's default size for the snapshot follows the form's transform
+    // on the canvas, and on a phone it came out at 8058 × 5629: with persistence's
+    // rgba16float textures that is a 363 MB upload buffer, past the device's
+    // 256 MB limit, and the device was lost (a blank scene). No more than the
+    // form's CSS size × the pixel ratio is ever seen, so it is scaled down to
+    // that, keeping its shape, and kept within the device's texture limit.
+    let defaultSize = [0, 0];
     function snapshotSize() {
+      let w, h;
       try {
         const s = canvas.getElementImageDefaultSize(form);
-        return [Math.ceil(s.width), Math.ceil(s.height)];
+        [w, h] = [s.width, s.height];
       } catch {
         const r = form.getBoundingClientRect();
         const scale = canvas.width / canvas.clientWidth;
-        return [Math.ceil(r.width * scale), Math.ceil(r.height * scale)];
+        [w, h] = [r.width * scale, r.height * scale];
       }
+      defaultSize = [Math.ceil(w), Math.ceil(h)];
+      const ratio = renderer.getPixelRatio(), most = device.limits.maxTextureDimension2D;
+      const fit = Math.min(1, (form.offsetWidth * ratio) / w, (form.offsetHeight * ratio) / h, most / w, most / h);
+      return [Math.max(1, Math.ceil(w * fit)), Math.max(1, Math.ceil(h * fit))];
     }
 
     function allocate() {
@@ -873,7 +885,8 @@
       old?.destroy();
       for (const t of oldGlow) t?.destroy();
       allocated = [w, h];
-      show("texture", `${w} × ${h} (CSS ${form.offsetWidth} × ${form.offsetHeight}, DPR ${renderer.getPixelRatio()})`);
+      show("texture", `${w} × ${h} (CSS ${form.offsetWidth} × ${form.offsetHeight}, DPR ${renderer.getPixelRatio()}` +
+        `${defaultSize[0] > w ? `, browser's size ${defaultSize[0]} × ${defaultSize[1]}` : ""})`);
     }
 
     function upload() {
