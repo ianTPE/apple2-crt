@@ -161,7 +161,7 @@ python3 -m http.server 8000     # 或 npm start
 
 ### 真的磁片映像檔
 
-把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並照兩種 BASIC 的 `LIST` 還原方式，把 Applesoft（`A`）和 Integer BASIC（`I`）檔從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用，並自動切換到該檔的 BASIC。`BLOAD NAME` 把 `B` 檔的內容放到它當初存檔的位址（可用 `,A$2000`、`,L$100` 指定位址和長度），`BRUN NAME` 載入後直接跳過去執行：直接打的話，機器碼 `RTS` 後回到提示字元；從程式裡（`PRINT CHR$(4);"BRUN NAME"`）執行的話，程式會接著跑下去。磁片是防寫的（`SAVE`、`BSAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`T` 檔會印 `FILE TYPE MISMATCH`（還不支援文字檔）。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。不是 140 KB DOS 3.3 映像的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 ROM 常式、軟開關或 DOS 內部的程式（或機器碼），不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
+把 DOS 3.3 磁片映像檔（`.dsk`、`.do`，或 ProDOS 磁區順序的 `.po`）拖進頁面，就等於放進磁碟機；在提示字元下會自動列出目錄。`dsk.js` 讀取 VTOC、目錄和每個檔案的磁軌／磁區清單，並照兩種 BASIC 的 `LIST` 還原方式，把 Applesoft（`A`）和 Integer BASIC（`I`）檔從 ROM 的 token 還原成文字，所以 `RUN NAME`、`LOAD NAME`（可加 `,S6,D1`）都能用，並自動切換到該檔的 BASIC。`BLOAD NAME` 把 `B` 檔的內容放到它當初存檔的位址（可用 `,A$2000`、`,L$100` 指定位址和長度），`BRUN NAME` 載入後直接跳過去執行：直接打的話，機器碼 `RTS` 後回到提示字元；從程式裡（`PRINT CHR$(4);"BRUN NAME"`）執行的話，程式會接著跑下去。磁片是防寫的（`SAVE`、`BSAVE`、`DELETE`、`LOCK`、`RENAME`、`INIT` 會印 `WRITE PROTECTED`）；`T` 檔會印 `FILE TYPE MISMATCH`（還不支援文字檔）。`PR#6` 會執行磁片上的 `HELLO`；按 `RESET` 或電源開關則重新以 System Master 開機。140 KB 的 ProDOS 磁片（1984 年才有，比這台機器晚一年）也讀得進來，當成 DOS 3.3 的磁片處理：檔案（子目錄裡的列成 `目錄/檔名`）用 DOS 的格式列出（`BAS` 顯示為 `A`、`INT` 為 `I`、`BIN` 為 `B` 並帶載入位址、`TXT` 為 `T`，其餘為 `S`），所以 `RUN`、`BRUN` 都能用；但不模擬 ProDOS 本身（開機選單、`CAT`、`/VOLUME/` 路徑）。兩者都不是的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 ROM 常式、軟開關或 DOS 內部的程式（或機器碼），不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
 
 ## 為什麼鎖定在 1983 年
 

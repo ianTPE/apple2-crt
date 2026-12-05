@@ -38,7 +38,14 @@ export function readDisk(bytes, { prodosOrder = false } = {}) {
   };
   const looksLikeVtoc = (v) => v[0x27] === 122 && v[0x35] === 16 && v[0x34] > 0 && v[0x34] <= 50 && v[1] <= 34 && v[2] <= 15;
   const sector = sectorAt(prodosOrder ? (s) => PRODOS_ORDER[s] : (s) => s);
-  if (!looksLikeVtoc(sector(17, 0))) throw new DiskError("NOT A DOS 3.3 DISK");
+  if (!looksLikeVtoc(sector(17, 0))) {
+    // Not DOS 3.3: a ProDOS disk, in either sector order, its files shown as DOS's.
+    for (const order of prodosOrder ? [true, false] : [false, true]) {
+      const disk = readProdos(bytes, order);
+      if (disk) return disk;
+    }
+    throw new DiskError("NOT A DOS 3.3 DISK");
+  }
   const vtoc = sector(17, 0);
   const files = [];
   const seen = new Set();
@@ -171,4 +178,77 @@ export function detokenizeInteger(data) {
     at += size;
   }
   return lines;
+}
+
+// --- ProDOS disks (1984), read as if DOS 3.3 had them ----------------------------
+// A ProDOS disk is 280 blocks of 512 bytes; the volume directory starts at
+// block 2. Each file is a seedling (one data block), a sapling (an index
+// block of up to 256 data blocks) or a tree (a master index of index blocks);
+// a directory is a chain of blocks of entries. Files are given back in DOS
+// 3.3's shape, so LOAD, RUN, BLOAD and BRUN take them as they are: BAS ($FC)
+// as A and INT ($FA) as I with their length in front, BIN ($06) as B with its
+// load address (the aux type) and length, TXT ($04) as T; anything else is S.
+// Files in subdirectories are listed as DIR/NAME. Null if it isn't ProDOS.
+const PRODOS_TYPES = { 0xfc: "A", 0xfa: "I", 0x06: "B", 0x04: "T" };
+function readProdos(bytes, prodosOrder) {
+  const fromDos = PRODOS_ORDER.map((_, p) => PRODOS_ORDER.indexOf(p));   // ProDOS-order sector -> DOS sector
+  const block = (b) => {
+    if (b >= 280) throw new DiskError("DAMAGED DISK");
+    if (prodosOrder) return bytes.subarray(b * 512, b * 512 + 512);
+    const t = b >> 3, k = (b & 7) * 2, out = new Uint8Array(512);
+    out.set(bytes.subarray((t * 16 + fromDos[k]) * 256, (t * 16 + fromDos[k]) * 256 + 256), 0);
+    out.set(bytes.subarray((t * 16 + fromDos[k + 1]) * 256, (t * 16 + fromDos[k + 1]) * 256 + 256), 256);
+    return out;
+  };
+  const key = block(2);
+  const nameLength = key[4] & 15;
+  if (key[4] >> 4 !== 0xf || nameLength === 0 || key[0x23] !== 0x27 || key[0x24] !== 0x0d) return null;
+  for (let k = 0; k < nameLength; k++) if (!/[A-Z0-9.]/.test(String.fromCharCode(key[5 + k]))) return null;
+  const word = (b, at) => b[at] | (b[at + 1] << 8);
+  const files = [];
+  const seenDirs = new Set();
+  function directory(first, prefix) {
+    const seen = new Set();
+    for (let b = first, k = 0; b && !seen.has(b) && !seenDirs.has(b); b = word(block(b), 2), k++) {
+      seen.add(b); seenDirs.add(b);
+      const blk = block(b);
+      for (let e = 4; e + 0x27 <= 512; e += 0x27) {
+        const storage = blk[e] >> 4, n = blk[e] & 15;
+        if (storage === 0 || storage >= 0xe) continue;   // deleted, or the directory's own header
+        let name = "";
+        for (let c = 0; c < n; c++) name += String.fromCharCode(blk[e + 1 + c] & 0x7f);
+        const type = blk[e + 0x10], keyBlock = word(blk, e + 0x11), used = word(blk, e + 0x13);
+        const eof = blk[e + 0x15] | (blk[e + 0x16] << 8) | (blk[e + 0x17] << 16);
+        const access = blk[e + 0x1e], aux = word(blk, e + 0x1f);
+        if (storage === 0xd) { directory(keyBlock, prefix + name + "/"); continue; }
+        const letter = PRODOS_TYPES[type] ?? "S";
+        files.push({
+          name: prefix + name, type: letter, locked: (access & 0x02) === 0, sectors: used * 2,
+          data: () => {
+            const raw = prodosData(block, storage, keyBlock, eof);
+            const head = letter === "B" ? [aux & 255, aux >> 8, eof & 255, (eof >> 8) & 255]
+              : letter === "A" || letter === "I" ? [eof & 255, (eof >> 8) & 255] : [];
+            const out = new Uint8Array(head.length + raw.length);
+            out.set(head, 0); out.set(raw, head.length);
+            return out;
+          },
+        });
+      }
+    }
+  }
+  directory(2, "");
+  return { volume: 254, files };
+}
+
+function prodosData(block, storage, keyBlock, eof) {
+  const out = new Uint8Array(eof);
+  const pointers = (b) => { const x = block(b); return Array.from({ length: 256 }, (_, k) => x[k] | (x[256 + k] << 8)); };
+  let dataBlocks;
+  if (storage === 1) dataBlocks = [keyBlock];
+  else if (storage === 2) dataBlocks = pointers(keyBlock);
+  else dataBlocks = pointers(keyBlock).flatMap((index) => (index ? pointers(index) : new Array(256).fill(0)));
+  for (let k = 0; k * 512 < eof && k < dataBlocks.length; k++) {
+    if (dataBlocks[k]) out.set(block(dataBlocks[k]).subarray(0, Math.min(512, eof - k * 512)), k * 512);
+  }
+  return out;
 }

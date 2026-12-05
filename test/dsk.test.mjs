@@ -280,3 +280,69 @@ test("INT and FP set HIMEM to $9600, below DOS", async () => {
   const { text } = await drive(sampleDisk(), ["INT", "PRINT PEEK(77)", "FP", "PRINT PEEK(116)"]);
   assert.match(text, />PRINT PEEK\(77\)\n150\n>FP\n\]PRINT PEEK\(116\)\n150$/);
 });
+
+// A ProDOS disk, 280 blocks of 512 bytes in ProDOS order: the volume
+// directory at block 2, a BAS seedling, a BIN sapling (two data blocks), a
+// deleted entry and a subdirectory holding a TXT file.
+function buildProdos() {
+  const po = new Uint8Array(DISK_BYTES);
+  const block = (b) => po.subarray(b * 512, b * 512 + 512);
+  const put16 = (blk, at, v) => { blk[at] = v & 255; blk[at + 1] = v >> 8; };
+  const header = (blk, storage, name) => {
+    blk[4] = (storage << 4) | name.length;
+    for (let k = 0; k < name.length; k++) blk[5 + k] = name.charCodeAt(k);
+    blk[4 + 0x1f] = 0x27; blk[4 + 0x20] = 0x0d;
+  };
+  const entry = (blk, slot, { storage, name, type, key, used, eof, aux = 0, access = 0xc3 }) => {
+    const e = 4 + slot * 0x27;
+    blk[e] = (storage << 4) | name.length;
+    for (let k = 0; k < name.length; k++) blk[e + 1 + k] = name.charCodeAt(k);
+    blk[e + 0x10] = type; put16(blk, e + 0x11, key); put16(blk, e + 0x13, used);
+    blk[e + 0x15] = eof & 255; blk[e + 0x16] = (eof >> 8) & 255; blk[e + 0x1e] = access; put16(blk, e + 0x1f, aux);
+  };
+  const program = applesoftFile(HELLO).slice(2);
+  const code = [...CODE, ...new Array(600 - CODE.length).fill(0xea)];
+  const vol = block(2);
+  header(vol, 0xf, "GAMES");
+  entry(vol, 1, { storage: 1, name: "HELLO", type: 0xfc, key: 10, used: 1, eof: program.length, aux: 0x801 });
+  entry(vol, 2, { storage: 2, name: "CODE", type: 0x06, key: 11, used: 3, eof: code.length, aux: 0x300, access: 0x01 });
+  entry(vol, 3, { storage: 0, name: "GONE", type: 0x04, key: 0, used: 0, eof: 0 });
+  entry(vol, 4, { storage: 0xd, name: "SUB", type: 0x0f, key: 14, used: 1, eof: 512 });
+  block(10).set(program);
+  block(11)[0] = 12; block(11)[1] = 13;            // the index block: low bytes, then high bytes at 256
+  block(12).set(code.slice(0, 512)); block(13).set(code.slice(512));
+  const sub = block(14);
+  header(sub, 0xe, "SUB");
+  entry(sub, 1, { storage: 1, name: "NOTES", type: 0x04, key: 15, used: 1, eof: 3 });
+  block(15).set([0xc8, 0xc9, 0x8d]);
+  return po;
+}
+const fromProdosOrder = (po) => {
+  const order = [0, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 15];
+  const dsk = new Uint8Array(DISK_BYTES);
+  for (let t = 0; t < 35; t++) for (let d = 0; d < 16; d++) {
+    dsk.set(po.subarray((t * 16 + order[d]) * 256, (t * 16 + order[d] + 1) * 256), (t * 16 + d) * 256);
+  }
+  return dsk;
+};
+
+test("a ProDOS disk, .po or .dsk, reads as if DOS 3.3 had it: BAS is A, BIN is B, TXT is T", () => {
+  for (const [bytes, options] of [[buildProdos(), { prodosOrder: true }], [fromProdosOrder(buildProdos()), {}],
+    [buildProdos(), {}]]) {
+    const { volume, files } = readDisk(bytes, options);
+    assert.equal(volume, 254);
+    assert.deepEqual(files.map((f) => [f.name, f.type, f.locked]), [
+      ["HELLO", "A", false], ["CODE", "B", true], ["SUB/NOTES", "T", false],
+    ]);
+    const code = files[1].data();
+    assert.deepEqual([...code.slice(0, 4)], [0x00, 0x03, 600 & 255, 600 >> 8]);   // load address and length in front
+    assert.equal(code.length, 604);
+    assert.equal(code[4 + 599], 0xea);                                             // the second data block too
+  }
+});
+
+test("a ProDOS disk in the drive: CATALOG, RUN its BAS file, BRUN its BIN file", async () => {
+  const { text } = await drive(fromProdosOrder(buildProdos()), ["CATALOG", "RUN HELLO", "BRUN CODE", "PRINT 5"]);
+  assert.match(text, /DISK VOLUME 254\n\n A 002 HELLO\n\*B 006 CODE\n T 002 SUB\/NOTES\n/);
+  assert.match(text, /HELLO FROM THE DISK\n123\n\]BRUN CODE\nHI\n\]PRINT 5\n5$/);
+});
