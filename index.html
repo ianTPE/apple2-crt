@@ -171,6 +171,11 @@
     // it back from the renderer's backend.
     const adapter = await navigator.gpu?.requestAdapter();
     const device = await adapter?.requestDevice();
+    // A lost device (a phone's GPU short of memory, a driver reset) leaves the
+    // canvas blank with no error anywhere: say so, and show any GPU error that
+    // nothing else caught.
+    device?.lost.then((info) => show("GPU device lost", `${info.reason ?? ""} ${info.message}`.trim()));
+    device?.addEventListener("uncapturederror", (event) => show("GPU error", event.error.message));
 
     // Without html-in-canvas or WebGPU the screen stays blank: say why, and
     // point to the API. Shown before the renderer
@@ -652,6 +657,7 @@
       }`;
     async function createGlow() {
       if (!supported || !device || !renderer.backend.isWebGPUBackend) return null;
+      if (new URLSearchParams(location.search).get("glow") === "0") return null;   // ?glow=0: without persistence
       try {
         const module = device.createShaderModule({ code: GLOW_WGSL });
         const pipeline = await device.createRenderPipelineAsync({
