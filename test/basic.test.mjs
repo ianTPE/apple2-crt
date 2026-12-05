@@ -130,6 +130,18 @@ test("DOS 3.3 SAVE, LOCK, RENAME, DELETE", async () => {
   delete globalThis.localStorage;
 });
 
+test("RENAME onto a name in use is refused, so neither file is lost", async () => {
+  withDisk();
+  const { text } = await session([
+    "NEW", "10 PRINT 1", "SAVE ONE", "NEW", "10 PRINT 2", "SAVE TWO",
+    "RENAME ONE,TWO", "RUN ONE", "RUN TWO",
+  ]);
+  assert.match(text, /\]RENAME ONE,TWO\n\nFILE LOCKED/);
+  assert.match(text, /\]RUN ONE\n1\n/);
+  assert.match(text, /\]RUN TWO\n2$/);
+  delete globalThis.localStorage;
+});
+
 test("INT switches to Integer BASIC at >, FP back to Applesoft at ]", async () => {
   withDisk();
   const { b, text } = await session([

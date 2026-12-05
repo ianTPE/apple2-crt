@@ -148,7 +148,7 @@ Executing `BRK` or jumping to any unmapped `$C000–$FFFF` address prints the PC
 ```
 ]SAVE MINE  ]LOAD MINE  ]RUN MINE   stored in localStorage
 ]LOCK MINE  ]UNLOCK MINE            toggles * in CATALOG; locked files reject SAVE/DELETE
-]RENAME MINE,YOURS  ]DELETE YOURS
+]RENAME MINE,YOURS  ]DELETE YOURS   RENAME onto a name in use says FILE LOCKED
 ]VERIFY HELLO                       prints FILE NOT FOUND if missing
 ]INIT HELLO,V12                     sets disk volume (1–254) and saves current program
 ]INT                                switch to Integer BASIC (> prompt, 16-bit ints)

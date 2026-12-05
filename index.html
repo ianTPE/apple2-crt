@@ -88,9 +88,9 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=084e7df8e6",
-      "./cpu6502.js": "./cpu6502.js?v=084e7df8e6",
-      "./disk.js": "./disk.js?v=084e7df8e6",
+      "./basic.js": "./basic.js?v=afda2e6f0f",
+      "./cpu6502.js": "./cpu6502.js?v=afda2e6f0f",
+      "./disk.js": "./disk.js?v=afda2e6f0f",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -143,15 +143,18 @@
     // Without html-in-canvas or WebGPU the screen stays blank: say why, and
     // point to the API. Shown before the renderer
     // starts, since its WebGL 2 fallback may not start at all.
-    if (!supported || !device) {
+    function notify(html) {
+      if (document.getElementById("notice")) return;
       const notice = document.createElement("div");
       notice.id = "notice";
       notice.setAttribute("role", "status");
-      notice.innerHTML = (supported
-        ? "This page needs <b>WebGPU</b>, which isn't available in this browser, so the screen is blank here. "
-        : "This page needs <b>html-in-canvas</b> with WebGPU (Chrome 158+ or the latest Edge), so the screen is blank here. ") +
-        'About <a href="https://github.com/WICG/html-in-canvas">html-in-canvas</a>.';
+      notice.innerHTML = html + ' About <a href="https://github.com/WICG/html-in-canvas">html-in-canvas</a>.';
       document.body.append(notice);
+    }
+    if (!supported || !device) {
+      notify(supported
+        ? "This page needs <b>WebGPU</b>, which isn't available in this browser, so the screen is blank here."
+        : "This page needs <b>html-in-canvas</b> with WebGPU (Chrome 158+ or the latest Edge), so the screen is blank here.");
     }
 
     const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, ...(device && { device }) });
@@ -686,7 +689,7 @@
       touchedAt = performance.now();
     });
 
-    let allocated = [0, 0], uploads = 0, gpuTexture = null;
+    let allocated = [0, 0], uploads = 0, failures = 0, gpuTexture = null;
 
     function snapshotSize() {
       try {
@@ -724,12 +727,27 @@
       if (!supported || !device || !renderer.backend.isWebGPUBackend) return;
       allocate();
       device.pushErrorScope("validation");
-      device.queue.drawElementImageToTexture(
-        { source: form },
-        { texture: gpuTexture, size: { width: allocated[0], height: allocated[1] } }
-      );
-      device.popErrorScope().then((e) => { if (e) show("upload error", e.message); });
-      show("uploads", ++uploads);
+      try {
+        device.queue.drawElementImageToTexture(
+          { source: form },
+          { texture: gpuTexture, size: { width: allocated[0], height: allocated[1] } }
+        );
+        failures = 0;
+        show("uploads", ++uploads);
+      } catch (error) {
+        // Seen with software rendering (SwiftShader): the browser can't copy
+        // the form's paint, and the tube would go on showing an old frame
+        // while BASIC carries on. Try again on the next frame a few times;
+        // if it never works, say so instead of looking frozen.
+        failures++;
+        show("upload error", `${error.message} (${failures} in a row)`);
+        if (failures < 5) requestAnimationFrame(() => canvas.requestPaint());
+        else notify("This browser couldn't copy the page into the GPU texture (software rendering, or hardware acceleration turned off?), so the screen can't update here.");
+      } finally {
+        device.popErrorScope()
+          .then((e) => { if (e) show("upload error", e.message); })
+          .catch(() => {});                                  // the device is gone: nothing to report to
+      }
     }
 
     // three.js samples the texture from the first frame, so give it one now,

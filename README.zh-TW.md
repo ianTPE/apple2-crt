@@ -148,7 +148,7 @@ python3 -m http.server 8000     # 或 npm start
 ```
 ]SAVE MINE  ]LOAD MINE  ]RUN MINE   存於瀏覽器 localStorage
 ]LOCK MINE  ]UNLOCK MINE            切換 CATALOG 前方的 *；鎖定檔案拒絕 SAVE／DELETE
-]RENAME MINE,YOURS  ]DELETE YOURS
+]RENAME MINE,YOURS  ]DELETE YOURS   改成已存在的檔名會顯示 FILE LOCKED
 ]VERIFY HELLO                       檔案不存在時印出 FILE NOT FOUND
 ]INIT HELLO,V12                     設定磁片編號（1–254）並存下目前程式
 ]INT                                切換至 Integer BASIC（> 提示字元，16 位元整數）

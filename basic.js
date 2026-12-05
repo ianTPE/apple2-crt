@@ -111,7 +111,7 @@ export function createBasic({
   const windowBottom = () => Math.max(windowTop() + 1, Math.min(ram[35] || ROWS, ROWS));
 
   // Lo-res colour for PLOT; hi-res colour, the page HPLOT draws on, and its last point.
-  let plotColor = 0, hcolor = 3, hpage = 1, lastPoint = null;
+  let hcolor = 3, hpage = 1, lastPoint = null;   // COLOR= is at $30, as the Monitor keeps it
   let rot = 0, scale = 1;        // ROT= and SCALE= for DRAW and XDRAW
   // The display soft switches ($C050-$C057), which GR, HGR, HGR2, TEXT and POKE set.
   const display = { graphics: false, mixed: true, page2: false, hires: false };
@@ -386,6 +386,9 @@ export function createBasic({
     const files = savedFiles();
     if (!files[oldName]) fail("FILE NOT FOUND");
     if (files[oldName].locked || files[newName]?.locked) fail("FILE LOCKED");
+    // DOS 3.3 didn't check and left two files of one name; here that would
+    // lose the other file, so a name in use is refused like a locked one.
+    if (oldName !== newName && files[newName]) fail("FILE LOCKED");
     if (oldName !== newName) {
       files[newName] = files[oldName];
       delete files[oldName];
@@ -799,7 +802,7 @@ export function createBasic({
       case "FLASH": setVideo("2"); return end(p);
       case "NORMAL": setVideo("0"); return end(p);
       case "TEXT": end(p); screenOp(textMode); return;
-      case "GR": end(p); plotColor = 0; screenOp(grMode); return;
+      case "GR": end(p); ram[0x30] = 0; screenOp(grMode); return;
       case "HGR": case "HGR2": {
         end(p);
         const page = word === "HGR" ? 1 : 2;
@@ -864,7 +867,7 @@ export function createBasic({
         p.need("=");
         const c = Math.floor(p.expression());
         if (c < 0 || c > 255) fail("ILLEGAL QUANTITY");
-        plotColor = c % 16;
+        ram[0x30] = (c % 16) * 17;
         return end(p);
       }
       case "PLOT": {
@@ -1039,7 +1042,7 @@ export function createBasic({
     return [textRow(y >> 1) + x, y & 1];
   }
   function plot(cells) {
-    const c = plotColor;
+    const c = ram[0x30] & 15;
     screenOp(() => {
       for (const [a, high] of cells) ram[a] = high ? (ram[a] & 0x0f) | (c << 4) : (ram[a] & 0xf0) | c;
       gfxVersion++;
@@ -1150,7 +1153,9 @@ export function createBasic({
   }
   // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
   function toMonitor() { stop(); monitor = true; }
-  function toBasic(cold) { stop(); monitor = false; if (cold) program.clear(); }
+  // $E000 and $E003 are Applesoft's cold and warm starts; $3D0 and $3D3 are
+  // DOS's, back to whichever BASIC was in use.
+  function toBasic(cold, applesoft = true) { stop(); monitor = false; if (applesoft) dialect = "fp"; if (cold) program.clear(); }
   function brk(at) {
     freshLine();
     write(`${hex4(at)}-    A=${hex2(cpu.a)} X=${hex2(cpu.x)} Y=${hex2(cpu.y)} P=${hex2(cpu.p)} S=${hex2(cpu.s)}\n`, "0");
@@ -1238,11 +1243,11 @@ export function createBasic({
       hiresDots(lineDots(lastPoint ?? to, to));
       lastPoint = to;
     },
-    F6EC: () => { if (cpu.x < 8) ram[0xe4] = HCOLOR_BYTES[cpu.x]; },        // HCOLOR= from X
+    F6EC: () => { if (cpu.x < 8) setHcolor(cpu.x); },        // HCOLOR= from X
     // Leaving: to the Monitor, or back to BASIC.
     FF59: () => { toMonitor(); return "left"; }, FF69: () => { toMonitor(); return "left"; }, // OLDRST, MONZ
     FF65: () => { bell(); toMonitor(); return "left"; },                    // MON
-    "3D0": () => { toBasic(false); return "left"; }, "3D3": () => { toBasic(false); return "left"; },
+    "3D0": () => { toBasic(false, false); return "left"; }, "3D3": () => { toBasic(false, false); return "left"; },
     E003: () => { toBasic(false); return "left"; }, E000: () => { toBasic(true); return "left"; },
   }).map(([a, fn]) => [parseInt(a, 16), fn]));
 
@@ -1521,7 +1526,6 @@ export function createBasic({
     const t = line.replace(/\s+/g, " ").trim();
     let m;
     if (!t) { /* nothing */ }
-    else if (/^(3D0|3D3|E003|E000)G$/.test(t.replace(/ /g, ""))) { monitor = false; dialect = "fp"; }
     else if ((m = /^([0-9A-F]{1,4}) ?G$/.exec(t))) {
       startMachineCode(parseInt(m[1], 16), "monitor");
       slice();
@@ -1617,8 +1621,9 @@ export function createBasic({
 
   function reset(screenText = "") {
     stop();
-    plotColor = 0; hcolor = 3; hpage = 1; lastPoint = null; kbd = 0; clicks = [];
+    hcolor = 3; hpage = 1; lastPoint = null; kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
+    cpu.p = 0x24; cpu.s = 0xff; cpu.a = cpu.x = cpu.y = 0;   // RESET: the ROM's handler does CLD first
     ram.fill(0); ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";

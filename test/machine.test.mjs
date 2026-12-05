@@ -117,3 +117,45 @@ test("TUNE plays its scale through the machine-code routine at 770", async () =>
   const hz = 1000 / (2 * (times[10] - times[9]));
   assert.ok(Math.abs(hz - 262) < 2, `${hz} Hz`);                      // middle C first
 });
+
+test("a cold RESET clears decimal mode, as the ROM's CLD did", async () => {
+  // CLC; LDA #9; ADC #1; STA $310; RTS
+  const sum = [0x18, 0xa9, 0x09, 0x69, 0x01, 0x8d, 0x10, 0x03, 0x60];
+  const b = machine();
+  await b.load(0x300, [0xf8, 0x60]);                                 // SED; RTS
+  await b.run("CALL 768");
+  b.reset();
+  await b.load(0x300, sum);
+  await b.run("CALL 768: PRINT PEEK(784)");
+  assert.match(b.printed, /\n10\n$/);
+});
+
+test("COLOR= and HCOLOR= are the same in BASIC and in the ROM routines", async () => {
+  const b = machine();
+  // LDA #4; LDY #3; JSR PLOT; LDX #6; JSR HCOLOR; RTS
+  await b.load(0x300, [0xa9, 0x04, 0xa0, 0x03, 0x20, 0x00, 0xf8, 0xa2, 0x06, 0x20, 0xec, 0xf6, 0x60]);
+  await b.run("GR: COLOR= 6: CALL 768: PRINT SCRN(3,4)");
+  assert.match(b.printed, /\n6\n$/);
+  await b.load(0x310, [0xa9, 0x0b, 0x20, 0x64, 0xf8, 0x60]);       // LDA #11; JSR SETCOL; RTS
+  await b.run("CALL 784: PLOT 5,5: PRINT SCRN(5,5)");
+  assert.match(b.printed, /\n11\n$/);
+  await b.run("HGR: HPLOT 0,0: PRINT PEEK(8192)");                  // HCOLOR= 6 set from code: blue lights even X, bit 7 set
+  assert.match(b.printed, /\n129\n$/);
+});
+
+test("$E000 starts Applesoft cold the same way from the Monitor and from code", async () => {
+  for (const enter of [["CALL -151", "E000G"], ["CALL -151", "300G"]]) {
+    const b = machine();
+    await b.load(0x300, [0x4c, 0x00, 0xe0]);                         // JMP $E000
+    await b.run("10 PRINT 42");
+    for (const line of enter) await b.run(line);
+    assert.equal(b.screen().prompt, "]");
+    b.printed = "";
+    await b.run("LIST");
+    assert.doesNotMatch(b.printed, /PRINT 42/, enter.join(" "));
+  }
+  const b = machine();
+  await b.run("10 PRINT 42");
+  for (const line of ["CALL -151", "3D0G", "LIST"]) await b.run(line);
+  assert.match(b.printed, /10 PRINT 42/);                            // $3D0 is a warm start
+});
