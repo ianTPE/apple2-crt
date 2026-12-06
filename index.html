@@ -117,10 +117,12 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=01af1b94fb",
-      "./cpu6502.js": "./cpu6502.js?v=01af1b94fb",
-      "./disk.js": "./disk.js?v=01af1b94fb",
-      "./dsk.js": "./dsk.js?v=01af1b94fb",
+      "./basic.js": "./basic.js?v=a96729b724",
+      "./cpu6502.js": "./cpu6502.js?v=a96729b724",
+      "./disk.js": "./disk.js?v=a96729b724",
+      "./dsk.js": "./dsk.js?v=a96729b724",
+      "./woz.js": "./woz.js?v=a96729b724",
+      "./diskii.js": "./diskii.js?v=a96729b724",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -135,13 +137,13 @@
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
   <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6): the disk in the drive, or the System Master">RESET</button>
-  <button type="button" id="drive" title="Put a DOS 3.3 disk image (.dsk, .do or .po) from this computer in the drive. You can also drop one anywhere on the page."
+  <button type="button" id="drive" title="Put a disk image from this computer in the drive: a DOS 3.3 disk (.dsk, .do or .po), or a WOZ image of an original disk (.woz), which RESET boots. You can also drop one anywhere on the page."
     aria-label="Disk drive: insert a disk image">
     <span class="slot"></span><span>Disk II</span><span class="light" aria-hidden="true"></span>
     <span class="name" aria-live="polite">SYSTEM MASTER</span>
   </button>
   <button type="button" id="eject" hidden title="Take the disk out: RESET then boots the System Master again">⏏ EJECT</button>
-  <input type="file" id="disk-file" accept=".dsk,.do,.po" hidden>
+  <input type="file" id="disk-file" accept=".dsk,.do,.po,.woz" hidden>
   <pre id="log" aria-live="polite"></pre>
 
   <form id="screen" class="running" autocomplete="off">
@@ -1210,6 +1212,7 @@
     // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
     function refresh() {
       if (booting) return;
+      if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
       const { text, rows, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
       // A <pre> doesn't show an empty last row; one more newline keeps it
@@ -1484,7 +1487,8 @@
         diskInDrive = true;
         eject.hidden = false;
       }
-      if (disk && basic.mode === "ready" && !basic.monitor) basic.submit("CATALOG");
+      // DOS can't read a WOZ disk's own format: RESET boots it.
+      if (disk && !disk.woz && basic.mode === "ready" && !basic.monitor) basic.submit("CATALOG");
       refresh();
       setTimeout(() => drive.classList.remove("busy"), 700);
       if (!form.inert) input.focus({ preventScroll: true });
@@ -1523,6 +1527,7 @@
     }, { capture: true });
     // Ctrl-C (or Esc) stops a program; Ctrl-C with a selection still copies.
     input.addEventListener("keydown", event => {
+      if (basic.booted) return;            // a booted disk's program has every key; RESET leaves it
       const ctrlC = event.ctrlKey && event.key.toLowerCase() === "c" && input.selectionStart === input.selectionEnd;
       if ((ctrlC || event.key === "Escape") && pasteQueue.length) { event.preventDefault(); clearPaste(); }
       if ((ctrlC || event.key === "Escape") && (basic.mode !== "ready" || basic.monitor)) {
@@ -1536,13 +1541,18 @@
     // GET takes each key as it is pressed, without Enter and without echo. The
     // arrows and Delete give the codes the Apple IIe's keys did.
     const GET_KEYS = { Enter: "\r", ArrowLeft: "\b", ArrowRight: "\x15", ArrowUp: "\x0b", ArrowDown: "\n",
-      Backspace: "\x7f", Delete: "\x7f", Tab: "\t" };
+      Backspace: "\x7f", Delete: "\x7f", Tab: "\t", Escape: "\x1b" };
     // While a program runs, a key waits in the keyboard latch for PEEK(-16384) or GET.
     input.addEventListener("keydown", event => {
       if (!["get", "running"].includes(basic.mode) || booting) return;
       // Alt is paddle button 0 / 1, held while other keys are pressed: let them through.
-      if (event.isComposing || event.ctrlKey || event.metaKey) return;
-      const ch = event.key.length === 1 ? event.key : GET_KEYS[event.key];
+      if (event.isComposing || event.metaKey) return;
+      let ch = event.key.length === 1 ? event.key : GET_KEYS[event.key];
+      // Control keys reach a booted disk's program (Lode Runner's Ctrl-K, Ctrl-J...).
+      if (event.ctrlKey) {
+        if (!basic.booted || !/^[a-z]$/i.test(event.key)) return;
+        ch = String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64);
+      }
       if (!ch) return;
       event.preventDefault();
       event.stopImmediatePropagation();

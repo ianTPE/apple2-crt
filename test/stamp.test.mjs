@@ -10,4 +10,6 @@ test("index.html loads this version of basic.js and disk.js (npm run stamp)", ()
   assert.ok(html.includes(`"./disk.js": "./disk.js?v=${v}"`), "disk.js changed: run npm run stamp");
   assert.ok(html.includes(`"./cpu6502.js": "./cpu6502.js?v=${v}"`), "cpu6502.js changed: run npm run stamp");
   assert.ok(html.includes(`"./dsk.js": "./dsk.js?v=${v}"`), "dsk.js changed: run npm run stamp");
+  assert.ok(html.includes(`"./woz.js": "./woz.js?v=${v}"`), "woz.js changed: run npm run stamp");
+  assert.ok(html.includes(`"./diskii.js": "./diskii.js?v=${v}"`), "diskii.js changed: run npm run stamp");
 });

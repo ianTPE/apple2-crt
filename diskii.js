@@ -1,0 +1,117 @@
+// The Disk II controller in slot 6 and its drive 1, at the level of the bits
+// on the disk: what copy-protected disks need, since their own code reads
+// the drive. Its soft switches are $C0E0-$C0EF:
+//   $C0E0-$C0E7  the stepper motor's four phase magnets, off (even) and on (odd)
+//   $C0E8/$C0E9  motor off / on        $C0EA/$C0EB  drive 1 / drive 2
+//   $C0EC/$C0ED  Q6 off / on           $C0EE/$C0EF  Q7 off / on
+// With Q6 and Q7 off, reading an even address gives the data latch: the bits
+// passing the head shift in, one every 4 cycles (4 microseconds), and a
+// nibble is ready once its top bit is set. With Q6 on and Q7 off it gives
+// the write-protect sense in the top bit. Writing to the disk isn't done.
+//
+//   const drive = createDiskII({ cycles: () => cpuCycles });
+//   drive.insert(readWoz(bytes)); drive.io(0xc0ec)   // read the latch
+
+export function createDiskII({ cycles, random = Math.random } = {}) {
+  let disk = null;
+  let quarter = 0;               // the head, in quarter tracks (0 to 159)
+  let magnets = 0;               // the phases that are on, a bit each
+  let motor = false, drive2 = false, q6 = false, q7 = false;
+  let latch = 0, held = 0;       // a full nibble stays in the latch two bit cells (8 cycles)
+  let pending = 0;               // the bit that came in the meantime
+  let position = 0;              // the bit under the head on this track
+  let last = 0;                  // the cycle the disk was last brought up to
+  let zeros = 0;                 // zero bits in a row: after three the drive reads noise
+
+  const track = () => (disk && !drive2 ? disk.track(quarter) : null);
+
+  // Phase magnet k sits over quarter tracks 2k, 2k + 8, ... The head moves
+  // to the magnets that are on near it (two neighbours on: between them, a
+  // quarter track); one on the far side, four quarter tracks away, can't pull it.
+  function step() {
+    let pull = 0, on = 0;
+    for (let k = 0; k < 4; k++) {
+      if (!(magnets & (1 << k))) continue;
+      let d = (((2 * k - quarter) % 8) + 8) % 8;
+      if (d > 4) d -= 8;
+      if (d === 4) continue;
+      pull += d; on++;
+    }
+    if (!on) return;
+    const before = track();
+    quarter = Math.max(0, Math.min(159, quarter + Math.round(pull / on)));
+    const after = track();
+    if (before !== after && before && after) position = Math.floor(position * after.length / before.length);
+  }
+
+  // One bit cell passes the head.
+  function shift() {
+    const t = track();
+    let bit;
+    if (t) {
+      bit = t.bits[position];
+      position = (position + 1) % t.length;
+      zeros = bit ? 0 : zeros + 1;
+      if (zeros > 3) bit = random() < 0.3 ? 1 : 0;   // too long without flux: the amplifier's noise
+    } else {
+      bit = random() < 0.3 ? 1 : 0;
+    }
+    if (held === 1) { held = 2; pending = bit; return; }
+    if (held === 2) { held = 0; latch = (pending << 1) | bit; return; }
+    latch = ((latch << 1) | bit) & 0xff;
+    if (latch & 0x80) held = 1;
+  }
+
+  // Brings the spinning disk up to now.
+  function spin() {
+    const now = cycles();
+    if (!motor) { last = now; return; }
+    let cells = Math.floor((now - last) / 4);
+    last += cells * 4;
+    const t = track();
+    if (t && cells > t.length * 2) cells = t.length + (cells % t.length);   // spun round unseen
+    for (; cells > 0; cells--) shift();
+  }
+
+  function io(a) {
+    const k = a & 0x0f;
+    spin();
+    if (k < 8) { magnets = k & 1 ? magnets | (1 << (k >> 1)) : magnets & ~(1 << (k >> 1)); step(); }
+    else if (k === 8) motor = false;
+    else if (k === 9) motor = true;
+    else if (k === 10) drive2 = false;
+    else if (k === 11) drive2 = true;
+    else if (k === 12) q6 = false;
+    else if (k === 13) q6 = true;
+    else if (k === 14) q7 = false;
+    else if (k === 15) q7 = true;
+    if (k & 1) return 0;
+    if (!q6 && !q7) return latch;
+    if (q6 && !q7) return disk?.writeProtected || !disk ? 0x80 : 0;
+    return 0;
+  }
+
+  // For the slot's boot ROM, done in JavaScript: the next nibble off the
+  // disk, and how many cycles it took to come round.
+  function nibble() {
+    spin();
+    let cells = 0;
+    while (!(latch & 0x80) || held !== 1) { shift(); cells++; if (cells > 100000) return { value: 0, cycles: cells * 4 }; }
+    const value = latch;
+    shift(); shift(); cells += 2;         // past it, so the next call finds the next one
+    last += cells * 4;
+    return { value, cycles: cells * 4 };
+  }
+
+  return {
+    insert(d) { disk = d; },
+    eject() { disk = null; },
+    get disk() { return disk; },
+    io, nibble,
+    // The boot ROM's start: motor on, drive 1, reading, the head back to track 0.
+    recalibrate() { spin(); motor = true; drive2 = false; q6 = false; q7 = false; magnets = 0; quarter = 0; position = 0; last = cycles(); },
+    reset() { motor = false; magnets = 0; q6 = q7 = false; },
+    get quarter() { return quarter; },
+    get motor() { return motor; },
+  };
+}

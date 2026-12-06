@@ -171,12 +171,14 @@ python3 -m http.server 8000     # 或 npm start
 
 在提示字元下直接打 `OPEN`、`READ` 會印 `NOT DIRECT COMMAND`；`WRITE`、`APPEND` 與開新檔會印 `WRITE PROTECTED`。要從磁片開機，跟真機一樣：放入磁片後按 `RESET`（Ctrl-Open-Apple-Reset），畫面清空、磁碟機燈亮一下，接著執行磁片上的 `HELLO`（沒有 `HELLO` 的磁片會改為列出目錄）。在提示字元下打 `PR#6` 也一樣，只是不重新開機。磁碟機下方的 **⏏ EJECT** 可以退片，退片後再按 `RESET` 就回到 System Master。140 KB 的 ProDOS 磁片（1984 年才有，比這台機器晚一年）也讀得進來，當成 DOS 3.3 的磁片處理：檔案（子目錄裡的列成 `目錄/檔名`）用 DOS 的格式列出（`BAS` 顯示為 `A`、`INT` 為 `I`、`BIN` 為 `B` 並帶載入位址、`TXT` 為 `T`，其餘為 `S`），所以 `RUN`、`BRUN` 都能用；但不模擬 ProDOS 本身（開機選單、`CAT`、`/VOLUME/` 路徑）。兩者都不是的檔案會印 `I/O ERROR`，磁碟機裡的磁片不變。用到本機未模擬的 ROM 常式、軟開關或 DOS 內部的程式（或機器碼），不會跟當年一樣執行；檔案不會上傳到任何地方，網頁也不附任何磁片映像檔。
 
+`.woz` 映像（WOZ 1 或 2，也就是 Applesauce 與 [woz-a-day](https://archive.org/details/wozaday) 收藏使用的格式）保存的是原版磁片經過讀寫頭時的每一個位元，連拷貝保護也一起保存，所以用的是另一種方式：不讀它的檔案，而是按 `RESET` 像真機一樣開機。`woz.js` 讀出映像裡的磁軌，以及每個 1/4 軌位置下是哪一條磁軌的對照表；`diskii.js` 則在位元層級模擬插在 slot 6 的 Disk II 控制卡：步進馬達的四個相位磁鐵以半軌為單位移動讀寫頭（相鄰兩個同時通電時停在 1/4 軌），磁片以 1.023 MHz 6502 每 4 個週期一個位元的速度轉過讀寫頭，資料鎖存器在 nibble 的最高位元進來後顯示它，並停留兩個 bit cell，和磁碟機的 sequencer 一樣。slot 的開機 ROM 不是用 Apple 的位元組，而是在 `basic.js` 裡實作，並遵守開機程式所依賴的行為（第 0 磁區讀到 `$800`、6-and-2 對照表在 `$36C`、`$C65C` 把第 `$41` 軌的第 `$3D` 磁區讀進 `($26)`）。之後就由磁片自己的程式讀取磁碟機。woz-a-day 的《Lode Runner》（1983）可以通過防拷開機，進到標題、示範和遊戲：先按 Ctrl-K 切換成鍵盤操作，再用 I J K L 移動、U O 挖洞。開機磁片執行時，整個鍵盤都交給它（包含 Ctrl 鍵與 Esc），磁碟機的 IN USE 燈會跟著馬達亮滅。不模擬寫入 WOZ 磁片；缺磁軌的映像在任何模擬器上都會失敗（同一張磁片換一份映像可能就能開：可以先用 [AppleWin](https://github.com/AppleWin/AppleWin) 試）。
+
 ### 去哪裡找老程式
 
 1. **David Ahl《BASIC Computer Games》系列：** 收錄 *Hamurabi*、*Super Star Trek* 等打字輸入遊戲的《BASIC Computer Games》（1978）與續集《More BASIC Computer Games》、《Big Computer Games》可在 [atariarchives.org](https://www.atariarchives.org/basicgames/) 線上閱讀；純文字 `.bas` 原始碼亦收錄於 [Vintage BASIC](http://www.vintage-basic.net/games.html)（HTTP）與 GitHub 的 [`coding-horror/basic-computer-games`](https://github.com/coding-horror/basic-computer-games)。這些程式是寫給早期各種微電腦通用的 BASIC，幾乎不用 `POKE`，很適合直接跑在這套直譯器上——可以整段複製多行程式清單，直接貼到提示字元，畫面會自動逐行輸入（清單裡若有 `RUN`、`NEW`、`HOME`，會等它執行完再送下一行；按 Ctrl-C 或 Esc 可放棄剩下的行）。只有一行的貼上則留在輸入框，可以先編輯再按 Enter。Ahl 已於 2022 年 6 月將自己撰寫的所有文章、書籍與軟體釋出至公眾領域（見 [Adafruit 報導](https://blog.adafruit.com/2022/06/16/david-ahl-places-all-his-classic-computing-publications-into-the-public-domain/)與[維基百科](https://en.wikipedia.org/wiki/David_H._Ahl)），但書中有不少遊戲是其他作者投稿的，轉散佈前仍請先確認原作者授權。
 2. **《Nibble》雜誌（1980–1992）：** 專門面向 Apple II 愛好者的雜誌程式，大量使用 `POKE` 搭配 `CALL`、`DATA` 機器碼載入與高解析度 shape table，適合用來測試本機的 6502 核心與 ROM 進入點。網際網路檔案館（Internet Archive）保存了《[*Nibble Express*](https://archive.org/details/nibbleexpress0000unse)》合訂本掃描檔與各期隨刊 `.dsk` 磁片映像（例如 [`nibbledisks_nib18`](https://archive.org/details/nibbledisks_nib18)），Asimov 的 `images/publications/nibble/` 目錄下亦找得到。
 3. **《COMPUTE!》系列：** 網際網路檔案館收錄了《[*Compute!'s First Book of Apple*](https://archive.org/details/Computes_First_Book_of_Apple)》等書刊掃描檔，Apple II 檔案庫與復古電腦論壇上也有愛好者將書中打字遊戲整理成的 `.dsk` 磁片映像。
-4. **Asimov Apple II 檔案庫：** 歷史悠久的 Apple II 收藏庫（`ftp.apple.asimov.net`，HTTPS 鏡像見 [apple2.org.za](https://mirrors.apple2.org.za/ftp.apple.asimov.net/)，網際網路檔案館亦有完整快照如 [`asimov_apple_archive_2016_07`](https://archive.org/details/asimov_apple_archive_2016_07)），`images/` 目錄下保存了數以萬計的檔案與 `.dsk`／`.po` 磁片映像。把 `.dsk` 放進 Disk II 磁碟機後輸入 `CATALOG` 即可，DOS 3.3 與 ProDOS 磁片都讀得進來；需要用到本頁未模擬硬體或自訂防拷 RWTS 的軟體則無法執行（見下文「已知限制」）。
+4. **Asimov Apple II 檔案庫：** 歷史悠久的 Apple II 收藏庫（`ftp.apple.asimov.net`，HTTPS 鏡像見 [apple2.org.za](https://mirrors.apple2.org.za/ftp.apple.asimov.net/)，網際網路檔案館亦有完整快照如 [`asimov_apple_archive_2016_07`](https://archive.org/details/asimov_apple_archive_2016_07)），`images/` 目錄下保存了數以萬計的檔案與 `.dsk`／`.po` 磁片映像。把 `.dsk` 放進 Disk II 磁碟機後輸入 `CATALOG` 即可，DOS 3.3 與 ProDOS 磁片都讀得進來；有自己的載入程式或防拷的軟體，則要改用原版磁片的 `.woz` 映像（見下文「已知限制」）。
 
 ## 為什麼鎖定在 1983 年
 
@@ -193,7 +195,7 @@ python3 -m http.server 8000     # 或 npm start
 - **BASIC 程式是從 JS 結構執行，不是從 RAM 裡的 token：** 程式行與變數存在 JS 結構中，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。不過從磁片映像載入的程式，其位元組也會放到 ROM 原本放的位置（Applesoft 在 `$801`，Integer BASIC 在 `HIMEM` `$9600` 正下方），並設好指標（`TXTTAB`/`PRGEND`、`PP`/`HIMEM`），所以會 `PEEK` 自己內容的程式（例如把機器碼藏在程式裡）找得到；`INT` 與 `FP` 也會把 `HIMEM` 設在 DOS 下方的 `$9600`。
 - **6502 簡化部分：** 未公開（undocumented）opcode 一律視為 1 位元組、2 週期的 `NOP`；未模擬硬體 IRQ/NMI 中斷線與掃描線週期級別的 beam racing（畫面中段切換軟開關）。
 - **僅模擬單色綠幕：** 只模擬綠色磷光的 Monitor II，未實作彩色 NTSC 複合訊號的色偏條紋（artifact color）。
-- **高階磁片模擬：** 磁片映像只讀出其中的檔案（見上文），不是逐磁區執行：不支援 `.woz`、無 `$B7B5` RWTS 介面、無法 `BSAVE` 到內建磁片、無法寫入 DOS 文字檔（`WRITE` / `APPEND`；磁片映像上的檔案可以 `OPEN`、`READ`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。
+- **`.dsk` 是高階磁片模擬：** DOS 磁片映像只讀出其中的檔案（見上文），不是逐磁區執行（只有 `.woz` 映像會在位元層級經過 Disk II，且不模擬寫入）：無 `$B7B5` RWTS 介面、無法 `BSAVE` 到內建磁片、無法寫入 DOS 文字檔（`WRITE` / `APPEND`；磁片映像上的檔案可以 `OPEN`、`READ`）；`INIT` 會抹除這個瀏覽器裡存的所有檔案（含已鎖定的），設定磁片編號，並把目前程式存成開機程式；內建程式不受影響。
 - **觸控點擊投影誤差：** `updateElementGeometry()` 只接受單一投影矩陣；滑鼠與觸控筆懸停時會即時追蹤曲面切平面（誤差小於 1 px），手指觸控因無事前懸停，第一次點擊改用面板平均深度平面（正面誤差最多約 16 表單像素，最斜視角約 35 像素）。
 - **Web Audio 自動播放限制：** 瀏覽器在首次點擊或按鍵前會靜音音訊，因此剛打開網頁的第一次開機不會出聲；點 `RESET`、按螢幕電源鍵或輸入 `PR#6` 即可聽見開機嗶聲與軟碟機步進聲。
 
@@ -206,8 +208,10 @@ python3 -m http.server 8000     # 或 npm start
 | `cpu6502.js` | 計時週期的 NMOS 6502 核心與 6502 反組譯器 |
 | `disk.js` | 磁片內建 BASIC 程式（`HELLO`、`GUESS`、`ORCHARD`、`ROCKET`、`TUNE`、`MOONDROP`） |
 | `dsk.js` | DOS 3.3 磁片映像：目錄、磁軌／磁區清單、Applesoft 與 Integer BASIC 的 token 表及還原 |
+| `woz.js` | WOZ 1 / WOZ 2 磁片映像：各磁軌的位元與 1/4 軌對照表 |
+| `diskii.js` | 位元層級的 slot 6 Disk II 控制卡：步進馬達相位、馬達、資料鎖存器時序 |
 | `dot5x7.woff2` | 含掃描線間隙的 7 × 8 字元格內 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
-| `scripts/stamp.mjs` | `npm run stamp`：計算 `basic.js`、`disk.js`、`dsk.js`、`cpu6502.js` 的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
+| `scripts/stamp.mjs` | `npm run stamp`：計算 `basic.js`、`disk.js`、`dsk.js`、`cpu6502.js`、`woz.js`、`diskii.js` 的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
 | `test/` | `npm test`（Node 20+）：直譯器、繪圖、DOS 與 Monitor 測試，自動玩完每個內建遊戲，並執行 [Klaus Dormann 的 6502 功能測試與十進位測試](https://github.com/Klaus2m5/6502_65C02_functional_tests)（因採 GPL-3.0 授權不收入 repo，首次執行時下載至 `test/.cache/`，離線時自動略過；十進位測試只有原始碼，所以測試檔裡附了一個小型組譯器） |
 
 本專案自 [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas) 獨立出來，曲面螢幕最早是那邊的實驗。

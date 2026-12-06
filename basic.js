@@ -17,6 +17,8 @@
 import { DISK } from "./disk.js";
 import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } from "./dsk.js";
 import { createCpu, disassemble } from "./cpu6502.js";
+import { isWoz, readWoz } from "./woz.js";
+import { createDiskII } from "./diskii.js";
 
 const WIDTH = 40, SLICE = 2000;
 // The page loads this file as basic.js?v=<hash of basic.js and disk.js>
@@ -1758,6 +1760,9 @@ export function createBasic({
     FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
     FE80: () => { ram[0x32] = 0x3f; }, FE84: () => { ram[0x32] = 0xff; },   // SETINV, SETNORM
     FE89: () => {}, FE93: () => {},                                         // SETKBD, SETVID
+    FF58: () => {},                                                         // IORTS: a bare RTS, called to find the slot
+    // The Disk II's boot ROM in slot 6 (below): boot, and read a sector.
+    C600: () => { bootSlot6(); return "jump"; }, C65C: () => { readSector(); return "jump"; },
     FB2F: textMode, FB39: textMode, FB40: grMode,                           // INIT, SETTXT, SETGR
     FF3A: bell, FBDD: bell,                                                 // BELL, BELL1
     FCA8: () => {                                                           // WAIT: A decides how long
@@ -1800,6 +1805,73 @@ export function createBasic({
     E003: () => { toBasic(false); return "left"; }, E000: () => { toBasic(true); return "left"; },
   }).map(([a, fn]) => [parseInt(a, 16), fn]));
 
+  // --- The Disk II's boot ROM (slot 6) ------------------------------------------
+  // Done here, not as Apple's 256 bytes, but keeping to what boot code relied
+  // on: $C600 builds the 6-and-2 table at $36C-$3D5 (a nibble's 6 bits at
+  // $2D6 + nibble), puts the slot times 16 in $2B and X, starts the motor,
+  // brings the head to track 0, and reads track 0, sector 0 to $800. $C65C
+  // reads sector $3D of track $41 into ($26): the 86 nibbles of 2-bit pieces
+  // into $355 down to $300, the 256 others into the buffer, a checksum and the
+  // $DE that follows, then puts the pieces back on. Then, as the ROM's end
+  // did, it adds one to $27 and to $3D, reads again while $3D is below the
+  // byte at $800, and jumps to $801.
+  // The bytes at $C601-$C607 and $C6FF are the ones that told ProDOS this
+  // was a 16-sector Disk II.
+  const SLOT6_ID = { 0x01: 0x20, 0x03: 0x00, 0x05: 0x03, 0x07: 0x3c, 0xff: 0x00 };
+  const DISK_NIBBLES = [];       // the 64 nibbles: a top bit, no two 0s in a row
+  for (let v = 0x96; v < 0x100; v++) {   // but once, two 1s together below it
+    const b = v.toString(2);
+    if ((b.match(/(?=00)/g) ?? []).length <= 1 && /11/.test(b.slice(1)) && v !== 0xaa && v !== 0xd5) DISK_NIBBLES.push(v);
+  }
+  function bootSlot6() {
+    DISK_NIBBLES.forEach((v, i) => { ram[0x2d6 + v] = i; });
+    ram[0x2b] = 0x60; cpu.x = 0x60;
+    drive.recalibrate();
+    ram[0x26] = 0; ram[0x27] = 0x08; ram[0x3d] = 0; ram[0x41] = 0;
+    readSector();
+  }
+  function readSector() {
+    const next = () => { const n = drive.nibble(); vtime += n.cycles / CYCLES_PER_MS; return n.value; };
+    const pair = () => { const a = next(); return ((a << 1) | 1) & next(); };
+    // The prologue D5 AA and then b; false if another third byte came.
+    const prologue = (b) => {
+      for (let tries = 0; tries < 8000; tries++) {
+        if (next() !== 0xd5) continue;
+        if (next() !== 0xaa) continue;
+        return next() === b;
+      }
+      return false;
+    };
+    for (let tries = 0; tries < 64; tries++) {
+      if (!prologue(0x96)) continue;
+      pair();                                         // volume
+      const track = pair(), sector = pair();
+      pair();                                         // checksum
+      ram[0x40] = track;
+      if (sector !== ram[0x3d] || track !== ram[0x41]) continue;
+      if (!prologue(0xad)) continue;
+      let x = 0;
+      for (let i = 0x55; i >= 0; i--) { x ^= ram[0x2d6 + next()]; ram[0x300 + i] = x; }
+      const buffer = ram[0x26] | (ram[0x27] << 8);
+      for (let i = 0; i < 256; i++) { x ^= ram[0x2d6 + next()]; writeMemory((buffer + i) & 0xffff, x); }
+      if ((x ^ ram[0x2d6 + next()]) !== 0 || next() !== 0xde) continue;
+      for (let i = 0, k = 0x56; i < 256; i++) {
+        if (--k < 0) k = 0x55;
+        const at = (buffer + i) & 0xffff;
+        let a = readMemory(at);
+        for (let b = 0; b < 2; b++) { const c = ram[0x300 + k] & 1; ram[0x300 + k] >>= 1; a = ((a << 1) | c) & 0xff; }
+        writeMemory(at, a);
+      }
+      ram[0x27] = (ram[0x27] + 1) & 0xff;
+      ram[0x3d] = (ram[0x3d] + 1) & 0xff;
+      cpu.x = ram[0x2b];
+      if (ram[0x3d] < ram[0x800]) { tries = -1; continue; }
+      cpu.pc = 0x801;
+      return;
+    }
+    cpu.pc = 0xc600;                                  // no such sector: the ROM kept on looking
+  }
+
   // Runs machine code until it returns, waits for the keyboard, leaves, or
   // the slice is up (with pace, 16 ms ahead of the clock; otherwise 100,000
   // cycles, about a tenth of a second). True when the slice may go on.
@@ -1833,6 +1905,8 @@ export function createBasic({
   // the cursor position (36, 37).
   let kbd = 0;                   // keyboard latch: the last key, + 128 until read
   let clicks = [], vtime = 0;    // speaker clicks, in ms of the machine's time
+  let paddleStart = -Infinity;
+  const drive = createDiskII({ cycles: () => vtime * CYCLES_PER_MS });
   function address(a) {
     a = Math.floor(a);
     if (a < -65535 || a > 65535) fail("ILLEGAL QUANTITY");
@@ -1850,23 +1924,36 @@ export function createBasic({
       return 0;
     }
     if (a >= 0xc061 && a <= 0xc063) return paddles().buttons[a - 0xc061] ? 128 : 0; // -16287 PB0...
+    // The paddle timers: $C070 starts all four; each reads with its top bit
+    // set until about 11 cycles a step of the paddle's 0-255 have passed (PREAD's count).
+    if (a === 0xc070) { paddleStart = vtime; return 0; }
+    if (a >= 0xc064 && a <= 0xc067) {
+      const value = Math.max(0, Math.min(255, Math.round(paddles().paddle[a - 0xc064] ?? 0)));
+      return (vtime - paddleStart) * CYCLES_PER_MS < value * 11 ? 128 : 0;
+    }
+    if (a >= 0xc0e0 && a <= 0xc0ef) return drive.io(a);                   // the Disk II in slot 6
     if (a >= 0xc000 && a <= 0xc0ff) return 0;
     return undefined;
   }
   function readMemory(a) {
     const v = io(a);
     if (v !== undefined) return v;
-    if (a === 36) return cx;
-    if (a === 37) return cy;
+    // CH and CV are the cursor, but only to the ROM and BASIC: a booted
+    // disk's own program (Lode Runner keeps a JMP at $23-$25) has plain RAM there.
+    const booted = machine?.from === "boot";
+    if (a === 36 && !booted) return cx;
+    if (a === 37 && !booted) return cy;
     if (a >= 0xd000) return ROM[a] ?? 0;
+    if (a >= 0xc100) return a >> 8 === 0xc6 ? SLOT6_ID[a & 0xff] ?? 0 : 0; // the cards' ROMs
     return ram[a];
   }
   function writeMemory(a, v) {
     if (io(a) !== undefined) return;
-    if (a === 36) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
-    if (a === 37) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
+    const booted = machine?.from === "boot";
+    if (a === 36 && !booted) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
+    if (a === 37 && !booted) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
     if (inDisplayMemory(a)) { screenOp(() => { ram[a] = v; gfxVersion++; }); return; }
-    if (a >= 0xd000) return;                                 // ROM
+    if (a >= 0xc100) return;                                 // ROM
     ram[a] = v;
   }
   // A key pressed while a program runs: it waits in the latch for PEEK or GET.
@@ -2351,7 +2438,7 @@ export function createBasic({
 
   // The power switch and reset boot the System Master again: out with any disk.
   function bootHello() {
-    inserted = null;
+    inserted = null; drive.eject();
     stop();
     monitor = false;
     dialect = "fp";
@@ -2382,6 +2469,17 @@ export function createBasic({
     program.clear();
     variables = new Map();
     openFiles = new Map(); reading = null;
+    if (drive.disk) {
+      // A WOZ disk: the slot's boot ROM reads its first sector and runs it.
+      drive.reset();
+      cpu.s = 0xff; cpu.p = 0x24;
+      machine = { from: "boot" };
+      cpu.pc = 0xc600;
+      mode = "running";
+      schedule();
+      update();
+      return true;
+    }
     if (!inserted || !insertedFile("HELLO")) { update(); return false; }
     try {
       loadInserted("HELLO");
@@ -2394,12 +2492,20 @@ export function createBasic({
     return true;
   }
   // Out of the drive: the System Master's files are back.
-  function eject() { inserted = null; openFiles = new Map(); reading = null; }
+  function eject() { inserted = null; drive.eject(); openFiles = new Map(); reading = null; }
 
   loadFile("HELLO");
   // Put a disk image in the drive. Throws DiskError when it isn't a DOS 3.3 disk.
   // One that can't be read leaves the drive as it was and says I/O ERROR, as DOS did.
   function insertDisk(bytes, fileName = "") {
+    if (isWoz(bytes)) {
+      // The bits of a disk, copy protection and all: only its own code reads
+      // it, booted from the drive; DOS's commands don't see it.
+      try { drive.insert(readWoz(bytes)); } catch { return null; }
+      inserted = null; openFiles = new Map(); reading = null;
+      return { volume: null, files: 0, woz: true };
+    }
+    drive.eject();
     try {
       inserted = readDisk(bytes, { prodosOrder: /\.po$/i.test(fileName) });
       openFiles = new Map(); reading = null;
@@ -2409,5 +2515,9 @@ export function createBasic({
       return null;
     }
   }
-  return { submit, key, press, interrupt, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; }, get monitor() { return monitor; }, get dialect() { return dialect; } };
+  return { submit, key, press, interrupt, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
+    // A WOZ disk's own code is running (it has the keyboard to itself), and
+    // whether the drive's motor is on (the IN USE light).
+    get booted() { return machine?.from === "boot"; }, get motor() { return drive.motor; },
+    get monitor() { return monitor; }, get dialect() { return dialect; } };
 }
