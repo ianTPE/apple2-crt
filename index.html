@@ -23,18 +23,22 @@
        dot text screen of a late-70s home computer, with a black border round it.
        The scanline gaps are drawn into the glyphs, 1 px under each dot row. */
     @font-face { font-family: "Kiosk Dot 5x7"; src: url("dot5x7.woff2") format("woff2"); font-display: block; }
+    /* The phosphor and the dark glass: the Monitor II's green, or a colour TV's
+       white text on black (the IIe turns the colour burst off for text). */
+    :root { --phos: #41ff5f; --glass: #020a04; }
+    :root.color-tv { --phos: #e8e8e4; --glass: #050505; }
     #screen {
       /* 4 : 3 like the tube's faceplate (FACE_W × 1 in the script). Top padding a
          multiple of 4 keeps the dot rows on the shader's scanlines. */
       width: 1280px; height: 960px; box-sizing: border-box; padding: 96px 80px;
-      background: #020a04; color: #41ff5f; font: 32px/32px "Kiosk Dot 5x7", monospace;
+      background: var(--glass); color: var(--phos); font: 32px/32px "Kiosk Dot 5x7", monospace;
       display: flex; flex-direction: column;
     }
-    #screen ::selection { background: #41ff5f; color: #020a04; } /* inverse video */
+    #screen ::selection { background: var(--phos); color: var(--glass); } /* inverse video */
     /* Match dot5x7's 75% lit / 25% scanline gap, framing both top and bottom strokes. */
     #screen .inverse { display: inline-block; vertical-align: top; box-sizing: content-box;
       height: 1em; padding-top: 0.125em; margin: -0.125em 0 0;
-      background: repeating-linear-gradient(to bottom, #41ff5f 0 0.09375em, #020a04 0.09375em 0.125em); color: #020a04; }
+      background: repeating-linear-gradient(to bottom, var(--phos) 0 0.09375em, var(--glass) 0.09375em 0.125em); color: var(--glass); }
     /* 23 rows of output above the prompt line; the 24th is the prompt. */
     /* The start-up banner, centred on the top row; HOME clears it. */
     #banner { flex-shrink: 0; height: 1lh; text-align: center; }
@@ -56,7 +60,7 @@
     #below:empty { display: none; }
     /* FLASH: inverse and normal in turn, about twice a second. */
     #screen .flash { animation: flash-video 0.5s steps(1) infinite; }
-    @keyframes flash-video { 50% { background: none; color: #41ff5f; } }
+    @keyframes flash-video { 50% { background: none; color: var(--phos); } }
     #screen label { position: relative; display: flex; flex-shrink: 0; height: 1lh; cursor: text; }
     #command { flex: 1; min-width: 0; height: 1lh; font: inherit; background: transparent; color: inherit;
       border: 0; padding: 0; outline: none; caret-color: transparent; }
@@ -71,6 +75,12 @@
     #reset { position: fixed; right: 12px; cursor: pointer;
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px; padding: 6px 8px; }
     #reset { top: 108px; font-weight: 600; letter-spacing: 0.04em; }
+    /* Green Monitor II or a colour TV on the same Apple: the composite signal's colours. */
+    #color { position: fixed; top: 108px; right: 88px; cursor: pointer; padding: 6px 8px;
+      background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
+      font-weight: 600; letter-spacing: 0.04em; }
+    #color[aria-pressed="true"] { background: linear-gradient(90deg, #e31e60, #ff6a3c, #d0dd8d, #14f53c, #14cffd, #604ebd, #ff44fd);
+      color: #111; text-shadow: 0 0 3px #fff; }
     /* The disk drive: a Disk II front, under RESET. Click it (or drop on the page)
        to put a .dsk in; the IN USE light shows while it reads. */
     #drive { position: fixed; top: 152px; right: 12px; width: 132px; padding: 8px 8px 6px; cursor: pointer;
@@ -169,6 +179,7 @@
     title="Drag the rim to rotate. Use the arrow keys to fine-tune.">
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
+  <button type="button" id="color" aria-pressed="false" title="Colour TV: show the composite signal's colours, as a colour TV or monitor did. Off: the Monitor II's green">COLOR</button>
   <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6): the disk in the drive, or the System Master">RESET</button>
   <button type="button" id="drive" title="Put a disk image from this computer in the drive: a DOS 3.3 disk (.dsk, .do or .po), or a WOZ image of an original disk (.woz), which RESET boots. You can also drop one anywhere on the page."
     aria-label="Disk drive: insert a disk image">
@@ -197,6 +208,10 @@
     } from "three/tsl";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
+    // Colour TV or the Monitor II's green (localStorage keeps the choice).
+    let colorTV = false;
+    try { colorTV = localStorage.getItem("crt-color") === "1"; } catch {}
+    document.documentElement.classList.toggle("color-tv", colorTV);
     const log = document.getElementById("log");
     const logText = log.querySelector("pre");
     const logFold = document.getElementById("log-fold");
@@ -758,7 +773,10 @@
       }
     }
     const glow = await createGlow();
-    show("persistence", glow ? `on (fast ${PERSIST.FAST} ms, afterglow ${Math.round(PERSIST.TAIL * 100)}% linear, ${Math.round(toSrgb(PERSIST.TAIL) * 100)}% as seen, over ${PERSIST.SLOW} ms; new dots hot for ${PERSIST.HOT} ms)` : "off");
+    const showPersistence = () => show("persistence", !glow ? "off" : colorTV
+      ? `on, colour TV (P22: fast ${PERSIST.FAST} ms, no long afterglow; new dots hot for ${PERSIST.HOT} ms)`
+      : `on (fast ${PERSIST.FAST} ms, afterglow ${Math.round(PERSIST.TAIL * 100)}% linear, ${Math.round(toSrgb(PERSIST.TAIL) * 100)}% as seen, over ${PERSIST.SLOW} ms; new dots hot for ${PERSIST.HOT} ms)`);
+    showPersistence();
     const wakeGlow = () => { if (glow) glow.changedAt = performance.now(); };
 
     // The tube samples the snapshot, rgba8unorm-srgb, so sampling already decodes
@@ -814,11 +832,13 @@
     // and the afterglow fades the picture), and what is lit at a point, plus
     // what has gone out but still glows, and the extra white of dots just lit.
     const beam = uniform(1);
-    const HOT_WHITE = vec3(0.14, 0.36, 0.16);
+    // A green dot just lit goes toward white-green; on a colour tube, toward white.
+    const HOT_GREEN = new THREE.Vector3(0.14, 0.36, 0.16), HOT_WHITE = new THREE.Vector3(0.22, 0.22, 0.22);
+    const hotTint = uniform((colorTV ? HOT_WHITE : HOT_GREEN).clone());
     const glowAt = (offset, lit) => {
       if (!glowTexture) return lit;
       const g = sample(glowTexture, st.add(offset));
-      return max(lit, g.rgb).add(HOT_WHITE.mul(g.a).mul(lit.g));
+      return max(lit, g.rgb).add(hotTint.mul(g.a).mul(max(lit.r, max(lit.g, lit.b))));
     };
     const at = (offset) => glowAt(offset, sample(texture, st.add(offset)).rgb.mul(beam));
     // The beam's spot on the glass isn't a sharp square: the middle of the
@@ -831,8 +851,9 @@
         .add(sample(texture, st.add(offset).add(t)).rgb).add(sample(texture, st.add(offset).sub(t)).rgb).mul(0.25);
       return glowAt(offset, lit.mul(beam));
     };
-    // A monochrome green tube: one phosphor, no shadow mask or aperture grille,
-    // and no colour fringes, since there is only one beam to converge.
+    // The green tube has one phosphor, no shadow mask or aperture grille, and no
+    // convergence fringes. The colour TV is drawn the same way: its colours come
+    // from the signal (drawGraphics), and its mask isn't modelled.
     let picture = spotAt(vec2(0));
     // Phosphor bloom without a bloom pass: three rings of 8 taps, from under one
     // dot to about three dots out (close enough that they blur rather than show
@@ -1046,7 +1067,7 @@
       glow.last = now;
       if (now - glow.changedAt > PERSIST.IDLE) return;     // at rest: nothing would change
       device.queue.writeBuffer(glow.uniforms, 0, new Float32Array([
-        Math.exp(-dt / PERSIST.FAST), Math.exp(-dt / PERSIST.SLOW), PERSIST.TAIL, power,
+        Math.exp(-dt / PERSIST.FAST), Math.exp(-dt / PERSIST.SLOW), colorTV ? 0 : PERSIST.TAIL, power,
         PERSIST.HOT > 0 ? Math.exp(-dt / PERSIST.HOT) : 0, PERSIST.HOT > 0 ? 1 : 0, 0, 0,
       ]));
       const encoder = device.createCommandEncoder();
@@ -1150,6 +1171,16 @@
     // Hi-res is a dot per bit, each two half dots wide, shifted half a dot right
     // where the byte's high bit is set. The canvas has a column per half dot and
     // a row per CSS px, 4 to a dot row, the last left dark as the font's gap.
+    // On a colour TV the same half dots are a composite signal: a 4-half-dot
+    // pattern, in step with the colour burst, is one of the 16 lo-res colours,
+    // and hi-res colours are where a dot pair falls in the cycle (violet,
+    // green, blue, orange; two lit dots side by side are white). The colours
+    // are Robert Munafo's RGB for the lo-res colour numbers, from their NTSC
+    // phase and luma (mrob.com/pub/xapple2/colors.html).
+    const NTSC_COLORS = [[0, 0, 0], [227, 30, 96], [96, 78, 189], [255, 68, 253], [0, 163, 96], [156, 156, 156],
+      [20, 207, 253], [208, 195, 255], [96, 114, 3], [255, 106, 60], [156, 156, 156], [255, 160, 208],
+      [20, 245, 60], [208, 221, 141], [114, 255, 208], [255, 255, 255]];
+    const COLOR_GLASS = [5, 5, 5], GREEN = [0x41, 0xff, 0x5f], GREEN_GLASS = [0x02, 0x0a, 0x04];
     let graphicsDrawn = "";
     function showGraphics(graphics, belowRows = 0) {
       lores.hidden = !graphics;
@@ -1159,7 +1190,7 @@
       if (!graphics) return;
       const height = (graphics.mixed ? 160 : 192) * 4;
       lores.style.height = `${height}px`;
-      const drawn = `${graphics.version} ${graphics.mode} ${height}`;
+      const drawn = `${graphics.version} ${graphics.mode} ${height} ${colorTV}`;
       if (drawn === graphicsDrawn) return;
       graphicsDrawn = drawn;
       // At most one picture a frame, however often a program plots.
@@ -1192,8 +1223,16 @@
           }
         }
         for (let x = 0; x < row.length; x++) {
-          const k = (y * row.length + x) * 4, lit = row[x];
-          data[k] = lit ? 0x41 : 0x02; data[k + 1] = lit ? 0xff : 0x0a; data[k + 2] = lit ? 0x5f : 0x04; data[k + 3] = 255;
+          const k = (y * row.length + x) * 4;
+          let c;
+          if (colorTV) {
+            // The colour at a half dot: the 4 around it, each in its place in the
+            // colour cycle, read as a lo-res colour number.
+            let n = 0;
+            for (let d = x - 1; d <= x + 2; d++) if (d >= 0 && d < row.length && row[d]) n |= 1 << (d & 3);
+            c = n ? NTSC_COLORS[n] : COLOR_GLASS;
+          } else c = row[x] ? GREEN : GREEN_GLASS;
+          data[k] = c[0]; data[k + 1] = c[1]; data[k + 2] = c[2]; data[k + 3] = 255;
         }
       }
       ctx.putImageData(image, 0, 0);
@@ -1653,6 +1692,19 @@
     // arrows and Delete give the codes the Apple IIe's keys did.
     const GET_KEYS = { Enter: "\r", ArrowLeft: "\b", ArrowRight: "\x15", ArrowUp: "\x0b", ArrowDown: "\n",
       Backspace: "\x7f", Delete: "\x7f", Tab: "\t", Escape: "\x1b" };
+    // COLOR: the Monitor II's green or a colour TV, for text, graphics and glow.
+    const colorButton = document.getElementById("color");
+    colorButton.setAttribute("aria-pressed", String(colorTV));
+    colorButton.addEventListener("click", () => {
+      colorTV = !colorTV;
+      try { localStorage.setItem("crt-color", colorTV ? "1" : "0"); } catch {}
+      document.documentElement.classList.toggle("color-tv", colorTV);
+      colorButton.setAttribute("aria-pressed", String(colorTV));
+      hotTint.value.copy(colorTV ? HOT_WHITE : HOT_GREEN);
+      showPersistence();
+      refresh();
+      if (!form.inert) input.focus({ preventScroll: true });
+    });
     // CTRL on the page: the next letter goes to a booted disk as a control key.
     ctrlKey.addEventListener("click", () => {
       ctrlKey.setAttribute("aria-pressed", String(ctrlKey.getAttribute("aria-pressed") !== "true"));
