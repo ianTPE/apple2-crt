@@ -624,75 +624,104 @@
 
     // --- Phosphor persistence ------------------------------------------------------
     // A green phosphor doesn't go dark when the beam leaves it. Each frame a small
-    // pass of our own, on the same device, mixes the latest snapshot (live, in
-    // linear light) into what the tube shows, per pixel and per channel, with the
-    // frame's real dt:
+    // pass of our own, on the same device, follows the snapshot (live, in linear
+    // light) per channel with the frame's real dt, at half the snapshot's size
+    // (the light it keeps is soft, and a quarter of the pixels is a quarter of
+    // the memory traffic: on a phone a full-size feedback buffer is what costs):
     //   tail  = max(live * TAIL, tail * exp(-dt / SLOW))
-    //   shown = max(live, shown * exp(-dt / FAST), tail)
+    //   state = max(live, state * exp(-dt / FAST), tail)
     // Lit dots are at full brightness at once. When they go out they drop fast
     // (FAST, so new text over old stays sharp) to a dim afterglow of TAIL of
     // their brightness, which sinks into the black in about two-thirds of a
     // second (SLOW). TAIL is in linear light: 0.09 shows on the sRGB screen as
     // about a third of the dot's brightness (0.28 would look over half as
-    // bright, and crowd new text while scrolling). Below 0.002 a fading value is cut to 0, so the picture comes to
-    // rest exactly, and after IDLE ms without an upload or a change of power
-    // the pass stops. shown and tail are rgba16float: in 8 bits the dark end of
-    // the fade would stick on 1/255 or step. three.js keeps one ExternalTexture
-    // bound to `shown`; the pass writes a scratch texture and copies it in.
-    // If the pipeline can't be made, the tube shows the snapshot as before.
-    const PERSIST = { FAST: 30, SLOW: 210, TAIL: 0.09, IDLE: 2000 };
+    // bright, and crowd new text while scrolling). Below 0.002 a fading value is
+    // cut to 0, so the picture comes to rest exactly, and after IDLE ms without
+    // an upload or a change of power the pass stops. The textures are
+    // rgba16float: in 8 bits the dark end of the fade would stick on 1/255 or step.
+    // The tube doesn't take the lit dots from here: it samples the full-size
+    // snapshot for them, sharp, and from this pass only what has gone out
+    // (state's fade and tail less what is lit now, `shown`), so text that stays
+    // lit never goes through the half-size buffer.
+    // HOT: a dot that has just lit is drawn whiter for a moment (about HOT ms),
+    // the beam striking dark phosphor, so a key that was just typed lands
+    // brighter than text that has sat there. The rise is found against last
+    // pass's brightness, kept in tail's alpha; the heat is kept in state's
+    // alpha and given to the tube in shown's.
+    // If the pipeline can't be made, the tube shows the snapshot alone.
+    // ?hot=ms sets how long a new dot stays hot (?hot=0: not at all).
+    const hotParam = new URLSearchParams(location.search).get("hot");
+    const PERSIST = { FAST: 30, SLOW: 210, TAIL: 0.09, IDLE: 2000, HOT: hotParam !== null && isFinite(hotParam) ? Number(hotParam) : 60 };
     const toSrgb = (v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
     const GLOW_WGSL = /* wgsl */ `
-      struct Glow { fast: f32, slow: f32, tail: f32, power: f32 };
+      struct Glow { fast: f32, slow: f32, tail: f32, power: f32, hot: f32, strike: f32, pad0: f32, pad1: f32 };
       @group(0) @binding(0) var<uniform> glow: Glow;
       @group(0) @binding(1) var live: texture_2d<f32>;
-      @group(0) @binding(2) var shown: texture_2d<f32>;
-      @group(0) @binding(3) var tailIn: texture_2d<f32>;
-      struct Out { @location(0) shown: vec4f, @location(1) tail: vec4f };
+      @group(0) @binding(2) var liveSampler: sampler;
+      @group(0) @binding(3) var stateIn: texture_2d<f32>;
+      @group(0) @binding(4) var tailIn: texture_2d<f32>;
+      struct Out { @location(0) shown: vec4f, @location(1) state: vec4f, @location(2) tail: vec4f };
       @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
         let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));     // one triangle over the target
         return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
       }
       @fragment fn fs(@builtin(position) at: vec4f) -> Out {
         let xy = vec2i(at.xy);
-        let lit = textureLoad(live, xy, 0).rgb * glow.power;  // rgba8unorm-srgb: loads as linear light
-        var tail = max(lit * glow.tail, textureLoad(tailIn, xy, 0).rgb * glow.slow);
+        // The middle of a half-size texel is the corner of four full-size ones:
+        // a linear sample there averages them.
+        let size = vec2f(textureDimensions(stateIn));
+        let lit = textureSampleLevel(live, liveSampler, at.xy / size, 0.0).rgb * glow.power; // linear light
+        let bright = dot(lit, vec3f(0.2126, 0.7152, 0.0722));
+        let state = textureLoad(stateIn, xy, 0);
+        let last = textureLoad(tailIn, xy, 0);
+        var tail = max(lit * glow.tail, last.rgb * glow.slow);
         tail = select(tail, vec3f(0.0), tail < vec3f(0.002));
-        var fade = textureLoad(shown, xy, 0).rgb * glow.fast;
+        var fade = state.rgb * glow.fast;
         fade = select(fade, vec3f(0.0), fade < vec3f(0.002));
-        return Out(vec4f(max(lit, max(fade, tail)), 1.0), vec4f(tail, 1.0));
+        var hot = max(state.a * glow.hot, max(bright - last.a, 0.0) * glow.strike);
+        hot = select(hot, 0.0, hot < 0.002);
+        let gone = max(max(fade, tail) - lit, vec3f(0.0));
+        return Out(vec4f(gone, hot), vec4f(max(lit, max(fade, tail)), hot), vec4f(tail, bright));
       }`;
     async function createGlow() {
       if (!supported || !device || !renderer.backend.isWebGPUBackend) return null;
       if (new URLSearchParams(location.search).get("glow") === "0") return null;   // ?glow=0: without persistence
       try {
         const module = device.createShaderModule({ code: GLOW_WGSL });
+        const format = "rgba16float";
         const pipeline = await device.createRenderPipelineAsync({
           layout: "auto",
           vertex: { module, entryPoint: "vs" },
-          fragment: { module, entryPoint: "fs", targets: [{ format: "rgba16float" }, { format: "rgba16float" }] },
+          fragment: { module, entryPoint: "fs", targets: [{ format }, { format }, { format }] },
           primitive: { topology: "triangle-list" },
         });
-        const uniforms = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-        return { pipeline, uniforms, shown: null, scratch: null, tails: [], groups: [], flip: 0, last: performance.now(), changedAt: -Infinity };
+        const uniforms = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+        return { pipeline, uniforms, sampler, size: [0, 0], shown: null, states: [], tails: [], groups: [], flip: 0,
+          last: performance.now(), changedAt: -Infinity };
       } catch (error) {
         show("persistence", `off (${error.message})`);
         return null;
       }
     }
     const glow = await createGlow();
-    show("persistence", glow ? `on (fast ${PERSIST.FAST} ms, afterglow ${Math.round(PERSIST.TAIL * 100)}% linear, ${Math.round(toSrgb(PERSIST.TAIL) * 100)}% as seen, over ${PERSIST.SLOW} ms)` : "off");
+    show("persistence", glow ? `on (fast ${PERSIST.FAST} ms, afterglow ${Math.round(PERSIST.TAIL * 100)}% linear, ${Math.round(toSrgb(PERSIST.TAIL) * 100)}% as seen, over ${PERSIST.SLOW} ms; new dots hot for ${PERSIST.HOT} ms)` : "off");
     const wakeGlow = () => { if (glow) glow.changedAt = performance.now(); };
 
-    const texture = new THREE.ExternalTexture();
-    // With persistence the tube samples the rgba16float `shown`, in linear light.
-    // Without it, the snapshot itself, which is rgba8unorm-srgb, so sampling
-    // already decodes sRGB; the color space only tells three.js what the texels are.
-    texture.colorSpace = glow ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace;
-    texture.generateMipmaps = false;
-    texture.minFilter = THREE.LinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    texture.flipY = false; // the snapshot is uploaded as-is; the plane's UVs flip it
+    // The tube samples the snapshot, rgba8unorm-srgb, so sampling already decodes
+    // sRGB (the color space only tells three.js what the texels are); with
+    // persistence, also the half-size `shown`, rgba16float in linear light.
+    function externalTexture(colorSpace) {
+      const t = new THREE.ExternalTexture();
+      t.colorSpace = colorSpace;
+      t.generateMipmaps = false;
+      t.minFilter = THREE.LinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      t.flipY = false; // uploaded as-is; the plane's UVs flip it
+      return t;
+    }
+    const texture = externalTexture(THREE.SRGBColorSpace);
+    const glowTexture = glow ? externalTexture(THREE.LinearSRGBColorSpace) : null;
 
     // --- The faceplate ------------------------------------------------------------
     // A spherical cap z = CRT_APEX - (R - sqrt(R² - x² - y²)) matching an early-1980s
@@ -728,10 +757,30 @@
     const st = uv();
     const p = st.mul(pxSize);
     const onePx = vec2(1).div(pxSize);
-    const at = (offset) => sample(texture, st.add(offset)).rgb;
+    // The beam: the tube's power (with persistence, cut at once on switching off,
+    // and the afterglow fades the picture), and what is lit at a point, plus
+    // what has gone out but still glows, and the extra white of dots just lit.
+    const beam = uniform(1);
+    const HOT_WHITE = vec3(0.14, 0.36, 0.16);
+    const glowAt = (offset, lit) => {
+      if (!glowTexture) return lit;
+      const g = sample(glowTexture, st.add(offset));
+      return max(lit, g.rgb).add(HOT_WHITE.mul(g.a).mul(lit.g));
+    };
+    const at = (offset) => glowAt(offset, sample(texture, st.add(offset)).rgb.mul(beam));
+    // The beam's spot on the glass isn't a sharp square: the middle of the
+    // picture is four taps about a third of a texel round each point.
+    const texel = uniform(new THREE.Vector2(1, 1));
+    const SPOT = 0.3;
+    const spotAt = (offset) => {
+      const s = texel.mul(SPOT), t = vec2(s.x, s.y.negate());
+      const lit = sample(texture, st.add(offset).add(s)).rgb.add(sample(texture, st.add(offset).sub(s)).rgb)
+        .add(sample(texture, st.add(offset).add(t)).rgb).add(sample(texture, st.add(offset).sub(t)).rgb).mul(0.25);
+      return glowAt(offset, lit.mul(beam));
+    };
     // A monochrome green tube: one phosphor, no shadow mask or aperture grille,
     // and no colour fringes, since there is only one beam to converge.
-    let picture = at(vec2(0));
+    let picture = spotAt(vec2(0));
     // Phosphor bloom without a bloom pass: three rings of 8 taps, from under one
     // dot to about three dots out (close enough that they blur rather than show
     // as ghost copies), so lit dots bleed into each other and
@@ -782,9 +831,8 @@
     const radius = xy.distance(touchPoint);
     const ring = smoothstep(0.002, 0.016, radius.sub(touchAge.mul(0.31)).abs())
       .oneMinus().mul(touchAge.oneMinus()).mul(0.75);
-    const powerLevel = uniform(1);
     const crt = new THREE.MeshBasicNodeMaterial();
-    crt.colorNode = mix(picture.mul(powerLevel).add(glare), mix(color(0xe9ffff), color(0x76ffce), ring), reflection.add(ring).clamp());
+    crt.colorNode = mix(picture.add(glare), mix(color(0xe9ffff), color(0x76ffce), ring), reflection.add(ring).clamp());
     const screen = new THREE.Mesh(geometry, crt);
     head.add(screen);
 
@@ -862,38 +910,48 @@
         // RENDER_ATTACHMENT: drawElementImageToTexture renders into it.
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
       });
-      const oldGlow = glow ? [glow.shown, glow.scratch, ...glow.tails] : [];
+      const oldGlow = glow ? [glow.shown, ...glow.states, ...glow.tails] : [];
+      // dispose() drops three.js's binding (it never destroys an external
+      // texture); needsUpdate makes it pick up the new one on the next render.
+      const hand = (t, source, size) => {
+        t.dispose();
+        t.sourceTexture = source;
+        t.image = { width: size[0], height: size[1] };
+        t.needsUpdate = true;
+      };
       if (glow) {
-        // New textures start at zero: the afterglow begins again at this size.
-        const make = (usage) => device.createTexture({ size: [w, h], format: "rgba16float", usage });
-        const T = GPUTextureUsage;
-        glow.shown = make(T.TEXTURE_BINDING | T.COPY_DST);
-        glow.scratch = make(T.RENDER_ATTACHMENT | T.COPY_SRC);
-        glow.tails = [make(T.RENDER_ATTACHMENT | T.TEXTURE_BINDING), make(T.RENDER_ATTACHMENT | T.TEXTURE_BINDING)];
-        // Two bind groups, one for each way round the tail ping-pong.
+        // Half size, rounded up. New textures start at zero: the afterglow
+        // begins again at this size.
+        const size = [Math.ceil(w / 2), Math.ceil(h / 2)];
+        const make = () => device.createTexture({ size, format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+        glow.size = size;
+        glow.shown = make();
+        glow.states = [make(), make()];
+        glow.tails = [make(), make()];
+        // Two bind groups, one for each way round the ping-pong.
         glow.groups = [0, 1].map((k) => device.createBindGroup({
           layout: glow.pipeline.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: glow.uniforms } },
             { binding: 1, resource: gpuTexture.createView() },
-            { binding: 2, resource: glow.shown.createView() },
-            { binding: 3, resource: glow.tails[k].createView() },
+            { binding: 2, resource: glow.sampler },
+            { binding: 3, resource: glow.states[k].createView() },
+            { binding: 4, resource: glow.tails[k].createView() },
           ],
         }));
         glow.flip = 0;
+        hand(glowTexture, glow.shown, size);
         wakeGlow();
       }
-      // dispose() drops three.js's binding (it never destroys an external
-      // texture); needsUpdate makes it pick up the new one on the next render.
-      texture.dispose();
-      texture.sourceTexture = glow ? glow.shown : gpuTexture;
-      texture.image = { width: w, height: h };
-      texture.needsUpdate = true;
+      hand(texture, gpuTexture, [w, h]);
+      texel.value.set(1 / w, 1 / h);
       old?.destroy();
       for (const t of oldGlow) t?.destroy();
       allocated = [w, h];
       show("texture", `${w} × ${h} (CSS ${form.offsetWidth} × ${form.offsetHeight}, DPR ${renderer.getPixelRatio()}` +
-        `${defaultSize[0] > w ? `, browser's size ${defaultSize[0]} × ${defaultSize[1]}` : ""})`);
+        `${defaultSize[0] > w ? `, browser's size ${defaultSize[0]} × ${defaultSize[1]}` : ""})` +
+        (glow ? `; afterglow ${glow.size[0]} × ${glow.size[1]}` : ""));
     }
 
     function upload() {
@@ -936,19 +994,17 @@
       if (now - glow.changedAt > PERSIST.IDLE) return;     // at rest: nothing would change
       device.queue.writeBuffer(glow.uniforms, 0, new Float32Array([
         Math.exp(-dt / PERSIST.FAST), Math.exp(-dt / PERSIST.SLOW), PERSIST.TAIL, power,
+        PERSIST.HOT > 0 ? Math.exp(-dt / PERSIST.HOT) : 0, PERSIST.HOT > 0 ? 1 : 0, 0, 0,
       ]));
       const encoder = device.createCommandEncoder();
+      const target = (t) => ({ view: t.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0] });
       const pass = encoder.beginRenderPass({
-        colorAttachments: [
-          { view: glow.scratch.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] },
-          { view: glow.tails[1 - glow.flip].createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] },
-        ],
+        colorAttachments: [target(glow.shown), target(glow.states[1 - glow.flip]), target(glow.tails[1 - glow.flip])],
       });
       pass.setPipeline(glow.pipeline);
       pass.setBindGroup(0, glow.groups[glow.flip]);
       pass.draw(3);
       pass.end();
-      encoder.copyTextureToTexture({ texture: glow.scratch }, { texture: glow.shown }, allocated);
       device.queue.submit([encoder.finish()]);
       glow.flip = 1 - glow.flip;
     }
@@ -1627,12 +1683,12 @@
       // cuts the beam at once and the phosphor's afterglow does the fading.
       power += ((poweredOn ? 1 : 0) - power) * 0.22;
       if (Math.abs((poweredOn ? 1 : 0) - power) > 0.001) wakeGlow();
-      if (glow) { powerLevel.value = 1; stepGlow(now, poweredOn ? power : 0); }
-      else powerLevel.value = power;
+      beam.value = glow ? (poweredOn ? power : 0) : power;
+      stepGlow(now, beam.value);
       renderer.render(scene, camera);
       updateHitTest();
     });
-    window.__test = { renderer, texture, form, camera, controls, screen, bulge, get uploads() { return uploads; } };
+    window.__test = { renderer, texture, glowTexture, form, camera, controls, screen, bulge, get uploads() { return uploads; } };
   </script>
 </body>
 </html>
