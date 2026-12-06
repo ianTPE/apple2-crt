@@ -251,7 +251,42 @@
     // A lost device (a phone's GPU short of memory, a driver reset) leaves the
     // canvas blank with no error anywhere: say so, and show any GPU error that
     // nothing else caught.
-    device?.lost.then((info) => show("GPU device lost", `${info.reason ?? ""} ${info.message}`.trim()));
+    device?.lost.then((info) => {
+      show("GPU device lost", `${info.reason ?? ""} ${info.message}`.trim());
+      if (info.reason !== "destroyed") gpuLost();
+    });
+    // Android takes the GPU from a page in the background, as when the disk
+    // drive's file picker is open ("A valid external Instance reference no
+    // longer exists"), and the screen is gone when it comes back. Everything
+    // on the GPU hangs off that device, so the page reloads instead, keeping
+    // the disk: in the drive, or just chosen in that picker (which arrives
+    // after the page is back, so it waits a moment for one).
+    let lostGpu = false, recoverTimer = 0, lastDisk = null;
+    function gpuLost() {
+      lostGpu = true;
+      notify("The GPU was taken from this page while it was in the background, so the screen went blank. Reloading it, with the disk in the drive…");
+      if (document.visibilityState === "visible") recoverSoon();
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (lostGpu && document.visibilityState === "visible") recoverSoon();
+    });
+    function recoverSoon() {
+      clearTimeout(recoverTimer);
+      recoverTimer = setTimeout(reloadKeepingDisk, 1500);
+    }
+    async function reloadKeepingDisk() {
+      clearTimeout(recoverTimer);
+      try {
+        const waiting = pendingDisk;
+        const disk = waiting ? { name: waiting.name, bytes: new Uint8Array(await waiting.arrayBuffer()) } : lastDisk;
+        if (disk) {
+          let text = "";
+          for (let i = 0; i < disk.bytes.length; i += 0x8000) text += String.fromCharCode(...disk.bytes.subarray(i, i + 0x8000));
+          sessionStorage.setItem("pending-disk", JSON.stringify({ name: disk.name, data: btoa(text) }));
+        }
+      } catch {}                    // too big for sessionStorage: reload without it
+      location.reload();
+    }
     device?.addEventListener("uncapturederror", (event) => show("GPU error", event.error.message));
 
     // Without html-in-canvas or WebGPU the screen stays blank: say why, and
@@ -1806,7 +1841,10 @@
     async function insertDisk(file) {
       if (booting) { pendingDisk = file; return; }
       drive.classList.add("busy");
-      const disk = basic.insertDisk(new Uint8Array(await file.arrayBuffer()), file.name);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const disk = basic.insertDisk(bytes, file.name);
+      if (disk) lastDisk = { name: file.name, bytes };
+      if (lostGpu) { reloadKeepingDisk(); return; }   // chosen while the GPU was being taken: take it along
       if (disk) {
         driveName.textContent = file.name.toUpperCase();
         diskInDrive = true;
@@ -1822,11 +1860,21 @@
     const eject = document.getElementById("eject");
     eject.addEventListener("click", () => {
       basic.eject();
+      lastDisk = null;
       diskInDrive = false;
       eject.hidden = true;
       driveName.textContent = "SYSTEM MASTER";
       if (!form.inert) input.focus({ preventScroll: true });
     });
+    // After a reload for a lost GPU: the disk that was in the drive goes back in.
+    try {
+      const saved = sessionStorage.getItem("pending-disk");
+      if (saved) {
+        sessionStorage.removeItem("pending-disk");
+        const { name, data } = JSON.parse(saved);
+        insertDisk(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name));
+      }
+    } catch {}
     diskFile.addEventListener("change", () => {
       const file = diskFile.files[0];
       diskFile.value = "";                 // the same file can be chosen again
@@ -1978,7 +2026,7 @@
       renderer.render(scene, camera);
       updateHitTest();
     });
-    window.__test = { renderer, texture, glowTexture, form, camera, controls, screen, bulge, get uploads() { return uploads; } };
+    window.__test = { renderer, texture, glowTexture, form, camera, controls, screen, bulge, get uploads() { return uploads; }, gpuLost };
   </script>
 </body>
 </html>

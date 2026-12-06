@@ -193,6 +193,7 @@ python3 -m http.server 8000     # 或 npm start
 ## 已知限制
 
 - **瀏覽器支援：** 依賴 `html-in-canvas` + WebGPU（Chrome 158+ / Edge），Firefox 與 Safari 目前無法顯示畫面。
+- **手機在背景時 GPU 被收走：** Android 可能在網頁進入背景時收走它的 GPU（例如開啟磁碟機的檔案選擇器時），回到網頁後螢幕會一片空白。這時網頁會自動重新載入，並把原本在磁碟機裡、或剛選好的磁片放回去；尚未存檔的 BASIC 程式或玩到一半的遊戲則會遺失。
 - **不含原廠 ROM：** 讀取 `$D000–$FFFF` 除硬體向量、`$FBC0` 與 IIe 識別位元組（`$FBB3 = 6`）外皆回傳 `0`，寫入 ROM 會被忽略。依賴 Applesoft 內部變數表或零頁結構的副程式（如 `USR`、`CALL` 傳參）、卡帶介面與其餘未列出的 ROM 位址均未實作。
 - **BASIC 程式是從 JS 結構執行，不是從 RAM 裡的 token：** 程式行與變數存在 JS 結構中，因此 `FRE(0)` 固定回傳 `35000`，也無法用 `POKE` 自我修改 BASIC 程式碼。不過從磁片映像載入的程式，其位元組也會放到 ROM 原本放的位置（Applesoft 在 `$801`，Integer BASIC 在 `HIMEM` `$9600` 正下方），並設好指標（`TXTTAB`/`PRGEND`、`PP`/`HIMEM`），所以會 `PEEK` 自己內容的程式（例如把機器碼藏在程式裡）找得到；`INT` 與 `FP` 也會把 `HIMEM` 設在 DOS 下方的 `$9600`。
 - **6502 簡化部分：** 未公開（undocumented）opcode 一律視為 1 位元組、2 週期的 `NOP`；未模擬硬體 IRQ/NMI 中斷線與掃描線週期級別的 beam racing（畫面中段切換軟開關）。
