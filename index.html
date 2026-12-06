@@ -51,6 +51,8 @@
        <img>: html-in-canvas draws a <canvas> nested in the form scaled and cropped. */
     #lores { display: block; flex-shrink: 0; width: 1120px; height: 640px; image-rendering: pixelated; }
     #lores[hidden] { display: none; }
+    /* Graphics on the GPU: the <img> only holds the place (see composite()). */
+    #lores.on-gpu { visibility: hidden; }
     /* Full-screen graphics (HGR2, or POKE -16302,0) cover the text as well. */
     #screen { position: relative; }
     #screen.full-graphics #lores { position: absolute; top: 96px; left: 80px; z-index: 1; }
@@ -779,6 +781,79 @@
     showPersistence();
     const wakeGlow = () => { if (glow) glow.changedAt = performance.now(); };
 
+    // Graphics on the GPU. The form's snapshot is a 1280 x 960 upload, and the
+    // graphics as an <img> meant a PNG to encode and that upload for every
+    // change: a game's every frame. So the dots go straight to a 560 x 192
+    // texture, and a small pass lays them over the snapshot where the <img>
+    // stands (kept, invisible, for the layout), with the scanline gaps. The
+    // tube and the afterglow read the result as they read the snapshot.
+    const COMPOSE_WGSL = /* wgsl */ `
+      struct Gfx { rect: vec4f, form: vec2f, rows: f32, visible: f32, glass: vec4f };
+      @group(0) @binding(0) var<uniform> gfx: Gfx;
+      @group(0) @binding(1) var snap: texture_2d<f32>;
+      @group(0) @binding(2) var dots: texture_2d<f32>;
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+        let xy = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+        return vec4f(xy * 2.0 - 1.0, 0.0, 1.0);
+      }
+      @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+        let size = vec2f(textureDimensions(snap));
+        let shot = textureLoad(snap, vec2i(at.xy), 0);
+        if (gfx.visible < 0.5) { return shot; }
+        // Where this texel is on the form, in CSS px, from the dots' top left.
+        let local = at.xy / size * gfx.form - gfx.rect.xy;
+        if (any(local < vec2f(0.0)) || local.x >= gfx.rect.z || local.y >= gfx.rows * 4.0) { return shot; }
+        let row = floor(local.y / 4.0);
+        if (local.y - row * 4.0 >= 3.0) { return gfx.glass; }
+        let col = min(floor(local.x / (gfx.rect.z / 560.0)), 559.0);
+        return textureLoad(dots, vec2i(i32(col), i32(row)), 0);
+      }`;
+    const compose = await (async () => {
+      if (!supported || !device || !renderer.backend.isWebGPUBackend) return null;
+      if (new URLSearchParams(location.search).get("gpugfx") === "0") return null;   // ?gpugfx=0: the <img> way
+      try {
+        const module = device.createShaderModule({ code: COMPOSE_WGSL });
+        const pipeline = await device.createRenderPipelineAsync({
+          layout: "auto",
+          vertex: { module, entryPoint: "vs" },
+          fragment: { module, entryPoint: "fs", targets: [{ format: "rgba8unorm-srgb" }] },
+          primitive: { topology: "triangle-list" },
+        });
+        const uniforms = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const dots = device.createTexture({ size: [560, 192], format: "rgba8unorm-srgb",
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+        return { pipeline, uniforms, dots, group: null, pixels: new Uint8Array(560 * 192 * 4),
+          state: { visible: false, rows: 192, glass: [0, 0, 0] } };
+      } catch (error) {
+        show("graphics", `as an <img> (${error.message})`);
+        return null;
+      }
+    })();
+    if (compose) show("graphics", "on the GPU (560 × 192 dots, laid over the snapshot)");
+    // The graphics' uniforms: where the <img> stands on the form, in CSS px.
+    function composeUniforms() {
+      const { visible, rows, glass } = compose.state;
+      const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+      device.queue.writeBuffer(compose.uniforms, 0, new Float32Array([
+        lores.offsetLeft, lores.offsetTop, lores.offsetWidth, 0,
+        form.offsetWidth, form.offsetHeight, rows, visible ? 1 : 0,
+        lin(glass[0]), lin(glass[1]), lin(glass[2]), 1,
+      ]));
+    }
+    // Snapshot and dots into the texture the tube and the afterglow read.
+    function composite() {
+      if (!compose?.group) return;
+      composeUniforms();
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: gpuTexture.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] });
+      pass.setPipeline(compose.pipeline);
+      pass.setBindGroup(0, compose.group);
+      pass.draw(3);
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+      wakeGlow();
+    }
+
     // The tube samples the snapshot, rgba8unorm-srgb, so sampling already decodes
     // sRGB (the color space only tells three.js what the texels are); with
     // persistence, also the half-size `shown`, rgba16float in linear light.
@@ -949,7 +1024,9 @@
       touchedAt = performance.now();
     });
 
-    let allocated = [0, 0], uploads = 0, failures = 0, gpuTexture = null;
+    // gpuTexture: what the tube and the afterglow read. With graphics on the GPU
+    // the snapshot goes to snapTexture and composite() makes gpuTexture from it.
+    let allocated = [0, 0], uploads = 0, failures = 0, gpuTexture = null, snapTexture = null;
 
     // The browser's default size for the snapshot follows the form's transform
     // on the canvas, and on a phone it came out at 8058 × 5629: with persistence's
@@ -977,12 +1054,22 @@
     function allocate() {
       const [w, h] = snapshotSize();
       if (allocated[0] === w && allocated[1] === h) return;
-      const old = gpuTexture;
-      gpuTexture = device.createTexture({
+      const old = gpuTexture, oldSnap = snapTexture;
+      const target = () => device.createTexture({
         size: [w, h],
         format: "rgba8unorm-srgb",
         // RENDER_ATTACHMENT: drawElementImageToTexture renders into it.
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      gpuTexture = target();
+      snapTexture = compose ? target() : gpuTexture;
+      if (compose) compose.group = device.createBindGroup({
+        layout: compose.pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: compose.uniforms } },
+          { binding: 1, resource: snapTexture.createView() },
+          { binding: 2, resource: compose.dots.createView() },
+        ],
       });
       const oldGlow = glow ? [glow.shown, ...glow.states, ...glow.tails] : [];
       // dispose() drops three.js's binding (it never destroys an external
@@ -1021,6 +1108,7 @@
       hand(texture, gpuTexture, [w, h]);
       texel.value.set(1 / w, 1 / h);
       old?.destroy();
+      if (oldSnap !== old) oldSnap?.destroy();
       for (const t of oldGlow) t?.destroy();
       allocated = [w, h];
       show("texture", `${w} × ${h} (CSS ${form.offsetWidth} × ${form.offsetHeight}, DPR ${renderer.getPixelRatio()}` +
@@ -1035,9 +1123,10 @@
       try {
         device.queue.drawElementImageToTexture(
           { source: form },
-          { texture: gpuTexture, size: { width: allocated[0], height: allocated[1] } }
+          { texture: snapTexture, size: { width: allocated[0], height: allocated[1] } }
         );
         failures = 0;
+        composite();
         wakeGlow();
         show("uploads", ++uploads);
       } catch (error) {
@@ -1185,6 +1274,14 @@
     function showGraphics(graphics, belowRows = 0) {
       lores.hidden = !graphics;
       form.classList.toggle("full-graphics", Boolean(graphics && !graphics.mixed));
+      if (compose) {
+        if (!lores.classList.contains("on-gpu")) lores.classList.add("on-gpu");
+        const on = Boolean(graphics), rows = graphics?.mixed ? 160 : 192;
+        if (compose.state.visible !== on || compose.state.rows !== rows) {
+          compose.state.visible = on; compose.state.rows = rows;
+          requestAnimationFrame(composite);    // after the layout puts the <img> in place
+        }
+      }
       // Mixed mode: 4 rows of text, the cursor's row and any below it included.
       transcript.style.maxHeight = graphics?.mixed ? `calc(${Math.max(0, 3 - belowRows)} * 1lh)` : "";
       if (!graphics) return;
@@ -1202,10 +1299,10 @@
     }
     let pendingGraphics = null, graphicsFrame = 0;
     function drawGraphics(graphics, height) {
-      if (loresCanvas.height !== height) loresCanvas.height = height;
-      const ctx = loresCanvas.getContext("2d");
-      const image = ctx.createImageData(loresCanvas.width, loresCanvas.height);
-      const data = image.data, width = loresCanvas.width, row = new Uint8Array(width);
+      const ctx = compose ? null : loresCanvas.getContext("2d");
+      if (!compose && loresCanvas.height !== height) loresCanvas.height = height;
+      const image = ctx?.createImageData(loresCanvas.width, height);
+      const data = image?.data, width = loresCanvas.width, row = new Uint8Array(width);
       const rgb = new Uint8ClampedArray(width * 3), signal = colorTV && fullSignal;
       // A row of dots at a time, 4 CSS px tall: 3 lit, the 4th the scanline gap.
       for (let dy = 0; dy < height / 4; dy++) {
@@ -1239,6 +1336,16 @@
           rgb[x * 3] = c[0]; rgb[x * 3 + 1] = c[1]; rgb[x * 3 + 2] = c[2];
         }
         const glass = colorTV ? COLOR_GLASS : GREEN_GLASS;
+        if (compose) {
+          // One texel a half dot and a dot row; the pass draws the 4 CSS rows.
+          const out = compose.pixels, base = dy * width * 4;
+          for (let x = 0; x < width; x++) {
+            out[base + x * 4] = rgb[x * 3]; out[base + x * 4 + 1] = rgb[x * 3 + 1];
+            out[base + x * 4 + 2] = rgb[x * 3 + 2]; out[base + x * 4 + 3] = 255;
+          }
+          compose.state.glass = glass;
+          continue;
+        }
         for (let sub = 0; sub < 4; sub++) {
           const base = (dy * 4 + sub) * width * 4;
           for (let x = 0; x < width; x++) {
@@ -1248,6 +1355,11 @@
             data[k + 3] = 255;
           }
         }
+      }
+      if (compose) {
+        device.queue.writeTexture({ texture: compose.dots }, compose.pixels, { bytesPerRow: width * 4 }, [width, height / 4]);
+        composite();
+        return;
       }
       ctx.putImageData(image, 0, 0);
       lores.src = loresCanvas.toDataURL();
@@ -1411,6 +1523,15 @@
     // The BASIC keeps the screen's text; this page shows it. While a program runs
     // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
     const ctrlKey = document.getElementById("ctrl");   // CTRL on the page (below)
+    const shownHtml = new WeakMap();
+    // (What was written and what the element then held, so a write elsewhere,
+    // such as the boot sequence's, isn't mistaken for no change.)
+    function setHtml(element, html) {
+      const last = shownHtml.get(element);
+      if (last && last[0] === html && last[1] === element.innerHTML) return;
+      element.innerHTML = html;
+      shownHtml.set(element, [html, element.innerHTML]);
+    }
     function refresh() {
       if (booting) return;
       if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
@@ -1419,11 +1540,13 @@
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
       // A <pre> doesn't show an empty last row; one more newline keeps it
       // (and a single blank row, whose text is "", needs one too).
-      transcript.innerHTML = rows > 0 && (text === "" || text.endsWith("\n")) ? html + "\n" : html;
+      // Only what changed: rewriting the same HTML still repaints the form, and
+      // every repaint is a whole snapshot upload (a game refreshes every frame).
+      setHtml(transcript, rows > 0 && (text === "" || text.endsWith("\n")) ? html + "\n" : html);
       transcript.scrollTop = transcript.scrollHeight;
       // The cursor's row: the prompt and typing, or what a running program has put there.
-      prompt.innerHTML = promptHtml;
-      below.innerHTML = belowHtml;
+      setHtml(prompt, promptHtml);
+      setHtml(below, belowHtml);
       form.classList.toggle("running", shown === null);
       label.style.setProperty("--prompt", [...(shown ?? "")].length);
     }
