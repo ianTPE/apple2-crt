@@ -179,4 +179,37 @@ export const DISK = {
 390 IF LEFT$(A$,1) = "Y" THEN 10
 `,
   },
+
+  // The Super Serial Card in slot 2 and its 1200 baud modem (modem.js): the
+  // card's commands, Ctrl-A and a letter, PRINTed after PR#2, as the SSC
+  // manual shows. CTRL-A T is Terminal Mode, where the program waits until
+  // CTRL-A Q. Then, in case the call is still up, +++ (a second's quiet each
+  // side) and ATH hang it up.
+  BBS: {
+    about: "CALL THE BBS BY MODEM",
+    program: `
+10 HOME
+20 PRINT "BBS"
+30 PRINT "CALL THE APPLE ][ CRT BBS BY MODEM."
+40 PRINT
+50 PRINT "A SUPER SERIAL CARD IN SLOT 2 TALKS"
+60 PRINT "TO A 1200 BAUD MODEM. WHEN IT SAYS"
+70 PRINT "CONNECT 1200, YOU ARE ON THE BBS."
+80 PRINT
+90 PRINT "TO HANG UP, PRESS H AT THE BBS MENU."
+100 PRINT "TO COME BACK HERE, PRESS CTRL-A,"
+110 PRINT "THEN Q, THEN RETURN."
+120 PRINT
+130 PRINT "DIALING 555-1983..."
+140 D$ = CHR$(4): A$ = CHR$(1)
+150 PRINT D$;"PR#2"
+160 PRINT A$;"8B"
+170 PRINT "ATDT 555-1983"
+180 PRINT A$;"T"
+190 FOR I = 1 TO 1200: NEXT : PRINT "+++";
+200 FOR I = 1 TO 1200: NEXT : PRINT "ATH"
+210 PRINT D$;"PR#0"
+220 PRINT : PRINT "BYE."
+`,
+  },
 };

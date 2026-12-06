@@ -161,7 +161,7 @@ function makeRandom(seed) {
 export function createBasic({
   initial = "", update = () => {}, clear = () => {}, reboot = null, bell = () => {},
   speaker = null, paddles = () => ({ paddle: [0, 0, 0, 0], buttons: [false, false, false] }),
-  pace = false, log = () => {},
+  pace = false, log = () => {}, serial = () => {},
 } = {}) {
   // --- Screen and display memory -----------------------------------------------
   // The screen is memory, as on the machine. Text page 1 is $400-$7FF (page 2
@@ -362,7 +362,7 @@ export function createBasic({
     const first = display.graphics && display.mixed ? 20 : 0;
     const above = all.slice(first, Math.max(first, cy));
     const below = all.slice(Math.max(cy + 1, first), last);
-    const tail = { ready: promptChar(), input: inputPrompt, get: "" }[mode];
+    const tail = { ready: promptChar(), input: inputPrompt, get: "", terminal: "", ssc: SSC_PROMPT }[mode];
     return {
       text: above.map((r) => r.text).join("\n"),
       rows: above.length,          // text has this many rows, even when they're all blank
@@ -2025,7 +2025,92 @@ export function createBasic({
       if (!command(dosCmd, true)) fail("SYNTAX ERROR");
       return;
     }
+    if (ssc.out) { for (const ch of buf + (newlineAfter ? "\r" : "")) cardOut(ch === LF ? "\n" : ch); return; }
     emitPrint(buf + (newlineAfter ? "\n" : ""));
+  }
+
+  // --- The Super Serial Card in slot 2, in Communications Mode -----------------
+  // Its cable goes to a modem (serial(ch) sends it a character; receive(ch)
+  // is one back). IN#2 has the card read the keyboard, and PR#2 sends what
+  // PRINT prints down the line. Commands to the card start with its command
+  // character, Ctrl-A, and end with Return; typed after IN#2, Ctrl-A shows
+  // APPLE SSC: to type one at. As the SSC manual (1981) has them:
+  //   T  Terminal Mode: the keys go down the line, what comes back is shown
+  //   Q  quit Terminal Mode (typed there: Ctrl-A, Q, Return)
+  //   nB the speed: 6 300 baud, 8 1200       E E / E D  echo the keys or not
+  // Terminal Mode starts full duplex (E D): the far end echoes. Begun from a
+  // program's PRINT, the program goes on after Q.
+  const SSC_PROMPT = "APPLE SSC:";
+  const BAUDS = [0, 50, 75, 110, 135, 150, 300, 600, 1200, 1800, 2400, 3600, 4800, 7200, 9600, 19200];
+  const ssc = { in: false, out: false, echo: false, baud: 1200, typing: null, printing: null, resume: false };
+  function cardCommand(text) {
+    const c = text.trim().toUpperCase();
+    let m;
+    if (c === "T") {
+      ssc.resume = mode === "running";
+      ssc.echo = false;
+      mode = "terminal";
+    } else if (c === "Q") {
+      if (mode !== "terminal") return;
+      if (ssc.resume) { mode = "running"; ssc.resume = false; schedule(); }
+      else { mode = "ready"; freshLine(); }
+    } else if ((m = /^(\d+)\s*B$/.exec(c)) && Number(m[1]) < 16) {
+      if (BAUDS[m[1]]) ssc.baud = BAUDS[m[1]];
+    } else if ((m = /^E\s*([ED])$/.exec(c))) {
+      ssc.echo = m[1] === "E";
+    }
+  }
+  // A character PRINT sends the card (after PR#2).
+  function cardOut(ch) {
+    if (ssc.printing !== null) {
+      if (ch === "\r") { const text = ssc.printing; ssc.printing = null; cardCommand(text); }
+      else ssc.printing += ch;
+      return;
+    }
+    if (ch === "\x01") { ssc.printing = ""; return; }
+    serial(ch === "\n" ? "\r" : ch);
+  }
+  // Ctrl-A typed at the prompt after IN#2: APPLE SSC: and a command.
+  function commandChar() {
+    if (!ssc.in || mode !== "ready" || monitor) return false;
+    mode = "ssc";
+    update();
+    return true;
+  }
+  // A key in Terminal Mode: down the line, but for Ctrl-A's commands to the card
+  // (Ctrl-A twice sends one).
+  function type(ch) {
+    if (mode !== "terminal") return;
+    if (ssc.typing !== null) {
+      if (ch === "\x01" && ssc.typing === "") { ssc.typing = null; serial(ch); return; }
+      if (ch === "\r" || ch === "\n") { const text = ssc.typing; ssc.typing = null; cardCommand(text); update(); return; }
+      if (ch === "\b" || ch === "\x7f") { ssc.typing = ssc.typing.slice(0, -1); return; }
+      ssc.typing += ch.toUpperCase();
+      return;
+    }
+    if (ch === "\x01") { ssc.typing = ""; return; }
+    serial(ch);
+    if (ssc.echo) { show(ch); update(); }
+  }
+  // A character from the line, shown in Terminal Mode (elsewhere it's lost).
+  function show(ch) {
+    if (ch === "\r") write("\n", "0");
+    else if (ch === "\b") { if (cx > 0) cx--; }
+    else if (ch === "\x07") bell();
+    else if (ch >= " " && ch < "\x7f") write(ch, "0");
+  }
+  function receive(ch) {
+    if (mode !== "terminal") return;
+    show(ch);
+    update();
+  }
+  // IN#n / PR#n, typed or from DOS: only slot 2 has a card that answers.
+  function slotCommand(trimmed) {
+    const m = /^(PR|IN)#\s*([0-7])$/.exec(trimmed);
+    if (!m || m[2] === "6" && m[1] === "PR") return false;
+    ssc[m[1] === "IN" ? "in" : "out"] = m[2] === "2";
+    if (m[1] === "PR") ssc.printing = null;
+    return true;
   }
 
   // INPUT "PROMPT";A  shows the prompt as is; INPUT A,B  shows "?".
@@ -2158,6 +2243,7 @@ export function createBasic({
           "  INT (>)  FP (])  MON/NOMON  PR#6",
           "BASIC: LIST  NEW   CTRL-C TO BREAK",
           "VERSION: WHICH COPY OF THIS PAGE",
+          "RUN BBS: CALL THE BBS BY MODEM",
           "",
           "PRINT INPUT GET LET IF..THEN GOTO",
           "GOSUB RETURN ON..GOTO FOR..NEXT END",
@@ -2176,7 +2262,7 @@ export function createBasic({
         ].join("\n") + "\n", false);
         return true;
     }
-    if (/^(PR|IN)#\s*[0-57]$/.test(trimmed) && fromCtrlD) { echoDos(); return true; }
+    if (slotCommand(trimmed)) { echoDos(); return true; }
     if (/^PR#\s*6$/.test(trimmed)) {
       if (inserted) {
         if (!insertedFile("HELLO")) return true;
@@ -2195,6 +2281,13 @@ export function createBasic({
     if (mode === "running") return;
     if (mode === "input") return answer(line);
     if (mode === "get") return key(typed[0] ?? "\r");
+    if (mode === "ssc") {
+      mode = "ready";
+      write(SSC_PROMPT + line + "\n", false);
+      cardCommand(line);
+      return update();
+    }
+    if (mode === "terminal") return;
     if (monitor) return monitorLine(line);
     write(promptChar() + line + "\n", false);       // the echo is normal; INVFLG is left alone
     ram[0xd8] >>= 1;                                 // RESTART: LSR ERRFLG, ONERR off
@@ -2434,6 +2527,7 @@ export function createBasic({
     speed = 255;
     volume = 254;
     monCommands = false;
+    Object.assign(ssc, { in: false, out: false, echo: false, typing: null, printing: null, resume: false });
     clearScreen();
     if (screenText) { write(screenText, "0"); newline(); }
     variables = new Map();
@@ -2520,7 +2614,8 @@ export function createBasic({
       return null;
     }
   }
-  return { submit, key, press, interrupt, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
+  return { submit, key, press, interrupt, commandChar, type, receive,
+    get serial() { return ssc.in || mode === "terminal"; }, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
     // A WOZ disk's own code is running (it has the keyboard to itself), and
     // whether the drive's motor is on (the IN USE light).
     get booted() { return machine?.from === "boot"; }, get motor() { return drive.motor; },

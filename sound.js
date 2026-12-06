@@ -144,3 +144,92 @@ export function speakerBeep() {
     osc.stop(t + 0.11);
   } catch {}
 }
+
+// The modem's speaker, on until the call is through: the dial tone, the
+// number in touch tones, the ring back, and the answering modem's carrier.
+// All of it through a telephone line's band, about 300-3400 Hz.
+// The North American tones: dial tone 350 + 440 Hz, ring back 440 + 480 Hz
+// (2 s on, 4 s off), the touch-tone pairs, and Bell 212A's answer tone,
+// 2225 Hz, then the two modems' scrambled carriers before CONNECT.
+let modemNodes = [];
+const DTMF = { 1: [697, 1209], 2: [697, 1336], 3: [697, 1477], 4: [770, 1209], 5: [770, 1336], 6: [770, 1477],
+  7: [852, 1209], 8: [852, 1336], 9: [852, 1477], "*": [941, 1209], 0: [941, 1336], "#": [941, 1477] };
+function modemLine() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  audioCtx ??= new Ctx();
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  const low = audioCtx.createBiquadFilter(), high = audioCtx.createBiquadFilter();
+  high.type = "highpass"; high.frequency.value = 300;
+  low.type = "lowpass"; low.frequency.value = 3400;
+  high.connect(low).connect(audioCtx.destination);
+  return high;
+}
+// Tones from start for length seconds (from now), at a quiet level.
+function tones(line, freqs, start, length, level = 0.03) {
+  const t = audioCtx.currentTime + start;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.linearRampToValueAtTime(level, t + 0.008);
+  gain.gain.setValueAtTime(level, t + length - 0.008);
+  gain.gain.linearRampToValueAtTime(0.0001, t + length);
+  gain.connect(line);
+  for (const f of freqs) {
+    const osc = audioCtx.createOscillator();
+    osc.frequency.value = f;
+    osc.connect(gain);
+    osc.start(t);
+    osc.stop(t + length + 0.01);
+    modemNodes.push(osc);
+  }
+}
+const DIAL_TONE = 1.0, DIGIT = 0.07, GAP = 0.07, BEFORE_RING = 1.2, RING = 2, AFTER_RING = 4;
+// Dial: returns the milliseconds until the far end would answer (one ring).
+export function modemDial(digits) {
+  const ms = (DIAL_TONE + digits.length * (DIGIT + GAP) + BEFORE_RING + RING + 1) * 1000;
+  try {
+    const line = modemLine();
+    if (!line) return ms;
+    tones(line, [350, 440], 0, DIAL_TONE);
+    let at = DIAL_TONE + 0.1;
+    for (const d of digits) { if (DTMF[d]) tones(line, DTMF[d], at, DIGIT, 0.04); at += DIGIT + GAP; }
+    tones(line, [440, 480], at + BEFORE_RING, RING, 0.02);
+  } catch {}
+  return ms;
+}
+// One more ring back, for a number nobody answers.
+export function modemRing() {
+  try { const line = modemLine(); if (line) tones(line, [440, 480], AFTER_RING, RING, 0.02); } catch {}
+  return (AFTER_RING + RING) * 1000;
+}
+// The answering modem's 2225 Hz, then both carriers' hiss: returns its milliseconds.
+export function modemHandshake() {
+  try {
+    const line = modemLine();
+    if (!line) return 2000;
+    tones(line, [2225], 0, 0.7, 0.03);
+    // Scrambled data on the two carriers: noise in each modem's band.
+    const t = audioCtx.currentTime + 0.75, length = 1.2;
+    const buffer = audioCtx.createBuffer(1, Math.ceil(length * audioCtx.sampleRate), audioCtx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    for (const [f, q] of [[1200, 2.5], [2400, 2.5]]) {
+      const source = audioCtx.createBufferSource(), band = audioCtx.createBiquadFilter(), gain = audioCtx.createGain();
+      source.buffer = buffer;
+      band.type = "bandpass"; band.frequency.value = f; band.Q.value = q;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.09, t + 0.03);
+      gain.gain.setValueAtTime(0.09, t + length - 0.03);
+      gain.gain.linearRampToValueAtTime(0.0001, t + length);
+      source.connect(band).connect(gain).connect(line);
+      source.start(t);
+      source.stop(t + length + 0.01);
+      modemNodes.push(source);
+    }
+  } catch {}
+  return 2000;
+}
+export function stopModemAudio() {
+  for (const node of modemNodes) { try { node.stop(); } catch {} }
+  modemNodes = [];
+}

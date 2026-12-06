@@ -162,19 +162,20 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=d532972d23",
-      "./cpu6502.js": "./cpu6502.js?v=d532972d23",
-      "./disk.js": "./disk.js?v=d532972d23",
-      "./dsk.js": "./dsk.js?v=d532972d23",
-      "./woz.js": "./woz.js?v=d532972d23",
-      "./diskii.js": "./diskii.js?v=d532972d23",
-      "./status.js": "./status.js?v=d532972d23",
-      "./sound.js": "./sound.js?v=d532972d23",
-      "./joystick.js": "./joystick.js?v=d532972d23",
-      "./monitor-ii.js": "./monitor-ii.js?v=d532972d23",
-      "./signal.js": "./signal.js?v=d532972d23",
-      "./graphics.js": "./graphics.js?v=d532972d23",
-      "./crt.js": "./crt.js?v=d532972d23",
+      "./basic.js": "./basic.js?v=86de176e6a",
+      "./cpu6502.js": "./cpu6502.js?v=86de176e6a",
+      "./disk.js": "./disk.js?v=86de176e6a",
+      "./dsk.js": "./dsk.js?v=86de176e6a",
+      "./woz.js": "./woz.js?v=86de176e6a",
+      "./diskii.js": "./diskii.js?v=86de176e6a",
+      "./status.js": "./status.js?v=86de176e6a",
+      "./sound.js": "./sound.js?v=86de176e6a",
+      "./joystick.js": "./joystick.js?v=86de176e6a",
+      "./monitor-ii.js": "./monitor-ii.js?v=86de176e6a",
+      "./signal.js": "./signal.js?v=86de176e6a",
+      "./graphics.js": "./graphics.js?v=86de176e6a",
+      "./crt.js": "./crt.js?v=86de176e6a",
+      "./modem.js": "./modem.js?v=86de176e6a",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -215,7 +216,9 @@
     import { createCrt } from "./crt.js";
     import { createGraphics } from "./graphics.js";
     import { createJoystick } from "./joystick.js";
-    import { playBootAudio, stopBootAudio, speakerClicks, silenceSpeaker, speakerBeep } from "./sound.js";
+    import { playBootAudio, stopBootAudio, speakerClicks, silenceSpeaker, speakerBeep,
+      modemDial, modemRing, modemHandshake, stopModemAudio } from "./sound.js";
+    import { createModem } from "./modem.js";
 
     // Colour TV or the Monitor II's green (localStorage keeps the choice).
     let colorTV = false;
@@ -276,6 +279,7 @@
     const showGraphics = createGraphics({ form, lores, transcript, crt, colorTV: () => colorTV });
 
     function clearBoot() {
+      modem.hangup();                      // a restart drops the card's DTR: the modem hangs up
       for (const id of bootTimers) clearTimeout(id);
       bootTimers = [];
       stopBootAudio();
@@ -326,7 +330,8 @@
     function refresh() {
       if (booting) return;
       if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
-      if (ctrlKey.hidden === basic.booted) { ctrlKey.hidden = !basic.booted; ctrlKey.setAttribute("aria-pressed", "false"); }
+      const wantsCtrl = basic.booted || basic.serial;    // a booted disk, or the serial card (Ctrl-A)
+      if (ctrlKey.hidden === wantsCtrl) { ctrlKey.hidden = !wantsCtrl; ctrlKey.setAttribute("aria-pressed", "false"); }
       const { text, rows, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
       // A <pre> doesn't show an empty last row; one more newline keeps it
@@ -351,6 +356,15 @@
       speaker: speakerClicks,
       paddles: createJoystick({ grabAlt: () => basic.mode === "running" }),
       pace: true,   // programs run at the machine's speed: about a millisecond a statement
+      serial: (ch) => modem.write(ch),
+    });
+    // The Super Serial Card's cable goes to a modem, and 555-1983 is the BBS
+    // (apple2-crt-bbs, on Cloudflare): RUN BBS calls it.
+    const BBS_URL = "wss://apple2-crt-bbs.ertiach.workers.dev/ws";
+    const modem = createModem({
+      connect: () => new WebSocket(BBS_URL),
+      receive: (ch) => basic.receive(ch),
+      sound: { dial: modemDial, ring: modemRing, handshake: modemHandshake, stop: stopModemAudio },
     });
 
     // Simulate the slow (~6.2 s) January 1, 1983 DOS 3.3 System Master floppy boot:
@@ -449,7 +463,7 @@
 
     form.addEventListener("submit", event => {
       event.preventDefault();
-      if (booting || basic.mode === "running" || basic.mode === "get") return;
+      if (booting || ["running", "get", "terminal"].includes(basic.mode)) return;
       const line = input.value;
       // Commands go in the history; answers to a game's questions don't.
       if (basic.mode === "ready" && line.trim()) history.push(line.trim());
@@ -485,6 +499,13 @@
     }
     input.addEventListener("paste", event => {
       const text = event.clipboardData?.getData("text/plain") ?? "";
+      // In Terminal Mode a paste goes down the line, a Return for each line break.
+      if (basic.mode === "terminal") {
+        event.preventDefault();
+        for (const ch of text.replace(/\r\n?|\n/g, "\r")) basic.type(ch.toUpperCase());
+        refresh();
+        return;
+      }
       if (!/[\r\n]/.test(text)) return;
       event.preventDefault();
       if (booting) return;
@@ -564,6 +585,29 @@
       e.stopPropagation();
       insertDisk(file);
     }, { capture: true });
+    // The serial card (IN#2, then RUN BBS or Ctrl-A T): Ctrl-A at the prompt is
+    // its command character, APPLE SSC:. In Terminal Mode every key goes down
+    // the line as it is pressed, Ctrl-C and Esc too, in capitals (Caps Lock down).
+    const TERMINAL_KEYS = { Enter: "\r", Backspace: "\b", ArrowLeft: "\b", ArrowRight: "\x15", Escape: "\x1b", Tab: "\t" };
+    input.addEventListener("keydown", event => {
+      if (booting || event.isComposing || event.metaKey || event.altKey) return;
+      const letter = /^[a-z]$/i.test(event.key);
+      const ctrlOn = ctrlKey.getAttribute("aria-pressed") === "true";
+      const control = letter && (event.ctrlKey || ctrlOn) ? String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64) : null;
+      let ch = null;
+      if (basic.mode === "ready" && control === "\x01") {
+        if (!basic.commandChar()) return;
+        input.value = "";
+      } else if (basic.mode === "terminal") {
+        ch = control ?? (event.ctrlKey ? null : event.key.length === 1 ? event.key.toUpperCase() : TERMINAL_KEYS[event.key]);
+        if (!ch) return;
+        basic.type(ch);
+      } else return;
+      if (control && ctrlOn) ctrlKey.setAttribute("aria-pressed", "false");
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      refresh();
+    });
     // Ctrl-C (or Esc) stops a program; Ctrl-C with a selection still copies.
     input.addEventListener("keydown", event => {
       if (basic.booted) return;            // a booted disk's program has every key; RESET leaves it
@@ -619,6 +663,12 @@
     });
     // Touch keyboards may send no usable key code; take the typed text instead.
     input.addEventListener("input", () => {
+      if (basic.mode === "terminal" && input.value) {
+        for (const ch of input.value) basic.type(ch.toUpperCase());
+        input.value = "";
+        refresh();
+        return;
+      }
       if (basic.mode !== "get" || !input.value) return;
       const ch = input.value.slice(-1);
       input.value = "";
