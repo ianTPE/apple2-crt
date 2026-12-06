@@ -433,8 +433,11 @@
       new THREE.MeshStandardMaterial({ color: 0xeae4d3, roughness: 0.36, metalness: 0.2 }));
     badgePlate.position.set(-0.734, -0.626, 0.068);
     outerCabinet.add(badgePlate);
-    const badgeMark = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.020, 0.006), brownPlastic);
-    badgeMark.position.set(-0.788, -0.626, 0.071);
+    const badgeTexture = new THREE.TextureLoader().load("./crt-badge.svg");
+    badgeTexture.colorSpace = THREE.SRGBColorSpace;
+    const badgeMark = new THREE.Mesh(new THREE.PlaneGeometry(0.036, 0.027),
+      new THREE.MeshBasicMaterial({ map: badgeTexture, transparent: true }));
+    badgeMark.position.set(-0.788, -0.626, 0.073);
     outerCabinet.add(badgeMark);
     const badgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.007, 0.006), brownPlastic);
     badgeBar.position.set(-0.719, -0.626, 0.071);
