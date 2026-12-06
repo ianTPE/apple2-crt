@@ -109,6 +109,19 @@
       font: 600 11px system-ui, sans-serif; box-shadow: 0 2px 5px #17201b40; }
     #ctrl[aria-pressed="true"] { background: #41ff5f; color: #10241a; }
     #ctrl[hidden] { display: none; }
+    /* The modem on the serial card's cable, shown once the card is used: a
+       Hayes-style 1200 baud modem's eight front lights, red LEDs as they were.
+       HS 1200 baud, AA auto-answer, CD carrier, OH off hook, RD / SD data
+       received / sent (they flicker), TR terminal ready (DTR), MR power. */
+    #modem { position: fixed; top: 290px; right: 12px; width: 132px; padding: 6px 6px 5px; box-sizing: border-box;
+      background: linear-gradient(#3a3d3b, #262826); border: 1px solid #97937e; border-radius: 4px;
+      box-shadow: 0 2px 5px #17201b40; color: #d9d3bf; font: 600 9px/1 system-ui, sans-serif; }
+    #modem[hidden] { display: none; }
+    #modem .lamps { display: grid; grid-template-columns: repeat(8, 1fr); text-align: center; gap: 0 1px; }
+    #modem .lamp::before { content: ""; display: block; width: 7px; height: 7px; margin: 0 auto 3px;
+      border-radius: 50%; background: #4a1611; box-shadow: inset 0 1px 2px #0008; }
+    #modem .lamp.on::before { background: #ff3b2b; box-shadow: 0 0 6px #ff3b2b; }
+    #modem .model { margin-top: 5px; text-align: right; letter-spacing: 0.06em; color: #a9a38f; }
     #notice {
       position: fixed; z-index: 10; left: 50%; top: 12px; transform: translateX(-50%);
       max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
@@ -138,9 +151,11 @@
       #eject { bottom: 47px; }
       #eject:has(+ #ctrl[hidden]) { bottom: 12px; }
       #ctrl { bottom: 12px; }
+      #modem { top: auto; bottom: 90px; right: 156px; }   /* on the Disk II */
     }
     @media (min-aspect-ratio: 1/1) and (max-height: 500px) {
-      #drive, #eject, #ctrl { width: 96px; }
+      #drive, #eject, #ctrl, #modem { width: 96px; }
+      #modem { top: 270px; font-size: 7px; }
       #eject, #ctrl { padding-inline: 2px; white-space: nowrap; }
     }
     @media (max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 500px) {
@@ -162,20 +177,20 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=86de176e6a",
-      "./cpu6502.js": "./cpu6502.js?v=86de176e6a",
-      "./disk.js": "./disk.js?v=86de176e6a",
-      "./dsk.js": "./dsk.js?v=86de176e6a",
-      "./woz.js": "./woz.js?v=86de176e6a",
-      "./diskii.js": "./diskii.js?v=86de176e6a",
-      "./status.js": "./status.js?v=86de176e6a",
-      "./sound.js": "./sound.js?v=86de176e6a",
-      "./joystick.js": "./joystick.js?v=86de176e6a",
-      "./monitor-ii.js": "./monitor-ii.js?v=86de176e6a",
-      "./signal.js": "./signal.js?v=86de176e6a",
-      "./graphics.js": "./graphics.js?v=86de176e6a",
-      "./crt.js": "./crt.js?v=86de176e6a",
-      "./modem.js": "./modem.js?v=86de176e6a",
+      "./basic.js": "./basic.js?v=45bfa234c1",
+      "./cpu6502.js": "./cpu6502.js?v=45bfa234c1",
+      "./disk.js": "./disk.js?v=45bfa234c1",
+      "./dsk.js": "./dsk.js?v=45bfa234c1",
+      "./woz.js": "./woz.js?v=45bfa234c1",
+      "./diskii.js": "./diskii.js?v=45bfa234c1",
+      "./status.js": "./status.js?v=45bfa234c1",
+      "./sound.js": "./sound.js?v=45bfa234c1",
+      "./joystick.js": "./joystick.js?v=45bfa234c1",
+      "./monitor-ii.js": "./monitor-ii.js?v=45bfa234c1",
+      "./signal.js": "./signal.js?v=45bfa234c1",
+      "./graphics.js": "./graphics.js?v=45bfa234c1",
+      "./crt.js": "./crt.js?v=45bfa234c1",
+      "./modem.js": "./modem.js?v=45bfa234c1",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -198,6 +213,11 @@
   </button>
   <button type="button" id="eject" hidden title="Take the disk out: RESET then boots the System Master again">⏏ EJECT</button>
   <button type="button" id="ctrl" hidden aria-pressed="false" title="CONTROL, for the disk's program: click, then press a letter (Ctrl-K in Lode Runner, which the browser keeps for itself)">CTRL + next key</button>
+  <div id="modem" hidden role="img" aria-label="Modem lights"
+    title="The 1200 baud modem on the serial card in slot 2. HS: 1200 baud. AA: answers calls (off). CD: carrier, the call is through. OH: off hook, on the line. RD / SD: receiving / sending. TR: the computer is ready. MR: power.">
+    <div class="lamps"><span class="lamp" data-lamp="HS">HS</span><span class="lamp" data-lamp="AA">AA</span><span class="lamp" data-lamp="CD">CD</span><span class="lamp" data-lamp="OH">OH</span><span class="lamp" data-lamp="RD">RD</span><span class="lamp" data-lamp="SD">SD</span><span class="lamp" data-lamp="TR">TR</span><span class="lamp" data-lamp="MR">MR</span></div>
+    <div class="model">1200 MODEM</div>
+  </div>
   <input type="file" id="disk-file" accept=".dsk,.do,.po,.woz" hidden>
   <div id="log"><pre aria-live="polite"></pre><button type="button" id="log-fold" aria-expanded="true" title="Fold the status panel away">–</button></div>
 
@@ -278,6 +298,26 @@
     });
     const showGraphics = createGraphics({ form, lores, transcript, crt, colorTV: () => colorTV });
 
+    // The modem's front lights: steady ones from the card and the modem's
+    // state; RD and SD flicker for each character, as they did.
+    const modemBox = document.getElementById("modem");
+    const lamps = Object.fromEntries([...modemBox.querySelectorAll("[data-lamp]")].map((el) => [el.dataset.lamp, el]));
+    const lampTimers = {};
+    function flashLamp(name) {
+      lamps[name].classList.add("on");
+      clearTimeout(lampTimers[name]);
+      lampTimers[name] = setTimeout(() => lamps[name].classList.remove("on"), 40);
+    }
+    function modemLights() {
+      const card = basic.card, line = modem.state;
+      if (card.ready) modemBox.hidden = false;       // shown from the card's first use on
+      lamps.MR.classList.add("on");
+      lamps.TR.classList.toggle("on", card.ready);
+      lamps.HS.classList.toggle("on", card.ready && card.baud >= 1200);
+      lamps.OH.classList.toggle("on", line !== "command");
+      lamps.CD.classList.toggle("on", line === "online" || line === "held");
+    }
+
     function clearBoot() {
       modem.hangup();                      // a restart drops the card's DTR: the modem hangs up
       for (const id of bootTimers) clearTimeout(id);
@@ -343,6 +383,7 @@
       // The cursor's row: the prompt and typing, or what a running program has put there.
       setHtml(prompt, promptHtml);
       setHtml(below, belowHtml);
+      modemLights();
       form.classList.toggle("running", shown === null);
       label.style.setProperty("--prompt", [...(shown ?? "")].length);
     }
@@ -356,14 +397,15 @@
       speaker: speakerClicks,
       paddles: createJoystick({ grabAlt: () => basic.mode === "running" }),
       pace: true,   // programs run at the machine's speed: about a millisecond a statement
-      serial: (ch) => modem.write(ch),
+      serial: (ch) => { flashLamp("SD"); modem.write(ch); modemLights(); },
     });
     // The Super Serial Card's cable goes to a modem, and 555-1983 is the BBS
     // (apple2-crt-bbs, on Cloudflare): RUN BBS calls it.
     const BBS_URL = "wss://apple2-crt-bbs.ertiach.workers.dev/ws";
     const modem = createModem({
       connect: () => new WebSocket(BBS_URL),
-      receive: (ch) => basic.receive(ch),
+      receive: (ch) => { flashLamp("RD"); basic.receive(ch); modemLights(); },
+      onHangUp: () => { basic.carrierLost(); modemLights(); },
       sound: { dial: modemDial, ring: modemRing, handshake: modemHandshake, stop: stopModemAudio },
     });
 

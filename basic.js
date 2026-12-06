@@ -2104,6 +2104,12 @@ export function createBasic({
     show(ch);
     update();
   }
+  // The call ended. Terminal Mode begun by a program (RUN BBS) ends with it,
+  // so the program goes on and the caller is back at ] without Ctrl-A Q, the
+  // step a newcomer wouldn't know. Begun by hand, it stays, to dial again.
+  function carrierLost() {
+    if (mode === "terminal" && ssc.resume) { ssc.typing = null; cardCommand("Q"); update(); }
+  }
   // IN#n / PR#n, typed or from DOS: only slot 2 has a card that answers.
   function slotCommand(trimmed) {
     const m = /^(PR|IN)#\s*([0-7])$/.exec(trimmed);
@@ -2614,8 +2620,10 @@ export function createBasic({
       return null;
     }
   }
-  return { submit, key, press, interrupt, commandChar, type, receive,
-    get serial() { return ssc.in || mode === "terminal"; }, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
+  return { submit, key, press, interrupt, commandChar, type, receive, carrierLost,
+    get serial() { return ssc.in || mode === "terminal"; },
+    // The card's DTR (on while IN#2, PR#2 or Terminal Mode use it) and speed.
+    get card() { return { ready: ssc.in || ssc.out || mode === "terminal", baud: ssc.baud }; }, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
     // A WOZ disk's own code is running (it has the keyboard to itself), and
     // whether the drive's motor is on (the IN USE light).
     get booted() { return machine?.from === "boot"; }, get motor() { return drive.motor; },

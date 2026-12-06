@@ -143,3 +143,28 @@ test("IN#2 and CTRL-A at the prompt: APPLE SSC:, and T is Terminal Mode", () => 
   b.submit("IN#0");
   assert.equal(b.commandChar(), false);
 });
+
+test("RUN BBS: the BBS hanging up brings the caller back to ] without CTRL-A Q", async () => {
+  let socket = null;
+  const modem = createModem({ connect: () => (socket = new FakeBbs("WELCOME\r\n")), receive: (ch) => b.receive(ch),
+    onHangUp: () => b.carrierLost(), sound: QUICK });
+  const b = createBasic({ serial: (ch) => modem.write(ch), pace: true });
+  b.submit("RUN BBS");
+  await wait(400);
+  assert.equal(b.mode, "terminal");
+  socket.hangUp();                               // H at the BBS menu: it says goodbye and hangs up
+  for (let i = 0; i < 60 && b.mode !== "ready"; i++) await wait(100);
+  assert.equal(b.mode, "ready");
+  assert.match(b.screen().text, /NO CARRIER\n\nBYE\.$/);
+});
+
+test("Terminal Mode begun by hand stays after NO CARRIER, to dial again", async () => {
+  const modem = createModem({ connect: () => new FakeBbs(), receive: (ch) => b.receive(ch),
+    onHangUp: () => b.carrierLost(), sound: QUICK });
+  const b = createBasic({ serial: (ch) => modem.write(ch) });
+  b.submit("IN#2"); b.commandChar(); b.submit("T");
+  for (const ch of "ATDT 555-0000\r") b.type(ch);
+  await wait(250);
+  assert.match(b.screen().text, /NO CARRIER$/);
+  assert.equal(b.mode, "terminal");
+});

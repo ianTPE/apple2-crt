@@ -19,14 +19,15 @@
 //
 // sound: { dial(digits) -> ms to dial and ring, handshake() -> ms of carrier
 // tones, ring() -> ms of a ring, stop() } plays the modem's speaker; without
-// it the calls are silent but take the same time.
+// it the calls are silent but take the same time. onHangUp() is called after
+// each NO CARRIER: the call over, or never made.
 export const BBS_NUMBER = "5551983";
 export const CHARS_PER_SECOND = 120;
 const GUARD_MS = 1000;
 const UNANSWERED_RINGS = 3;
 
 export function createModem({
-  connect, receive, sound = {}, setTimer = setTimeout, clearTimer = clearTimeout,
+  connect, receive, onHangUp = () => {}, sound = {}, setTimer = setTimeout, clearTimer = clearTimeout,
   now = () => performance.now(),
 } = {}) {
   let state = "command";         // command | dialing | online | held (command state, call up)
@@ -73,8 +74,9 @@ export function createModem({
       state = "command";
       line = "";
       result("NO CARRIER");
+      onHangUp();
     };
-    if (wasOnline) flushAndSay(); else { incoming = []; state = "command"; line = ""; result("NO CARRIER"); }
+    if (wasOnline) flushAndSay(); else { incoming = []; state = "command"; line = ""; result("NO CARRIER"); onHangUp(); }
   }
 
   function dial(number) {
