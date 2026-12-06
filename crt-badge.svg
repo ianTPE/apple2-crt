@@ -1,9 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 40 30">
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="120" viewBox="0 0 160 30">
   <rect x="1" y="1" width="38" height="25" rx="5" fill="#353739"/>
   <path d="M12 28h16" stroke="#353739" stroke-width="3" stroke-linecap="round"/>
   <g fill="none" stroke-width="3" stroke-linecap="round">
-    <path d="M8 8h23" stroke="#71dfce"/>
-    <path d="M8 14h18" stroke="#ffb869"/>
-    <path d="M8 20h12" stroke="#c9abff"/>
+    <path d="M8 8h23" stroke="#f04b43"/>
+    <path d="M8 14h18" stroke="#53cc58"/>
+    <path d="M8 20h12" stroke="#518bff"/>
   </g>
+  <text x="47" y="22" fill="#353739" font-family="Arial, sans-serif" font-size="21" font-weight="bold">Monitor II</text>
 </svg>
