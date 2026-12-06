@@ -13,7 +13,7 @@
 - **以 JS 攔截 ROM 進入點：** Apple 的 ROM 受版權保護，因此 `$D000–$FFFF` 不放任何原廠韌體映像。當 `CALL` 或 6502 執行到常見的 Monitor 與 Applesoft 副程式位址（如 `$FDED COUT`、`$FC58 HOME`、`$FD0C RDKEY`、`$FCA8 WAIT`、`$F800` 低解析度繪圖、`$F3E2` 高解析度繪圖），JS 會直接在共用的 64 KB 記憶體上完成對應動作並模擬 `RTS` 返回。
 - **位元層級的 Disk II 與 WOZ 磁片（`woz.js`、`diskii.js`）：** 原版磁片的 `.woz` 映像會通過自己的載入程式與防拷開機：slot 6 的 Disk II 逐位元模擬（步進馬達相位、每 4 個週期一個位元、資料鎖存器的時序），slot 的開機 ROM 則以 JS 實作。woz-a-day 的《Lode Runner》（1983）可以開機並遊玩；詳見〈[DOS 3.3 與 Integer BASIC](#dos-33-與-integer-basic)〉。
 - **綠色 Monitor II 或彩色電視：** 預設是綠色。`RESET` 旁的 **COLOR** 會顯示彩色電視從同一個複合訊號得到的畫面，就像當年在彩色電視上玩《Lode Runner》的樣子：lo-res 有 16 色，hi-res 有紫、綠、藍、橘、白。在桌機上會照電視的方式、連同濾波器一起解碼訊號，所以顏色會往旁邊暈開，白色筆畫邊緣帶彩色邊；手機則用同一組顏色的輕量查表。Apple II 本身沒有彩色或單色的設定：它一直送出同一條複合視訊訊號，顏色藏在點的排列間距裡。彩色電視會把這種排列解成顏色；Monitor II 這類單色螢幕只顯示哪些點亮著，所以同一個畫面在綠幕上是綠色的條紋和網點。當年把視訊線從一台換到另一台不用重新開機，電腦也不知道接的是哪一種，所以 COLOR 在程式執行中就能切換，機器裡什麼都不會變。唯一的例外是文字：IIe 顯示文字時會關掉訊號裡的色彩同步，所以彩色電視上的文字是白色，COLOR 模式也一樣。選擇會被記住；簡化的地方見〈[已知限制](#已知限制)〉。
-- **以 [html-in-canvas](https://github.com/WICG/html-in-canvas) 繪製曲面 CRT：** 終端機是 `<canvas>` 裡一個真正的 HTML `<form>`，打字、反白選取、剪貼簿、焦點與游標移動都由瀏覽器原生處理。每次重繪時透過 `GPUQueue.drawElementImageToTexture()` 將表單上傳成 WebGPU 材質；低解析度與高解析度圖形則不走這條路（否則遊戲每一幀都要上傳整個表單）：它們的 560 × 192 個點直接寫進自己的材質，再由一個小 pass 疊到快照上表單替它們保留的位置。接著由 three.js 的 TSL shader 在鼓起的球面 1R 映像管玻璃上加上磷光暈開、掃描線暗紋、暗角與玻璃反光，再透過 `canvas.updateElementGeometry()` 以指標所在位置的切平面做投影轉換，讓點在曲面玻璃上的點擊落回正確的字元格。另有一個自己的小 WebGPU pass 模擬磷光餘暉：點亮的像素立刻全亮；熄滅後約 30 ms 內降到暗綠色的餘暉（線性光 9%，肉眼看起來約三分之一亮），再於約 0.7 秒內隱入黑底。捲動時文字依然清楚，清畫面或關掉螢幕時則留下淡淡的綠色拖尾。這個回饋緩衝區只有畫面快照的一半大小（1280 × 960 的快照用 640 × 480，每幀的記憶體讀寫量只剩四分之一）：亮著的字由映像管直接從全尺寸快照銳利地取樣，半尺寸緩衝區只提供已經熄滅的部分。剛點亮的像素會在約 60 ms 內畫得偏白一些，讓剛打的字比停留一陣子的字亮（`?hot=毫秒` 可調整時間，`?hot=0` 關閉）；電子束的光斑則是約三分之一 texel 寬的四點取樣，而不是邊緣銳利的方塊。`index.html` 預設的 `PERSIST` 參數（`TAIL: 0.09, SLOW: 210`）稍微偏向早期長餘暉綠幕（如 Monitor III／P39 磷光）的味道；若用久覺得稍微太搶眼、想收斂成更內斂一點的 Monitor II P31 磷光感，可調低至 `TAIL: 0.04, SLOW: 140` 左右。
+- **以 [html-in-canvas](https://github.com/WICG/html-in-canvas) 繪製曲面 CRT：** 終端機是 `<canvas>` 裡一個真正的 HTML `<form>`，打字、反白選取、剪貼簿、焦點與游標移動都由瀏覽器原生處理。每次重繪時透過 `GPUQueue.drawElementImageToTexture()` 將表單上傳成 WebGPU 材質；低解析度與高解析度圖形則不走這條路（否則遊戲每一幀都要上傳整個表單）：它們的 560 × 192 個點直接寫進自己的材質，再由一個小 pass 疊到快照上表單替它們保留的位置。接著由 three.js 的 TSL shader 在鼓起的球面 1R 映像管玻璃上加上磷光暈開、掃描線暗紋、暗角與玻璃反光，再透過 `canvas.updateElementGeometry()` 以指標所在位置的切平面做投影轉換，讓點在曲面玻璃上的點擊落回正確的字元格。另有一個自己的小 WebGPU pass 模擬磷光餘暉：點亮的像素立刻全亮；熄滅後約 30 ms 內降到暗綠色的餘暉（線性光 9%，肉眼看起來約三分之一亮），再於約 0.7 秒內隱入黑底。捲動時文字依然清楚，清畫面或關掉螢幕時則留下淡淡的綠色拖尾。這個回饋緩衝區只有畫面快照的一半大小（1280 × 960 的快照用 640 × 480，每幀的記憶體讀寫量只剩四分之一）：亮著的字由映像管直接從全尺寸快照銳利地取樣，半尺寸緩衝區只提供已經熄滅的部分。剛點亮的像素會在約 60 ms 內畫得偏白一些，讓剛打的字比停留一陣子的字亮（`?hot=毫秒` 可調整時間，`?hot=0` 關閉）；電子束的光斑則是約三分之一 texel 寬的四點取樣，而不是邊緣銳利的方塊。`crt.js` 預設的 `PERSIST` 參數（`TAIL: 0.09, SLOW: 210`）稍微偏向早期長餘暉綠幕（如 Monitor III／P39 磷光）的味道；若用久覺得稍微太搶眼、想收斂成更內斂一點的 Monitor II P31 磷光感，可調低至 `TAIL: 0.04, SLOW: 140` 左右。
 
 ## 瀏覽器需求與本機執行
 
@@ -206,7 +206,14 @@ python3 -m http.server 8000     # 或 npm start
 
 | 檔案 | 用途 |
 |---|---|
-| `index.html` | Three.js WebGPU 場景、Monitor II 外殼幾何、TSL CRT shader、切平面點擊投影、開機流程與 Web Audio 音效 |
+| `index.html` | 頁面本身：版面與 CSS、System Master 開機流程、鍵盤與貼上、磁碟機，並把下列模組接在一起 |
+| `crt.js` | Three.js WebGPU 場景、html-in-canvas 上傳、磷光殘影、在 GPU 上把圖形疊到畫面、TSL CRT shader、電源開關、切平面點擊投影 |
+| `monitor-ii.js` | 以 three.js 建出的 Apple Monitor II 外殼：1R 映像管的弧面、面框、電源鈕與指示燈 |
+| `signal.js` | 把圖形點陣轉成顏色：綠色、彩色電視的查表法，以及完整的複合訊號解碼（不碰 DOM，可在 Node 裡測試） |
+| `graphics.js` | 把 lo-res、hi-res 畫到 GPU 材質；加 `?gpugfx=0` 時改畫到畫面裡的 `<img>` |
+| `sound.js` | Web Audio：開機聲、喇叭聲與嗶聲 |
+| `joystick.js` | 滑鼠當搖桿旋鈕，遊戲手把當搖桿 |
+| `status.js` | 除錯面板，以及瀏覽器無法繪製畫面時的提示 |
 | `basic.js` | Applesoft / Integer BASIC 直譯器、64 KB 記憶體映射、繪圖轉譯、System Monitor、ROM 攔截與 DOS 3.3 指令 |
 | `cpu6502.js` | 計時週期的 NMOS 6502 核心與 6502 反組譯器 |
 | `disk.js` | 磁片內建 BASIC 程式（`HELLO`、`GUESS`、`ORCHARD`、`ROCKET`、`TUNE`、`MOONDROP`） |
@@ -214,7 +221,7 @@ python3 -m http.server 8000     # 或 npm start
 | `woz.js` | WOZ 1 / WOZ 2 磁片映像：各磁軌的位元與 1/4 軌對照表 |
 | `diskii.js` | 位元層級的 slot 6 Disk II 控制卡：步進馬達相位、馬達、資料鎖存器時序 |
 | `dot5x7.woff2` | 含掃描線間隙的 7 × 8 字元格內 5 × 7 點陣字型，由 `make-font.py` 產生（`pip install fonttools brotli`） |
-| `scripts/stamp.mjs` | `npm run stamp`：計算 `basic.js`、`disk.js`、`dsk.js`、`cpu6502.js`、`woz.js`、`diskii.js` 的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
+| `scripts/stamp.mjs` | `npm run stamp`：計算頁面所有自有 `.js` 模組的雜湊值寫入 `index.html` 的 import map 以更新快取；`npm test` 會檢查是否同步 |
 | `test/` | `npm test`（Node 20+）：直譯器、繪圖、DOS 與 Monitor 測試，自動玩完每個內建遊戲，並執行 [Klaus Dormann 的 6502 功能測試與十進位測試](https://github.com/Klaus2m5/6502_65C02_functional_tests)（因採 GPL-3.0 授權不收入 repo，首次執行時下載至 `test/.cache/`，離線時自動略過；十進位測試只有原始碼，所以測試檔裡附了一個小型組譯器） |
 
 本專案自 [threejs-html-in-canvas](https://github.com/ianTPE/threejs-html-in-canvas) 獨立出來，曲面螢幕最早是那邊的實驗。

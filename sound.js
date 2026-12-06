@@ -1,0 +1,146 @@
+// The machine's sounds, made with Web Audio: the boot (the Autostart ROM's
+// beep and the Disk II), the speaker clicks a program makes with
+// PEEK(-16336), and the bell, CHR$(7).
+let audioCtx = null, bootAudioNodes = [];
+
+export function stopBootAudio() {
+  for (const node of bootAudioNodes) { try { node.stop(); } catch {} }
+  bootAudioNodes = [];
+}
+
+// Synthesise the 1 kHz Autostart ROM beep, 300 RPM floppy spindle hum,
+// SA-390 Track-0 head recalibrate chatter, and DOS / HELLO track-seek steps.
+export function playBootAudio({ cold = true } = {}) {
+  stopBootAudio();
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx ??= new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const t0 = audioCtx.currentTime;
+    const track = (node) => (bootAudioNodes.push(node), node);
+    const stepClick = (when, strength = 0.05, pitch = 195) => {
+      const osc = track(audioCtx.createOscillator());
+      const gain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(pitch, when);
+      osc.frequency.exponentialRampToValueAtTime(75, when + 0.004);
+      gain.gain.setValueAtTime(strength, when);
+      gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.0045);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(when);
+      osc.stop(when + 0.005);
+    };
+    let driveStart = t0 + 0.06;
+    const driveDuration = 5.80;
+    if (cold) {
+      const beepAt = t0 + 0.30;
+      const osc = track(audioCtx.createOscillator());
+      const filter = audioCtx.createBiquadFilter();
+      const gain = audioCtx.createGain();
+      osc.type = "square";
+      osc.frequency.setValueAtTime(1000, beepAt);
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(2600, beepAt);
+      gain.gain.setValueAtTime(0.055, beepAt);
+      gain.gain.setValueAtTime(0.055, beepAt + 0.095);
+      gain.gain.exponentialRampToValueAtTime(0.0001, beepAt + 0.105);
+      osc.connect(filter).connect(gain).connect(audioCtx.destination);
+      osc.start(beepAt);
+      osc.stop(beepAt + 0.11);
+      driveStart = beepAt + 0.15;
+    }
+    // Subtle 300 RPM Disk II spindle motor hum while the red IN USE lamp would be lit.
+    const spindle = track(audioCtx.createOscillator());
+    const spindleFilter = audioCtx.createBiquadFilter();
+    const spindleGain = audioCtx.createGain();
+    spindle.type = "sawtooth";
+    spindle.frequency.setValueAtTime(98, driveStart);
+    spindleFilter.type = "lowpass";
+    spindleFilter.frequency.setValueAtTime(240, driveStart);
+    spindleGain.gain.setValueAtTime(0.0001, driveStart);
+    spindleGain.gain.linearRampToValueAtTime(0.011, driveStart + 0.12);
+    spindleGain.gain.setValueAtTime(0.011, driveStart + driveDuration - 0.08);
+    spindleGain.gain.exponentialRampToValueAtTime(0.0001, driveStart + driveDuration);
+    spindle.connect(spindleFilter).connect(spindleGain).connect(audioCtx.destination);
+    spindle.start(driveStart);
+    spindle.stop(driveStart + driveDuration + 0.02);
+
+    // Track-0 recalibrate chatter (~36 rapid stepper pulses against the stop).
+    for (let i = 0; i < 36; i++) stepClick(driveStart + i * 0.0048, 0.052, 185 + (i % 4) * 18);
+    // Tracks 0 -> 1 -> 2 reading DOS 3.3 into high RAM.
+    for (const dt of [0.62, 1.15, 1.68]) stepClick(driveStart + dt, 0.042, 210);
+    // Seek across to Track 17 (VTOC / catalog) and locate HELLO.
+    for (let i = 0; i < 14; i++) stepClick(driveStart + 2.20 + i * 0.016, 0.036, 205 + (i % 2) * 20);
+    stepClick(driveStart + 2.82, 0.040, 215);
+    // BLOAD LOADER.OBJ0, then step across tracks reading INTBASIC into upper RAM.
+    for (let i = 0; i < 5; i++) stepClick(driveStart + 3.30 + i * 0.018, 0.036, 210);
+    for (const dt of [3.95, 4.35, 4.75, 5.15, 5.52]) stepClick(driveStart + dt, 0.040, 218);
+  } catch {}
+}
+
+// PEEK(-16336) clicks the speaker. The BASIC times each click in the
+// machine's milliseconds; here they become a square wave, scheduled from a
+// base time so the pitch holds, and the BASIC waits while the sound is
+// more than 0.1 s ahead, so a program with sound runs at the old pace.
+let speakerBase = null, speakerNodes = [];
+export function speakerClicks(times) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return 0;
+  audioCtx ??= new Ctx();
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  // Not allowed to play yet (no click or key so far): no sound, and no waiting.
+  if (audioCtx.state !== "running") return 0;
+  const now = audioCtx.currentTime, rate = audioCtx.sampleRate;
+  if (speakerBase === null || speakerBase + times[0] / 1000 < now + 0.02) speakerBase = now + 0.05 - times[0] / 1000;
+  // A gap of over 50 ms ends a run of clicks; each run is one buffer.
+  let first = 0;
+  for (let k = 1; k <= times.length; k++) {
+    if (k < times.length && times[k] - times[k - 1] <= 50) continue;
+    const run = times.slice(first, k);
+    first = k;
+    const length = Math.ceil(((run.at(-1) - run[0]) / 1000 + 0.012) * rate);
+    const buffer = audioCtx.createBuffer(1, length, rate);
+    const samples = buffer.getChannelData(0);
+    let level = 0.06, next = 1;
+    for (let i = 0; i < length; i++) {
+      const t = run[0] + (i / rate) * 1000;
+      while (next < run.length && run[next] <= t) { level = -level; next++; }
+      samples[i] = level * Math.min(1, (length - i) / 96); // no click at the end
+    }
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioCtx.destination);
+    source.start(speakerBase + run[0] / 1000);
+    source.onended = () => { speakerNodes = speakerNodes.filter((n) => n !== source); };
+    speakerNodes.push(source);
+  }
+  const ahead = speakerBase + times.at(-1) / 1000 - now;
+  return Math.max(0, Math.round((ahead - 0.1) * 1000));
+}
+export function silenceSpeaker() {
+  for (const node of speakerNodes) { try { node.stop(); } catch {} }
+  speakerNodes = [];
+  speakerBase = null;
+}
+
+// CHR$(7) / CALL -198: the Apple II speaker's ~1 kHz, 0.1 s beep.
+export function speakerBeep() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx ??= new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "square";
+    osc.frequency.setValueAtTime(1000, t);
+    gain.gain.setValueAtTime(0.05, t);
+    gain.gain.setValueAtTime(0.05, t + 0.095);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.105);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.11);
+  } catch {}
+}
