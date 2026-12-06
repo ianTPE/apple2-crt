@@ -1906,6 +1906,7 @@ export function createBasic({
   let kbd = 0;                   // keyboard latch: the last key, + 128 until read
   let clicks = [], vtime = 0;    // speaker clicks, in ms of the machine's time
   let paddleStart = -Infinity;
+  const PADDLE_FULL = 337;      // a joystick's full deflection, in PREAD's 11-cycle steps (see io)
   const drive = createDiskII({ cycles: () => vtime * CYCLES_PER_MS });
   function address(a) {
     a = Math.floor(a);
@@ -1925,10 +1926,14 @@ export function createBasic({
     }
     if (a >= 0xc061 && a <= 0xc063) return paddles().buttons[a - 0xc061] ? 128 : 0; // -16287 PB0...
     // The paddle timers: $C070 starts all four; each reads with its top bit
-    // set until about 11 cycles a step of the paddle's 0-255 have passed (PREAD's count).
+    // set until about 11 cycles a step of the paddle's value have passed
+    // (PREAD's count). PREAD stops at 255 (2.82 ms, Apple's TN IIe #6), but a
+    // joystick held right or down runs past it: its 150 kOhm with the board's
+    // 0.022 uF is about 1.1 RC = 3.6 ms, some 337 steps. Lode Runner times
+    // the stick itself and needs more than 255 to see it pushed right or down.
     if (a === 0xc070) { paddleStart = vtime; return 0; }
     if (a >= 0xc064 && a <= 0xc067) {
-      const value = Math.max(0, Math.min(255, Math.round(paddles().paddle[a - 0xc064] ?? 0)));
+      const value = Math.max(0, Math.min(PADDLE_FULL, Math.round(paddles().paddle[a - 0xc064] ?? 0)));
       return (vtime - paddleStart) * CYCLES_PER_MS < value * 11 ? 128 : 0;
     }
     if (a >= 0xc0e0 && a <= 0xc0ef) return drive.io(a);                   // the Disk II in slot 6

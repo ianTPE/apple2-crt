@@ -283,6 +283,20 @@ test("PEEK, POKE, the keyboard latch, the speaker and the paddles", async () => 
   assert.ok(times.slice(1).every((t, k) => Math.abs(t - times[k] - 2.02) < 0.01)); // ~250 Hz
 });
 
+test("a joystick held right times out past PREAD's 255, though PDL() stops there", async () => {
+  // Machine code: start the timers, wait about 2,970 cycles (past 255 x 11 =
+  // 2,805, short of 337 x 11 = 3,707), then keep $C064 and $C065's top bits.
+  const code = [173, 112, 192, 162, 0, 202, 208, 253, 202, 208, 253, 162, 80, 202, 208, 253,
+    173, 100, 192, 133, 6, 173, 101, 192, 133, 7, 96];
+  const b = createBasic({ paddles: () => ({ paddle: [337, 255, 0, 0], buttons: [false, false, false] }) });
+  for (const line of ["NEW", `10 FOR I = 0 TO ${code.length - 1}: READ V: POKE 768 + I,V: NEXT`,
+    `20 DATA ${code.join(",")}`, '30 CALL 768: PRINT PEEK(6);" ";PEEK(7);" ";PDL(0)', "RUN"]) {
+    await settle(b); b.submit(line);
+  }
+  await settle(b);
+  assert.match(b.screen().text, /\n128 0 255$/);
+});
+
 test("VERSION names the copy of the page (LOCAL without ?v=)", async () => {
   const { text } = await session(["VERSION"]);
   assert.match(text, /\]VERSION\nAPPLE \]\[ CRT  VERSION LOCAL$/);
