@@ -108,6 +108,24 @@
       margin: 0; padding: 10px 12px; border-radius: 10px; background: #102a2acc; color: #e8f2ee;
       font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none;
     }
+    /* Phones and other tall or short windows: the controls down the right side
+       would sit on the monitor. Upright, the disk controls go in a row at the
+       bottom, where the centred monitor leaves room; on a short landscape window
+       they stay at the side, narrower. The status panel shows only a problem. */
+    @media (max-aspect-ratio: 1/1) {
+      #drive, #eject, #ctrl { top: auto; }
+      #drive { bottom: 12px; right: 156px; }
+      #eject { bottom: 47px; }
+      #eject:has(+ #ctrl[hidden]) { bottom: 12px; }
+      #ctrl { bottom: 12px; }
+    }
+    @media (min-aspect-ratio: 1/1) and (max-height: 500px) {
+      #drive, #eject, #ctrl { width: 96px; }
+      #eject, #ctrl { padding-inline: 2px; white-space: nowrap; }
+    }
+    @media (max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 500px) {
+      #log:not(.problem) { display: none; }
+    }
     #view-dial {
       position: fixed; top: 14px; right: 14px; z-index: 2; width: 84px; height: 84px;
       display: grid; place-items: center; border: 3px double #a39e8b; border-radius: 50%;
@@ -173,13 +191,16 @@
 
     const log = document.getElementById("log");
     const lines = {};
-    function show(key, value) { lines[key] = value; log.textContent = Object.entries(lines).map(([k, v]) => `${k}: ${v}`).join("\n"); }
+    // A line that says something is wrong keeps the panel up on a phone, where it's hidden otherwise.
+    function show(key, value, problem = /error|lost/.test(key)) {
+      if (problem) log.classList.add("problem");
+      lines[key] = value; log.textContent = Object.entries(lines).map(([k, v]) => `${k}: ${v}`).join("\n"); }
 
     const canvas = document.getElementById("scene");
     const form = document.getElementById("screen");
     const supported = "requestPaint" in HTMLCanvasElement.prototype &&
       typeof GPUQueue !== "undefined" && "drawElementImageToTexture" in GPUQueue.prototype;
-    show("drawElementImageToTexture", supported ? "yes" : "no (needs Chrome 158+ or the latest Edge with WebGPU)");
+    show("drawElementImageToTexture", supported ? "yes" : "no (needs Chrome 158+ or the latest Edge with WebGPU)", !supported);
 
     // Ask for the GPUDevice ourselves and hand it to three.js (a constructor
     // option), so the page owns the device it uploads with instead of reading
@@ -213,7 +234,7 @@
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.setSize(innerWidth, innerHeight, false);
     await renderer.init();
-    show("backend", renderer.backend.isWebGPUBackend ? "WebGPU" : "WebGL 2 fallback (no html-in-canvas upload)");
+    show("backend", renderer.backend.isWebGPUBackend ? "WebGPU" : "WebGL 2 fallback (no html-in-canvas upload)", !renderer.backend.isWebGPUBackend);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xdfe7e3);
