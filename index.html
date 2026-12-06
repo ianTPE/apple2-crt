@@ -1205,38 +1205,90 @@
       if (loresCanvas.height !== height) loresCanvas.height = height;
       const ctx = loresCanvas.getContext("2d");
       const image = ctx.createImageData(loresCanvas.width, loresCanvas.height);
-      const data = image.data, row = new Uint8Array(loresCanvas.width);
-      for (let y = 0; y < loresCanvas.height; y++) {
+      const data = image.data, width = loresCanvas.width, row = new Uint8Array(width);
+      const rgb = new Uint8ClampedArray(width * 3), signal = colorTV && fullSignal;
+      // A row of dots at a time, 4 CSS px tall: 3 lit, the 4th the scanline gap.
+      for (let dy = 0; dy < height / 4; dy++) {
         row.fill(0);
-        if ((y & 3) !== 3) {
-          if (graphics.mode === "lores") {
-            const by = y >> 4; // 16 px a block row
-            for (let x = 0; x < row.length; x++) row[x] = (graphics.pixels[by * 40 + Math.floor(x / 14)] >> (x & 3)) & 1;
-          } else {
-            const dy = y >> 2;
-            for (let x = 0; x < 280; x++) {
-              if (!graphics.pixels[dy * 280 + x]) continue;
-              const h = 2 * x + graphics.high[dy * 40 + Math.floor(x / 7)];
-              row[h] = 1;
-              if (h + 1 < row.length) row[h + 1] = 1;
-            }
+        if (graphics.mode === "lores") {
+          const by = dy >> 2; // 4 dot rows a block row
+          for (let x = 0; x < width; x++) row[x] = (graphics.pixels[by * 40 + Math.floor(x / 14)] >> (x & 3)) & 1;
+        } else {
+          for (let x = 0; x < 280; x++) {
+            if (!graphics.pixels[dy * 280 + x]) continue;
+            const h = 2 * x + graphics.high[dy * 40 + Math.floor(x / 7)];
+            row[h] = 1;
+            if (h + 1 < width) row[h + 1] = 1;
           }
         }
-        for (let x = 0; x < row.length; x++) {
-          const k = (y * row.length + x) * 4;
+        if (signal) {
+          // A row whose dots haven't changed keeps its colours from last time.
+          const cached = signalRows[dy];
+          if (cached && cached.bits.every((b, i) => b === row[i])) rgb.set(cached.rgb);
+          else { decodeComposite(row, rgb); signalRows[dy] = { bits: row.slice(), rgb: rgb.slice() }; }
+        }
+        else for (let x = 0; x < width; x++) {
           let c;
           if (colorTV) {
             // The colour at a half dot: the 4 around it, each in its place in the
             // colour cycle, read as a lo-res colour number.
             let n = 0;
-            for (let d = x - 1; d <= x + 2; d++) if (d >= 0 && d < row.length && row[d]) n |= 1 << (d & 3);
+            for (let d = x - 1; d <= x + 2; d++) if (d >= 0 && d < width && row[d]) n |= 1 << (d & 3);
             c = n ? NTSC_COLORS[n] : COLOR_GLASS;
           } else c = row[x] ? GREEN : GREEN_GLASS;
-          data[k] = c[0]; data[k + 1] = c[1]; data[k + 2] = c[2]; data[k + 3] = 255;
+          rgb[x * 3] = c[0]; rgb[x * 3 + 1] = c[1]; rgb[x * 3 + 2] = c[2];
+        }
+        const glass = colorTV ? COLOR_GLASS : GREEN_GLASS;
+        for (let sub = 0; sub < 4; sub++) {
+          const base = (dy * 4 + sub) * width * 4;
+          for (let x = 0; x < width; x++) {
+            const k = base + x * 4;
+            if (sub === 3) { data[k] = glass[0]; data[k + 1] = glass[1]; data[k + 2] = glass[2]; }
+            else { data[k] = rgb[x * 3]; data[k + 1] = rgb[x * 3 + 1]; data[k + 2] = rgb[x * 3 + 2]; }
+            data[k + 3] = 255;
+          }
         }
       }
       ctx.putImageData(image, 0, 0);
       lores.src = loresCanvas.toDataURL();
+    }
+
+    // The whole composite signal, as a colour TV decoded it (desktops only; a
+    // phone keeps the lookup above). The half dots are the signal sampled at
+    // 14.318 MHz, 4 samples to a cycle of the 3.58 MHz colour subcarrier.
+    // Luma: a 5-tap filter with nulls at the subcarrier and twice it (a TV's
+    // chroma trap). Chroma: the row times the subcarrier's cosine and sine,
+    // each through a 15-tap triangle, about 0.6 MHz wide, the bandwidth most
+    // sets gave both colour axes (they decoded R-Y and B-Y alike, not I and Q
+    // at 1.3 and 0.4 MHz). So colours bleed sideways and soften as on a set,
+    // and a dot's colour depends on its neighbours. RGB: a matrix fitted, in
+    // light about gamma 1.4, to Munafo's colours for the 16 steady patterns
+    // (within 9 of 255 on average, 33 at worst).
+    const fullSignal = new URLSearchParams(location.search).get("signal") === "1" ||
+      (new URLSearchParams(location.search).get("signal") !== "0" && !matchMedia("(pointer: coarse)").matches);
+    const LUMA_TAPS = [0.125, 0.25, 0.25, 0.25, 0.125], CHROMA_HALF = 7, CHROMA_SUM = 64;
+    const CYCLE_COS = [1, 0, -1, 0], CYCLE_SIN = [0, 1, 0, -1];
+    const YUV_RGB = [[0.998, 0.867, 0], [1.024, -0.552, -0.15], [1.024, 0, 0.733]], SIGNAL_GAMMA = 1.4;
+    const signalOut = new Float32Array(256);    // light (0-1) to 0-255, gamma 1/1.4, by 1/255 steps
+    for (let i = 0; i < 256; i++) signalOut[i] = 255 * (i / 255) ** (1 / SIGNAL_GAMMA);
+    const signalRows = [];    // each dot row's last bits and decoded colours
+    function decodeComposite(row, rgb) {
+      const n = row.length;
+      for (let x = 0; x < n; x++) {
+        let y = 0, u = 0, v = 0;
+        for (let k = -2; k <= 2; k++) { const d = x + k; if (d >= 0 && d < n && row[d]) y += LUMA_TAPS[k + 2]; }
+        for (let k = -CHROMA_HALF; k <= CHROMA_HALF; k++) {
+          const d = x + k;
+          if (d < 0 || d >= n || !row[d]) continue;
+          const w = CHROMA_HALF + 1 - Math.abs(k);
+          u += w * CYCLE_COS[d & 3]; v += w * CYCLE_SIN[d & 3];
+        }
+        u = 2 * u / CHROMA_SUM; v = 2 * v / CHROMA_SUM;
+        for (let c = 0; c < 3; c++) {
+          const m = YUV_RGB[c], light = m[0] * y + m[1] * u + m[2] * v;
+          rgb[x * 3 + c] = light <= 0 ? COLOR_GLASS[c] : signalOut[Math.min(255, Math.round(light * 255))];
+        }
+      }
     }
 
     const label = input.closest("label");
