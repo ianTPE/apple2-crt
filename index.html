@@ -105,9 +105,17 @@
     #notice a { color: #8fe3d6; }
     #log {
       position: fixed; left: 12px; bottom: 12px; max-width: min(560px, calc(100vw - 24px));
-      margin: 0; padding: 10px 12px; border-radius: 10px; background: #102a2acc; color: #e8f2ee;
-      font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none;
+      padding: 10px 34px 10px 12px; border-radius: 10px; background: #102a2acc; color: #e8f2ee;
+      font: 12px/1.5 ui-monospace, monospace; pointer-events: none;
     }
+    #log pre { margin: 0; font: inherit; white-space: pre-wrap; }
+    /* The panel folds down to a small "debug" tab, and stays so (localStorage). */
+    #log-fold { position: absolute; top: 6px; right: 6px; pointer-events: auto; cursor: pointer;
+      padding: 0 6px; border: 1px solid #e8f2ee66; border-radius: 5px; background: transparent;
+      color: inherit; font: inherit; line-height: 18px; }
+    #log.folded { padding: 4px; }
+    #log.folded pre { display: none; }
+    #log.folded #log-fold { position: static; }
     /* Phones and other tall or short windows: the controls down the right side
        would sit on the monitor. Upright, the disk controls go in a row at the
        bottom, where the centred monitor leaves room; on a short landscape window
@@ -170,7 +178,7 @@
   <button type="button" id="eject" hidden title="Take the disk out: RESET then boots the System Master again">⏏ EJECT</button>
   <button type="button" id="ctrl" hidden aria-pressed="false" title="CONTROL, for the disk's program: click, then press a letter (Ctrl-K in Lode Runner, which the browser keeps for itself)">CTRL + next key</button>
   <input type="file" id="disk-file" accept=".dsk,.do,.po,.woz" hidden>
-  <pre id="log" aria-live="polite"></pre>
+  <div id="log"><pre aria-live="polite"></pre><button type="button" id="log-fold" aria-expanded="true" title="Fold the status panel away">–</button></div>
 
   <form id="screen" class="running" autocomplete="off">
     <div id="banner" hidden>APPLE ][</div>
@@ -190,11 +198,27 @@
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
     const log = document.getElementById("log");
+    const logText = log.querySelector("pre");
+    const logFold = document.getElementById("log-fold");
+    function foldLog(folded) {
+      log.classList.toggle("folded", folded);
+      logFold.textContent = folded ? "debug" : "–";
+      logFold.title = folded ? "Show the status panel" : "Fold the status panel away";
+      logFold.setAttribute("aria-expanded", String(!folded));
+      try { localStorage.setItem("debug-folded", folded ? "1" : "0"); } catch {}
+    }
+    try { if (localStorage.getItem("debug-folded") === "1") foldLog(true); } catch {}
+    logFold.addEventListener("click", () => {
+      foldLog(!log.classList.contains("folded"));
+      // (looked up here: this runs before the page's form and input are set up)
+      const command = document.getElementById("command");
+      if (!command.closest("[inert]")) command.focus({ preventScroll: true });
+    });
     const lines = {};
     // A line that says something is wrong keeps the panel up on a phone, where it's hidden otherwise.
     function show(key, value, problem = /error|lost/.test(key)) {
-      if (problem) log.classList.add("problem");
-      lines[key] = value; log.textContent = Object.entries(lines).map(([k, v]) => `${k}: ${v}`).join("\n"); }
+      if (problem) { log.classList.add("problem"); if (log.classList.contains("folded")) foldLog(false); }
+      lines[key] = value; logText.textContent = Object.entries(lines).map(([k, v]) => `${k}: ${v}`).join("\n"); }
 
     const canvas = document.getElementById("scene");
     const form = document.getElementById("screen");
