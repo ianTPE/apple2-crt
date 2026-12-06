@@ -114,14 +114,17 @@
        HS 1200 baud, AA auto-answer, CD carrier, OH off hook, RD / SD data
        received / sent (they flicker), TR terminal ready (DTR), MR power. */
     #modem { position: fixed; top: 290px; right: 12px; width: 132px; padding: 6px 6px 5px; box-sizing: border-box;
-      background: linear-gradient(#3a3d3b, #262826); border: 1px solid #97937e; border-radius: 4px;
-      box-shadow: 0 2px 5px #17201b40; color: #d9d3bf; font: 600 9px/1 system-ui, sans-serif; }
+      background: linear-gradient(#1b1c1c, #0c0c0c); border: 1px solid #97937e; border-top: 3px solid #b9bab5;
+      border-radius: 4px; box-shadow: 0 2px 5px #17201b40, inset 0 0 0 2px #050505;
+      color: #e6e2d8; font: 600 9px/1 system-ui, sans-serif; }
     #modem[hidden] { display: none; }
-    #modem .lamps { display: grid; grid-template-columns: repeat(8, 1fr); text-align: center; gap: 0 1px; }
-    #modem .lamp::before { content: ""; display: block; width: 7px; height: 7px; margin: 0 auto 3px;
-      border-radius: 50%; background: #4a1611; box-shadow: inset 0 1px 2px #0008; }
-    #modem .lamp.on::before { background: #ff3b2b; box-shadow: 0 0 6px #ff3b2b; }
-    #modem .model { margin-top: 5px; text-align: right; letter-spacing: 0.06em; color: #a9a38f; }
+    /* The lights behind a strip of dark red window, their names under it. */
+    #modem .lamps { display: grid; grid-template-columns: repeat(8, 1fr); text-align: center; gap: 0 1px;
+      background: linear-gradient(#2c0609, #3d0a10) top / 100% 13px no-repeat; border-radius: 1px; }
+    #modem .lamp::before { content: ""; display: block; width: 7px; height: 7px; margin: 3px auto 4px;
+      border-radius: 50%; background: #4b0f17; }
+    #modem .lamp.on::before { background: radial-gradient(#fff0f4 0 25%, #ff3d6e 60%); box-shadow: 0 0 6px 1px #ff2d5f; }
+    #modem .model { margin-top: 5px; text-align: left; letter-spacing: 0.06em; color: #cfcabd; }
     #notice {
       position: fixed; z-index: 10; left: 50%; top: 12px; transform: translateX(-50%);
       max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
