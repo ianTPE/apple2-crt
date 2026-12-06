@@ -90,6 +90,13 @@
       background: #343b34; color: #eae5d5; border: 1px solid #97937e; border-radius: 4px;
       font: 600 11px system-ui, sans-serif; box-shadow: 0 2px 5px #17201b40; }
     #eject[hidden] { display: none; }
+    /* The keyboard's CONTROL key, for a booted disk: browsers keep Ctrl-K,
+       Ctrl-J and the like for themselves. Click it, then a letter. */
+    #ctrl { position: fixed; top: 256px; right: 12px; width: 132px; padding: 3px 8px; cursor: pointer;
+      background: #343b34; color: #eae5d5; border: 1px solid #97937e; border-radius: 4px;
+      font: 600 11px system-ui, sans-serif; box-shadow: 0 2px 5px #17201b40; }
+    #ctrl[aria-pressed="true"] { background: #41ff5f; color: #10241a; }
+    #ctrl[hidden] { display: none; }
     #notice {
       position: fixed; z-index: 10; left: 50%; top: 12px; transform: translateX(-50%);
       max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
@@ -143,6 +150,7 @@
     <span class="name" aria-live="polite">SYSTEM MASTER</span>
   </button>
   <button type="button" id="eject" hidden title="Take the disk out: RESET then boots the System Master again">⏏ EJECT</button>
+  <button type="button" id="ctrl" hidden aria-pressed="false" title="CONTROL, for the disk's program: click, then press a letter (Ctrl-K in Lode Runner, which the browser keeps for itself)">CTRL + next key</button>
   <input type="file" id="disk-file" accept=".dsk,.do,.po,.woz" hidden>
   <pre id="log" aria-live="polite"></pre>
 
@@ -1266,9 +1274,11 @@
 
     // The BASIC keeps the screen's text; this page shows it. While a program runs
     // there is no prompt; INPUT shows its own ("YOUR GUESS? ") on the last row.
+    const ctrlKey = document.getElementById("ctrl");   // CTRL on the page (below)
     function refresh() {
       if (booting) return;
       if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
+      if (ctrlKey.hidden === basic.booted) { ctrlKey.hidden = !basic.booted; ctrlKey.setAttribute("aria-pressed", "false"); }
       const { text, rows, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
       // A <pre> doesn't show an empty last row; one more newline keeps it
@@ -1598,6 +1608,11 @@
     // arrows and Delete give the codes the Apple IIe's keys did.
     const GET_KEYS = { Enter: "\r", ArrowLeft: "\b", ArrowRight: "\x15", ArrowUp: "\x0b", ArrowDown: "\n",
       Backspace: "\x7f", Delete: "\x7f", Tab: "\t", Escape: "\x1b" };
+    // CTRL on the page: the next letter goes to a booted disk as a control key.
+    ctrlKey.addEventListener("click", () => {
+      ctrlKey.setAttribute("aria-pressed", String(ctrlKey.getAttribute("aria-pressed") !== "true"));
+      if (!form.inert) input.focus({ preventScroll: true });
+    });
     // While a program runs, a key waits in the keyboard latch for PEEK(-16384) or GET.
     input.addEventListener("keydown", event => {
       if (!["get", "running"].includes(basic.mode) || booting) return;
@@ -1608,6 +1623,9 @@
       if (event.ctrlKey) {
         if (!basic.booted || !/^[a-z]$/i.test(event.key)) return;
         ch = String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64);
+      } else if (basic.booted && ctrlKey.getAttribute("aria-pressed") === "true" && /^[a-z]$/i.test(event.key)) {
+        ch = String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64);
+        ctrlKey.setAttribute("aria-pressed", "false");
       }
       if (!ch) return;
       event.preventDefault();
