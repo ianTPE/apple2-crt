@@ -164,6 +164,27 @@ test("JMP ($FFFC) resets: on through $3F2 when $3F4 checks out, else a cold star
   assert.doesNotMatch(b.printed.split("LIST").at(-1), /10 PRINT 1/);  // a cold start: the program is gone
 });
 
+test("$3D0 is DOS's way back only while page 3 holds no other code there (Space Raiders puts its own)", async () => {
+  const b = machine();
+  await b.load(0x3d0, [0xa9, 0xd1, 0x20, 0xed, 0xfd, 0x60]);      // at $3D0: LDA #'Q'; JSR COUT; RTS
+  await b.load(0x300, [0x20, 0xd0, 0x03, 0x60]);                  // JSR $3D0; RTS
+  await b.run('CALL 768: PRINT "ON"');
+  assert.match(b.printed, /\nQON\n$/);
+});
+
+test("SETPTRS then NEWSTT from code runs the Applesoft program in RAM from its start (DOS's RUN, as Dig Dug's RUNNER uses it)", async () => {
+  const b = machine();
+  // 10 PRINT "OK" tokenized at $801, TXTTAB there; JSR $D665; JMP $D7D2
+  await b.load(0x801, [0x0b, 0x08, 0x0a, 0x00, 0xba, 0x22, 0x4f, 0x4b, 0x22, 0x00, 0x00, 0x00]);
+  await b.load(0x300, [0x20, 0x65, 0xd6, 0x4c, 0xd2, 0xd7]);
+  await b.run("POKE 103,1: POKE 104,8: X = 5: CALL 768");
+  assert.match(b.printed, /\nOK\n$/);
+  await b.run("PRINT X");
+  assert.match(b.printed, /\n0\n$/);                             // CLEARed
+  await b.run("LIST");
+  assert.match(b.printed, /\n10 PRINT "OK"\n$/);
+});
+
 test("HIMEM: and LOMEM: move the pointers, the colon no statement's end", async () => {
   const b = machine();
   await b.run("A = 1: HIMEM: 16384: PRINT PEEK(115) + PEEK(116) * 256; A");

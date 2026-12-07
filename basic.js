@@ -1871,6 +1871,19 @@ export function createBasic({
     },
     F6EC: () => { if (cpu.x < 8) setHcolor(cpu.x); },        // HCOLOR= from X
     F6F0: () => { cpu.a = HCOLOR_BYTES[cpu.x & 7]; ram[0xe4] = cpu.a; },   // the same, X already checked
+    // SETPTRS: TXTPTR to the program's start, then CLEAR: FRETOP from MEMSIZ,
+    // ARYTAB and STREND from VARTAB, DATA from the start, the stack reset to
+    // $F8 under the caller's return, A = 0. DOS calls it before running a
+    // program in RAM (runRamProgram).
+    D665: () => {
+      const before = (word16(0x67) - 1) & 0xffff;
+      setWord(0xb8, before); setWord(0x7d, before);
+      setWord(0x6f, word16(0x73)); setWord(0x6b, word16(0x69)); setWord(0x6d, word16(0x69));
+      variables = new Map(); loops = []; calls = [];
+      const lo = cpu.pull(), hi = cpu.pull();
+      cpu.s = 0xf8; cpu.push(hi); cpu.push(lo);
+      cpu.a = 0; cpu.p = (cpu.p & ~0x80) | 0x02;
+    },
     // Leaving: to the Monitor, or back to BASIC.
     FF59: () => { toMonitor(); return "left"; }, FF69: () => { toMonitor(); return "left"; }, // OLDRST, MONZ
     FF65: () => { bell(); toMonitor(); return "left"; },                    // MON
@@ -2004,6 +2017,35 @@ export function createBasic({
     else { mode = "ready"; execText(name); }
   }
 
+  // NEWSTT ($D7D2) from machine code with TXTPTR just before the program:
+  // DOS running the Applesoft program in RAM from its start (Dig Dug's RUNNER
+  // and LOADER are tokenized BASIC that BRUN puts at $801; DOS's code at $A4FC
+  // calls SETPTRS, then JMP NEWSTT). Its lines, read from TXTTAB along their
+  // links, run here. False, and the jump stops there, if TXTPTR is elsewhere
+  // or the lines don't hold together.
+  function runRamProgram() {
+    const txttab = word16(0x67);
+    if (word16(0xb8) !== ((txttab - 1) & 0xffff)) return false;
+    let at = txttab, last = -1;
+    for (;;) {
+      if (at + 4 > 0xc000) return false;
+      const link = word16(at), n = word16(at + 2);
+      if (link === 0) break;
+      if (link <= at + 4 || link > 0xc000 || n <= last || n > 63999 || ram[link - 1] !== 0) return false;
+      last = n; at = link;
+    }
+    const bytes = ram.slice(txttab, at + 2);
+    const data = new Uint8Array(bytes.length + 2);
+    data[0] = bytes.length & 0xff; data[1] = bytes.length >> 8; data.set(bytes, 2);
+    dialect = "fp";
+    variables = new Map();
+    program.clear();
+    for (const [n, text] of detokenizeApplesoft(data)) program.set(n, text);
+    machine = null; machineWait = null;
+    start();
+    return true;
+  }
+
   // Runs machine code until it returns, waits for the keyboard, leaves, or
   // the slice is up (with pace, 16 ms ahead of the clock; otherwise 100,000
   // cycles, about a tenth of a second). True when the slice may go on.
@@ -2020,7 +2062,12 @@ export function createBasic({
       // as the ROM's own.
       const own = at >= 0xd000 && lc.read && lcRam[lcOffset(at)] !== 0;
       if (at === 0xe000 && !own && machine.from === "boot" && dosGreeting()) continue;
-      const routine = own ? null : ROUTINES.get(at);
+      if (at === 0xd7d2 && !own && runRamProgram()) continue;
+      // $3D0 and $3D3 are DOS's way back to BASIC while page 3 holds nothing
+      // there, or DOS's own JMP into $9Dxx; a program may have put its own
+      // code there (Space Raiders has LDA #$0B at $3CE), and that runs.
+      const ownPage3 = (at === 0x3d0 || at === 0x3d3) && ram[at] !== 0 && !(ram[at] === 0x4c && ram[at + 2] === 0x9d);
+      const routine = own || ownPage3 ? null : ROUTINES.get(at);
       if (routine) {
         const how = routine();
         vtime += 20 / CYCLES_PER_MS;
