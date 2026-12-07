@@ -229,6 +229,9 @@ export function createCpu({ read, write }) {
 
 // One instruction as the Monitor's L lists it: "0300-   A9 01       LDA   #$01".
 // Returns the text and the instruction's length.
+// An opcode's mnemonic and addressing mode, or null for an undocumented one.
+export function opcode(op) { const o = OPS[op & 0xff]; return o ? { name: o.name, mode: o.mode } : null; }
+
 export function disassemble(read, at) {
   const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
   const hex4 = (n) => n.toString(16).toUpperCase().padStart(4, "0");

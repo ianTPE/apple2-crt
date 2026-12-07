@@ -204,3 +204,42 @@ test("PREAD from code gives the paddle's count in Y", async () => {
   await b.run('CALL 768: PRINT PEEK(800); " "; PEEK(801)');
   assert.match(b.printed, /\n100 255\n$/);
 });
+
+test("INSDS2 from code gives an opcode's format and length less one, as the II+ ROM did", async () => {
+  const b = machine();
+  await b.load(0x300, [0xa9, 0, 0x20, 0x8e, 0xf8, 0x60]);           // LDA #op; JSR INSDS2; RTS
+  // JSR, LDA #, JMP (), LDA (),Y, BNE, NOP, and an undocumented one: the II+ ROM's answers.
+  for (const [op, format, length] of [[0x20, 0x82, 2], [0xa9, 0x21, 1], [0x6c, 0x4a, 2], [0xb1, 0x4d, 1], [0xd0, 0x9d, 1], [0xea, 0, 0], [0x02, 0, 0]]) {
+    b.printed = "";
+    await b.run(`POKE 769,${op}: CALL 768: PRINT PEEK(46); " "; PEEK(47)`);
+    assert.match(b.printed, new RegExp(`\\n${format} ${length}\\n$`), op.toString(16));
+  }
+});
+
+test("SCRN's end from code ($F87B) gives A's top nibble", async () => {
+  const b = machine();
+  await b.load(0x300, [0xa9, 0x6c, 0x20, 0x7b, 0xf8, 0x8d, 0x20, 0x03, 0x60]); // LDA #$6C; JSR $F87B; STA $320; RTS
+  await b.run("CALL 768: PRINT PEEK(800)");
+  assert.match(b.printed, /\n6\n$/);
+});
+
+test("the language card: $C083 read twice gives RAM at $D000 to read and write, two banks of it; $C082 the ROM", async () => {
+  const b = machine();
+  const run = async (line) => { b.printed = ""; await b.run(line); return b.printed.split("\n").at(-2); };
+  // RESET left the RAM written: an even address ($C080) stops that, and $C083 once doesn't start it.
+  assert.equal(await run("X = PEEK(49280): X = PEEK(49283): POKE 53248,42: PRINT PEEK(53248); \" \"; PEEK(49170) > 127"), "0 1");
+  assert.equal(await run("X = PEEK(49283): X = PEEK(49283): POKE 53248,42: POKE 57344,9: PRINT PEEK(53248)"), "42");
+  assert.equal(await run("X = PEEK(49291): X = PEEK(49291): POKE 53248,7: PRINT PEEK(53248); \" \"; PEEK(49169) > 127"), "7 0");
+  assert.equal(await run("X = PEEK(49283): PRINT PEEK(53248); \" \"; PEEK(57344); \" \"; PEEK(49169) > 127"), "42 9 1"); // bank 2 again; $E000 is one
+  assert.equal(await run("X = PEEK(49282): PRINT PEEK(53248); \" \"; PEEK(49170) > 127"), "0 0");           // the ROM (none here)
+});
+
+test("code in the language card runs, and a ROM routine's address left 0 there is still the ROM's", async () => {
+  const b = machine();
+  await b.run("X = PEEK(49283): X = PEEK(49283)");                    // RAM read and written
+  // At $D000: LDA #'A'; JSR COUT ($FDED, 0 in the card's RAM); RTS
+  await b.load(0xd000, [0xa9, 0xc1, 0x20, 0xed, 0xfd, 0x60]);
+  b.printed = "";
+  await b.run("CALL 53248");
+  assert.match(b.printed, /\nA\n?$/);
+});

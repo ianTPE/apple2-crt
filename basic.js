@@ -16,7 +16,7 @@
 
 import { DISK } from "./disk.js";
 import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } from "./dsk.js";
-import { createCpu, disassemble } from "./cpu6502.js";
+import { createCpu, disassemble, opcode } from "./cpu6502.js";
 import { isWoz, readWoz } from "./woz.js";
 import { createDiskII } from "./diskii.js";
 
@@ -1743,6 +1743,12 @@ export function createBasic({
     return reached;
   }
   function nxtA4() { setWord(0x42, word16(0x42) + 1); return nxtA1(); }
+  // The Monitor's instruction formats by addressing mode (the low two bits
+  // are the length less one), checked against the II+ ROM for all 256 opcodes.
+  const INSDS_FORMAT = { imp: 0x00, acc: 0x00, imm: 0x21, zp: 0x81, zpx: 0x91, zpy: 0x85, abs: 0x82, absx: 0x92,
+    absy: 0x86, ind: 0x4a, izx: 0x59, izy: 0x4d, rel: 0x9d };
+  // N and Z from v, carry c, as the ROM's last instructions left them.
+  const setNZC = (v, c) => { cpu.p = (cpu.p & ~0x83) | (v & 0x80) | (v ? 0 : 0x02) | (c & 1); };
   const ROUTINES = new Map(Object.entries({
     // Monitor: text
     FDED: () => cout(cpu.a), FDF0: () => cout(cpu.a),                       // COUT, COUT1
@@ -1789,6 +1795,18 @@ export function createBasic({
     F832: () => { for (let y = 0; y < 48; y++) for (let x = 0; x < 40; x++) loresBlock(x, y, 0); }, // CLRSCR
     F836: () => { for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) loresBlock(x, y, 0); }, // CLRTOP
     F864: () => { ram[0x30] = (cpu.a & 15) * 17; },                        // SETCOL
+    // SCRN's end, jumped into for a byte's top nibble (Star Dance): LSR x4, AND #$0F.
+    F87B: () => { const c = (cpu.a >> 3) & 1; cpu.a >>= 4; setNZC(cpu.a, c); },
+    F87F: () => { cpu.a &= 0x0f; setNZC(cpu.a, cpu.p & 1); },
+    // INSDS2: the opcode in A's format in $2E and length less one in $2F, as
+    // the Monitor's disassembler had them (Robotwar relocates its code by
+    // them). Undocumented opcodes are 1 byte, format 0, as the ROM said.
+    F88E: () => {
+      const o = opcode(cpu.a);
+      const format = o ? INSDS_FORMAT[o.mode] : 0;
+      ram[0x2e] = format; ram[0x2f] = format & 3;
+      cpu.y = 0;
+    },
     F871: () => {                                                           // SCRN: the colour in A
       const a = textRow((cpu.a >> 1) % ROWS) + (cpu.y % 40);
       cpu.a = cpu.a & 1 ? ram[a] >> 4 : ram[a] & 15;
@@ -1897,7 +1915,11 @@ export function createBasic({
       const at = cpu.pc;
       if (at === RETURN_TRAP) { leaveMachineCode(); break; }
       if (at === BRK_TRAP) { cpu.pull(); const lo = cpu.pull(); brk((((cpu.pull() << 8) | lo) - 2) & 0xffff); break; }
-      const routine = ROUTINES.get(at);
+      // Code in the language card's RAM runs as it is, unless it is a copy
+      // of a ROM routine (copied from our empty ROM: a 0 there) - that runs
+      // as the ROM's own.
+      const own = at >= 0xd000 && lc.read && lcRam[lcOffset(at)] !== 0;
+      const routine = own ? null : ROUTINES.get(at);
       if (routine) {
         const how = routine();
         vtime += 20 / CYCLES_PER_MS;
@@ -1907,7 +1929,7 @@ export function createBasic({
         returnFromRom();
         continue;
       }
-      if (at >= 0xc000) { brk(at); break; }                              // no ROM here
+      if (at >= 0xc000 && !own) { brk(at); break; }                     // no ROM here
       const cycles = cpu.step();
       vtime += cycles / CYCLES_PER_MS;
       budget -= cycles;
@@ -1928,8 +1950,24 @@ export function createBasic({
     if (a < -65535 || a > 65535) fail("ILLEGAL QUANTITY");
     return a < 0 ? a + 65536 : a;
   }
+  // The IIe's language card: 16K of RAM over $D000-$FFFF, two 4K banks at
+  // $D000 and 8K above. $C080-$C08F choose (Understanding the Apple IIe,
+  // 5-23, as AppleWin does it): bit 3 clear is bank 2; the low two bits 00 or
+  // 11 read RAM, else ROM; an odd address read twice in a row lets writes go
+  // to the RAM, an even one stops them. RESET leaves bank 2, ROM read, RAM written.
+  const lcRam = new Uint8Array(0x4000);       // bank 1, bank 2, then $E000-$FFFF
+  const lc = { bank2: true, read: false, write: true, armed: false };
+  const lcOffset = (a) => (a >= 0xe000 ? a - 0xc000 : a - 0xd000 + (lc.bank2 ? 0x1000 : 0));
+  function resetLanguageCard() { Object.assign(lc, { bank2: true, read: false, write: true, armed: false }); }
+  function languageCard(a, write) {
+    lc.bank2 = !(a & 8);
+    lc.read = ((a >> 1) & 1) === (a & 1);
+    if (!(a & 1)) lc.write = false;
+    else if (!write && lc.armed) lc.write = true;
+    lc.armed = (a & 1) === 1 && !write;
+  }
   // Reading or writing a soft switch does the same; undefined if a isn't one.
-  function io(a) {
+  function io(a, write = false) {
     if (a === 0xc000) return kbd;                            // -16384 keyboard
     if (a === 0xc010) { kbd &= 0x7f; return kbd; }            // -16368 clear strobe
     if (a === 0xc030) { clicks.push(machine ? vtime : (vtime += 0.02)); return 0; } // -16336 speaker
@@ -1952,6 +1990,9 @@ export function createBasic({
       return (vtime - paddleStart) * CYCLES_PER_MS < value * 11 ? 128 : 0;
     }
     if (a >= 0xc0e0 && a <= 0xc0ef) return drive.io(a);                   // the Disk II in slot 6
+    if (a >= 0xc080 && a <= 0xc08f) { languageCard(a, write); return 0; }  // the IIe's language card
+    if (a === 0xc011) return (lc.bank2 ? 0x80 : 0) | (kbd & 0x7f);         // RDLCBNK2, and the key below
+    if (a === 0xc012) return (lc.read ? 0x80 : 0) | (kbd & 0x7f);          // RDLCRAM
     if (a >= 0xc000 && a <= 0xc0ff) return 0;
     return undefined;
   }
@@ -1963,16 +2004,18 @@ export function createBasic({
     const booted = machine?.from === "boot";
     if (a === 36 && !booted) return cx;
     if (a === 37 && !booted) return cy;
+    if (a >= 0xd000 && lc.read) return lcRam[lcOffset(a)];        // the language card's RAM
     if (a >= 0xd000) return ROM[a] ?? 0;
     if (a >= 0xc100) return a >> 8 === 0xc6 ? SLOT6_ID[a & 0xff] ?? 0 : 0; // the cards' ROMs
     return ram[a];
   }
   function writeMemory(a, v) {
-    if (io(a) !== undefined) return;
+    if (io(a, true) !== undefined) return;
     const booted = machine?.from === "boot";
     if (a === 36 && !booted) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
     if (a === 37 && !booted) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
     if (inDisplayMemory(a)) { screenOp(() => { ram[a] = v; gfxVersion++; }); return; }
+    if (a >= 0xd000 && lc.write) { lcRam[lcOffset(a)] = v; return; }  // the language card's RAM
     if (a >= 0xc100) return;                                 // ROM
     ram[a] = v;
   }
@@ -2541,7 +2584,7 @@ export function createBasic({
     kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
     cpu.p = 0x24; cpu.s = 0xff; cpu.a = cpu.x = cpu.y = 0;   // RESET: the ROM's handler does CLD first
-    ram.fill(0); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+    ram.fill(0); lcRam.fill(0); resetLanguageCard(); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
     placeProgram("fp");
@@ -2592,6 +2635,7 @@ export function createBasic({
     if (drive.disk) {
       // A WOZ disk: the slot's boot ROM reads its first sector and runs it.
       drive.reset();
+      resetLanguageCard();
       cpu.s = 0xff; cpu.p = 0x24;
       machine = { from: "boot" };
       cpu.pc = 0xc600;
