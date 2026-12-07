@@ -105,6 +105,22 @@ test("the Disk II's latch shows a nibble once its top bit is in, for two bit cel
   assert.equal(drive.io(0xc0ee), 0);
 });
 
+test("motor off, the disk turns on for a second, as the card's timer kept it, then stops", () => {
+  let now = 0;
+  const bits = Uint8Array.from({ length: 4096 }, (_, i) => (i % 9 === 0 ? 0 : 1));
+  const drive = createDiskII({ cycles: () => now, random: () => 0.9 });
+  drive.insert({ writeProtected: false, track: () => ({ bits, length: bits.length }) });
+  drive.io(0xc0e9); drive.io(0xc0ee);
+  now = 1000; drive.io(0xc0e8);                        // motor off
+  const turning = () => { const seen = new Set(); for (let k = 0; k < 6; k++) { now += 6; seen.add(drive.io(0xc0ec)); } return seen.size > 1; };
+  now = 500000;
+  assert.equal(turning(), true);                       // half a second on: still turning, as DOS's $BD34 sees
+  assert.equal(drive.motor, true);                     // and the IN USE light still on
+  now = 1500000;
+  assert.equal(turning(), false);                      // a second and a half: stopped, the latch holds
+  assert.equal(drive.motor, false);
+});
+
 test("the stepper's magnets move the head by half tracks, and two neighbours on hold it at a quarter", () => {
   const drive = createDiskII({ cycles: () => 0 });
   drive.io(0xc0e9);

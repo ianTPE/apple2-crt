@@ -3,6 +3,8 @@
 // the drive. Its soft switches are $C0E0-$C0EF:
 //   $C0E0-$C0E7  the stepper motor's four phase magnets, off (even) and on (odd)
 //   $C0E8/$C0E9  motor off / on        $C0EA/$C0EB  drive 1 / drive 2
+//                (off keeps the disk turning another second, as the card's
+//                timer did: DOS reads on without waiting for it to spin up)
 //   $C0EC/$C0ED  Q6 off / on           $C0EE/$C0EF  Q7 off / on
 // With Q6 and Q7 off, reading an even address gives the data latch: the bits
 // passing the head shift in, one every 4 cycles (4 microseconds), and a
@@ -12,11 +14,16 @@
 //   const drive = createDiskII({ cycles: () => cpuCycles });
 //   drive.insert(readWoz(bytes)); drive.io(0xc0ec)   // read the latch
 
+// After motor off, the card keeps the drive on for about a second
+// (Understanding the Apple IIe, p. 9-13; AppleWin's SPINNING_CYCLES).
+const SPIN_DOWN = 1000000;
+
 export function createDiskII({ cycles, random = Math.random } = {}) {
   let disk = null;
   let quarter = 0;               // the head, in quarter tracks (0 to 159)
   let magnets = 0;               // the phases that are on, a bit each
   let motor = false, drive2 = false, q6 = false, q7 = false;
+  let offAt = -Infinity;         // the cycle the motor was switched off
   let latch = 0, held = 0;       // a full nibble stays in the latch two bit cells (8 cycles)
   let pending = 0;               // the bit that came in the meantime
   let position = 0;              // the bit under the head on this track
@@ -65,19 +72,21 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
   // Brings the spinning disk up to now.
   function spin() {
     const now = cycles();
-    if (!motor) { last = now; return; }
-    let cells = Math.floor((now - last) / 4);
+    const until = motor ? now : Math.min(now, offAt + SPIN_DOWN);
+    if (until <= last) { last = now; return; }
+    let cells = Math.floor((until - last) / 4);
     last += cells * 4;
     const t = track();
     if (t && cells > t.length * 2) cells = t.length + (cells % t.length);   // spun round unseen
     for (; cells > 0; cells--) shift();
+    if (until < now) last = now;            // it has stopped
   }
 
   function io(a) {
     const k = a & 0x0f;
     spin();
     if (k < 8) { magnets = k & 1 ? magnets | (1 << (k >> 1)) : magnets & ~(1 << (k >> 1)); step(); }
-    else if (k === 8) motor = false;
+    else if (k === 8) { if (motor) offAt = cycles(); motor = false; }
     else if (k === 9) motor = true;
     else if (k === 10) drive2 = false;
     else if (k === 11) drive2 = true;
@@ -110,8 +119,9 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
     io, nibble,
     // The boot ROM's start: motor on, drive 1, reading, the head back to track 0.
     recalibrate() { spin(); motor = true; drive2 = false; q6 = false; q7 = false; magnets = 0; quarter = 0; position = 0; last = cycles(); },
-    reset() { motor = false; magnets = 0; q6 = q7 = false; },
+    reset() { motor = false; offAt = -Infinity; magnets = 0; q6 = q7 = false; },
     get quarter() { return quarter; },
-    get motor() { return motor; },
+    // Turning: the IN USE light, lit through the second after motor off too.
+    get motor() { return motor || cycles() - offAt < SPIN_DOWN; },
   };
 }
