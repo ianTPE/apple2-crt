@@ -72,7 +72,7 @@ test("a speaker loop in machine code clicks at the machine's pitch", async () =>
   await b.run("CALL 768");
   assert.equal(times.length, 20);
   // Each round: LDA 4, LDX 2, 200 DEX x 2 + 199 BNE taken x 3 + 1 not x 2, DEY 2, BNE 3 = 1010 cycles.
-  const ms = 1010 / 1023;
+  const ms = 1010 / (315e3 / 22 * 65 / 912);
   assert.ok(times.slice(1).every((t, k) => Math.abs(t - times[k] - ms) < 0.001), String(times[1] - times[0]));
 });
 

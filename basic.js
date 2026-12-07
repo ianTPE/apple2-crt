@@ -1735,11 +1735,14 @@ export function createBasic({
 
   // --- Machine code ------------------------------------------------------------
   // CALL to an address the BASIC doesn't know runs 6502 code there, at the
-  // machine's 1.023 MHz. There is no ROM: the Monitor and Applesoft routines
+  // machine's speed. There is no ROM: the Monitor and Applesoft routines
   // machine code most often calls are done here instead, when the 6502
   // reaches their address. Running into the rest of the ROM, or into a BRK,
   // stops as a BRK did: the registers, a beep and the Monitor's "*".
-  const CYCLES_PER_MS = 1023;
+  // The 6502's clock: the 14.318 MHz crystal (4 x NTSC's 315/88 MHz colour
+  // burst) over 14, with every 65th cycle (the end of a scan line) two ticks
+  // longer, so 65 cycles in 912 ticks: 1.0205 MHz (AppleWin's CLK_6502_NTSC).
+  const CYCLES_PER_MS = 315e3 / 22 * 65 / 912;
   const RETURN_TRAP = 0xc0ff;    // what CALL leaves on the stack: RTS here goes back to BASIC
   const BRK_TRAP = 0xfa40;       // where the IRQ / BRK vector points
   const GREETING_TRAP = 0xc0fe;  // DOS's file buffers built: on to its greeting (dosGreeting)
