@@ -218,6 +218,19 @@ export function createBasic({
   function setHpage(page) { ram[0xe6] = page === 1 ? 0x20 : 0x40; }
   const hiresPage = () => (ram[0xe6] === 0x40 ? 2 : 1);
   const lastPoint = () => [ram[0xe0] | (ram[0xe1] << 8), ram[0xe2]];
+  // Where HPOSN, HPLOT and HLIN leave the point: as well as its x and y at
+  // $E0-$E2, its row's address at $26/$27, its byte across at $E5 and in Y,
+  // and its dot's mask at $30. Code goes on from them: Math Man's MOVE after
+  // an HLIN takes its Y.
+  function hposn([x, y]) {
+    setLastPoint([x, y]);
+    if (x >= 280 || y >= 192) return;
+    const col = Math.floor(x / 7);
+    setWord(0x26, hiresRow(y, hiresPage()));
+    ram[0xe5] = cpu.y = col;
+    ram[0x30] = 0x80 | (1 << (x % 7));
+  }
+  const hposnByte = () => ram[(word16(0x26) + ram[0xe5]) & 0xffff];
   function setLastPoint([x, y]) { ram[0xe0] = x & 0xff; ram[0xe1] = x >> 8; ram[0xe2] = y; }
   // NORMAL, INVERSE and FLASH ("0", "1", "2") set INVFLG ($32) and Applesoft's
   // flash bit ($F3); PRINT ORs a character with $F3 and ANDs it with $32, as
@@ -1814,6 +1827,8 @@ export function createBasic({
     FC66: () => monitorLF(readMemory(37) + 1),
     FC68: () => monitorLF(readMemory(37)),
     F818: () => {},                                                         // PLOT1's RTS (Conan calls it)
+    FF4A: () => { ram[0x45] = cpu.a; ram[0x46] = cpu.x; ram[0x47] = cpu.y; ram[0x48] = cpu.p; ram[0x49] = cpu.s; cpu.p &= ~0x08; }, // SAVE
+    FF3F: () => { cpu.a = ram[0x45]; cpu.x = ram[0x46]; cpu.y = ram[0x47]; cpu.p = ram[0x48] | 0x30; }, // RESTORE
     FC22: () => setBase(cy), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); setBase(cy); }, // VTAB, TABV
     FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
     FE80: () => { ram[0x32] = 0x3f; }, FE84: () => { ram[0x32] = 0xff; },   // SETINV, SETNORM
@@ -1884,12 +1899,13 @@ export function createBasic({
     F3E2: () => { setHpage(1); hgrMode(1); }, F3D8: () => { setHpage(2); hgrMode(2); }, // HGR, HGR2
     F3F2: () => { const a = hiresRow(0, hiresPage()); ram.fill(0, a, a + 0x2000); gfxVersion++; }, // HCLR
     F3F6: () => { const c = ram[0xe4], page = hiresPage(); for (let y = 0; y < 192; y++) for (let x = 0; x < 280; x++) hplot(page, x, y, c); gfxVersion++; }, // BKGND
-    F411: () => { setLastPoint([cpu.x | (cpu.y << 8), cpu.a]); },          // HPOSN: X, Y = x; A = y
-    F457: () => { setLastPoint([cpu.x | (cpu.y << 8), cpu.a]); hiresDots([lastPoint()]); }, // HPLOT
+    F411: () => { hposn([cpu.x | (cpu.y << 8), cpu.a]); },                 // HPOSN: X, Y = x; A = y
+    F457: () => { hposn([cpu.x | (cpu.y << 8), cpu.a]); hiresDots([lastPoint()]); cpu.a = hposnByte(); }, // HPLOT
     F53A: () => {                                                           // HLIN: to A, X = x; Y = y
       const to = [cpu.a | (cpu.x << 8), cpu.y];
       hiresDots(lineDots(lastPoint(), to));
-      setLastPoint(to);
+      hposn(to);
+      cpu.a = hposnByte(); cpu.x = 0;
     },
     F6EC: () => { if (cpu.x < 8) setHcolor(cpu.x); },        // HCOLOR= from X
     F6F0: () => { cpu.a = HCOLOR_BYTES[cpu.x & 7]; ram[0xe4] = cpu.a; },   // the same, X already checked

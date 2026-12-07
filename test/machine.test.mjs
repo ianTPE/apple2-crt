@@ -164,6 +164,19 @@ test("JMP ($FFFC) resets: on through $3F2 when $3F4 checks out, else a cold star
   assert.doesNotMatch(b.printed.split("LIST").at(-1), /10 PRINT 1/);  // a cold start: the program is gone
 });
 
+test("HPLOT and HLIN leave A, X, Y and the zero page as the ROM did (Math Man's MOVE takes HLIN's Y)", async () => {
+  const b = machine();
+  // HPLOT 279,191: LDX #$17; LDY #1; LDA #191; JSR $F457; STA/STX/STY $300-$302
+  // HPOSN 10,10 then HLIN to 100,150 (a dot a row); STA/STX/STY $303-$305
+  await b.load(0x310, [
+    0xa2, 0x17, 0xa0, 0x01, 0xa9, 0xbf, 0x20, 0x57, 0xf4, 0x8d, 0x00, 0x03, 0x8e, 0x01, 0x03, 0x8c, 0x02, 0x03,
+    0xa2, 0x0a, 0xa0, 0x00, 0xa9, 0x0a, 0x20, 0x11, 0xf4,
+    0xa9, 0x64, 0xa2, 0x00, 0xa0, 0x96, 0x20, 0x3a, 0xf5, 0x8d, 0x03, 0x03, 0x8e, 0x04, 0x03, 0x8c, 0x05, 0x03, 0x60,
+  ]);
+  await b.run("HGR: HCOLOR=3: CALL 784: FOR I = 0 TO 5: PRINT PEEK(768 + I);\" \";: NEXT: PRINT PEEK(48); \" \"; PEEK(229); \" \"; PEEK(38) + PEEK(39) * 256");
+  assert.match(b.printed, /\n64 [0-9]+ 39 4 0 14 132 14 14672\n$/);   // as the ROM left them; $3950 is row 150
+});
+
 test("SCRN ($F871) sets the flags as the ROM's ending did (Snake Byte branches on them)", async () => {
   const b = machine();
   // COLOR=0 at 5,5; LDY #5; LDA #5; LDX #1 (Z clear); JSR SCRN; BEQ +2; LDX #9; STX $300 ... then RTS
