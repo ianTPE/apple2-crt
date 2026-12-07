@@ -19,6 +19,7 @@ import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } fr
 import { createCpu, disassemble, opcode } from "./cpu6502.js";
 import { isWoz, readWoz, wozToDsk } from "./woz.js";
 import { createDiskII } from "./diskii.js";
+import { floatingPoint } from "./floating-point.js";
 
 const WIDTH = 40, SLICE = 2000;
 // The page loads this file as basic.js?v=<hash of basic.js and disk.js>
@@ -640,6 +641,27 @@ export function createBasic({
     ram[0xaa60] = length & 255; ram[0xaa61] = length >> 8;
     ram[0xaa72] = at & 255; ram[0xaa73] = at >> 8;
     return at;
+  }
+  // BSAVE NAME,A$2000,L$100 to the disk in the drive: over a B file already
+  // there, for as long as the disk is in (the image itself isn't changed, so
+  // it's as it was when inserted again); a new file can't be made on it.
+  // Robotwar keeps its robots' names this way.
+  function bsave(arg) {
+    const [rawName, ...options] = arg.split(",");
+    const name = rawName.trim(), given = {};
+    for (const option of options) {
+      const m = /^\s*([ALSDV])\s*(\$[0-9A-F]{1,4}|\d{1,5})\s*$/.exec(option);
+      if (!name || !m) fail("SYNTAX");
+      given[m[1]] = m[2][0] === "$" ? parseInt(m[2].slice(1), 16) : Number(m[2]);
+    }
+    if (given.A === undefined || given.L === undefined || given.A + given.L > 0x10000) fail("SYNTAX");
+    const file = insertedFile(name);
+    if (file?.type !== "B") writeProtect();
+    if (file.locked) fail("FILE LOCKED");
+    const bytes = new Uint8Array(4 + given.L);
+    bytes.set([given.A & 255, given.A >> 8, given.L & 255, given.L >> 8]);
+    for (let k = 0; k < given.L; k++) bytes[4 + k] = readMemory(given.A + k);
+    file.data = () => bytes;
   }
   function loadFile(rawName) {
     // DOS's ,S6 ,D1 ,V254 after a name choose the slot, drive and volume: one drive here.
@@ -1652,11 +1674,14 @@ export function createBasic({
   // plots the dot before moving (the 2-bit last move never plots). A byte of
   // 0 ends the shape; trailing zero moves in a byte are skipped. SCALE=
   // repeats each move (0 = 256 times) and ROT= turns it, 64 to the circle.
-  function shapeDots(n, [x, y]) {
+  function shapeDots(n, at) {
     const table = ram[232] | (ram[233] << 8);
     if (n < 1 || n > ram[table]) fail("ILLEGAL QUANTITY");
-    let at = table + (ram[(table + 2 * n) & 0xffff] | (ram[(table + 2 * n + 1) & 0xffff] << 8));
-    const angle = (rot % 64) * Math.PI / 32, steps = scale || 256;
+    return shapeAt(table + (ram[(table + 2 * n) & 0xffff] | (ram[(table + 2 * n + 1) & 0xffff] << 8)), at, rot, scale);
+  }
+  // The shape at `at`, from [x, y], turned and scaled.
+  function shapeAt(at, [x, y], rotation, size) {
+    const angle = (rotation % 64) * Math.PI / 32, steps = size || 256;
     const turn = [0, 1, 2, 3].map((d) => {
       const a = angle + d * Math.PI / 2;   // 0 up, 1 right, 2 down, 3 left, turned clockwise
       return [Math.round(Math.sin(a) * 1e6) / 1e6, Math.round(-Math.cos(a) * 1e6) / 1e6];
@@ -1695,6 +1720,7 @@ export function createBasic({
   const RETURN_TRAP = 0xc0ff;    // what CALL leaves on the stack: RTS here goes back to BASIC
   const BRK_TRAP = 0xfa40;       // where the IRQ / BRK vector points
   const GREETING_TRAP = 0xc0fe;  // DOS's file buffers built: on to its greeting (dosGreeting)
+  const OUTPUT_TRAP = 0xc0fd;    // a program's own output routine (CSW) returns here to a ROM routine (output)
   // The ROM bytes programs read: the vectors and the IIe's ID bytes.
   const ROM = { 0xfbb3: 0x06, 0xfbc0: 0xea, 0xfffa: 0xfb, 0xfffb: 0x03, 0xfffc: 0x62, 0xfffd: 0xfa,
     0xfffe: BRK_TRAP & 0xff, 0xffff: BRK_TRAP >> 8 };
@@ -1741,6 +1767,22 @@ export function createBasic({
   // the machine code goes on: "jump" if BRUN went to new code (DOS JMPs to it,
   // never back), "left" if RUN went back to BASIC.
   let coutCommand = null, dosJumped = false;
+  // A ROM routine's character out, as the ROM sent it: through COUT, so to
+  // the program's own routine when CSW ($36/$37) points into its memory
+  // (Robotwar draws its battlefield's text with one), else as COUT here.
+  function output(a) {
+    const csw = ram[0x36] | (ram[0x37] << 8);
+    if (csw < 0x200 || csw >= 0x9d00) return cout(a);
+    const pc = cpu.pc;
+    cpu.a = a; cpu.push((OUTPUT_TRAP - 1) >> 8); cpu.push((OUTPUT_TRAP - 1) & 0xff); cpu.pc = csw;
+    for (let steps = 0; cpu.pc !== OUTPUT_TRAP && steps < 100000; steps++) {
+      const routine = ROUTINES.get(cpu.pc);
+      if (routine) { if (routine() !== "jump") returnFromRom(); vtime += 20 / CYCLES_PER_MS; continue; }
+      if (cpu.pc >= 0xc000) break;
+      vtime += cpu.step() / CYCLES_PER_MS;
+    }
+    cpu.pc = pc;
+  }
   function cout(a) {
     const c = a & 0x7f;
     if (coutCommand !== null) {
@@ -1811,14 +1853,35 @@ export function createBasic({
   const setNZC = (v, c) => { cpu.p = (cpu.p & ~0x83) | (v & 0x80) | (v ? 0 : 0x02) | (c & 1); };
   const ROUTINES = new Map(Object.entries({
     // Monitor: text
-    FDED: () => cout(cpu.a), FDF0: () => cout(cpu.a),                       // COUT, COUT1
+    // COUT: JMP (CSW), to a program's own routine if it put one there.
+    FDED: () => { const csw = ram[0x36] | (ram[0x37] << 8); if (csw >= 0x200 && csw < 0x9d00) { cpu.pc = csw; return "jump"; } return cout(cpu.a); },
+    FDF0: () => cout(cpu.a),                                                 // COUT1
     // MOVE: (A1),Y to (A4),Y, byte by byte, until A1 passes A2; NXTA4 and NXTA1
     // step them, carry set once A1 had reached A2.
     FE2C: () => { do writeMemory((word16(0x42) + cpu.y) & 0xffff, readMemory((word16(0x3c) + cpu.y) & 0xffff)); while (!nxtA4()); },
     FCB4: () => { nxtA4(); }, FCBA: () => { nxtA1(); },
     FD8E: () => cout(0x8d), FD8B: () => { clearToEol(); cout(0x8d); },      // CROUT, CROUT1
-    FDDA: () => write(hex2(cpu.a), coutAttr()), FDE3: () => write(hex2(cpu.a)[1], coutAttr()), // PRBYTE, PRHEX
-    F941: () => write(hex2(cpu.a) + hex2(cpu.x), coutAttr()), F944: () => write(hex2(cpu.x), coutAttr()), // PRNTAX, PRNTX
+    // PRBYTE, PRHEX, PRNTAX, PRNTX: through COUT, so DOS takes them as part of
+    // a command (Robotwar's BSAVE NAMES,A$xxxx,L$xxxx).
+    FDDA: () => { for (const ch of hex2(cpu.a)) output(ch.charCodeAt(0) | 0x80); },
+    FDE3: () => { output(hex2(cpu.a).charCodeAt(1) | 0x80); },
+    F941: () => { for (const ch of hex2(cpu.a) + hex2(cpu.x)) output(ch.charCodeAt(0) | 0x80); },
+    F944: () => { for (const ch of hex2(cpu.x)) output(ch.charCodeAt(0) | 0x80); },
+    // STROUT: the text at (A,Y) to its 0 byte, out through COUT.
+    DB3A: () => {
+      const at = cpu.a + cpu.y * 256;
+      let n = 0;
+      while (n < 255 && readMemory((at + n) & 0xffff)) { output(readMemory((at + n) & 0xffff) | 0x80); n++; }
+      cpu.a = n ? readMemory((at + n - 1) & 0xffff) & 0x7f : 0; cpu.x = 0; cpu.y = n; cpu.p = (cpu.p & ~0x82) | 0x02;
+    },
+    // Applesoft's error handler: X is the message's offset in its table.
+    D412: () => fail(Object.keys(ERROR_CODES).find((k) => ERROR_CODES[k] === cpu.x && cpu.x >= 16 || k === "NEXT WITHOUT FOR" && cpu.x === 0) ?? "SYNTAX"),
+    // DRAW: the shape at (X,Y), turned A, from the last point, SCALE at $E7.
+    F601: () => {
+      const page = hiresPage(), c = ram[0xe4];
+      for (const [x, y] of shapeAt(cpu.x + 256 * cpu.y, lastPoint(), cpu.a, ram[0xe7])) hplot(page, x, y, c);
+      gfxVersion++;
+    },
     F948: () => { write("   ", coutAttr()); cpu.x = 0; cpu.a = 0xa0; },  // PRBLNK: 3 blanks
     F94A: () => { write(" ".repeat(cpu.x || 256), coutAttr()); cpu.x = 0; cpu.a = 0xa0; }, // PRBL2: X blanks
     FC58: () => { clearScreen(); clear(); }, FC42: clearToEnd, FC9C: clearToEol, // HOME, CLREOP, CLREOL
@@ -1932,6 +1995,8 @@ export function createBasic({
     "3D0": () => { toBasic(false, false); return "left"; }, "3D3": () => { toBasic(false, false); return "left"; },
     E003: () => { toBasic(false); return "left"; }, E000: () => { toBasic(true); return "left"; },
   }).map(([a, fn]) => [parseInt(a, 16), fn]));
+  // Applesoft's floating point ($E2F2-$EFF1), for programs that call it.
+  for (const [at, routine] of floatingPoint(cpu, ram, readMemory, writeMemory, output)) ROUTINES.set(at, routine);
 
   // --- The Disk II's boot ROM (slot 6) ------------------------------------------
   // Done here, not as Apple's 256 bytes, but keeping to what boot code relied
@@ -2529,7 +2594,7 @@ export function createBasic({
         slice();
         return true;
       }
-      case "BSAVE": if (!inserted) return false; echoDos(); writeProtect(); return true;
+      case "BSAVE": if (!inserted) return false; echoDos(); bsave(arg); return true;
       case "SAVE": if (!arg) fail("SYNTAX"); echoDos(); saveFile(arg); return true;
       case "DELETE": if (!arg) fail("SYNTAX"); echoDos(); deleteFile(arg); return true;
       case "LOCK": if (!arg) fail("SYNTAX"); echoDos(); lockFile(arg, true); return true;

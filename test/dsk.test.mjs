@@ -214,7 +214,7 @@ test("BLOAD puts a B file's bytes where it says, or at ,A for ,L bytes", async (
     "BLOAD PICTURE", "PRINT PEEK(8192); PEEK(8193); PEEK(8194); PEEK(8195)",
     "BLOAD PICTURE,A$300,L2,S6,D1", "PRINT PEEK(768); PEEK(769); PEEK(770)",
     "BLOAD PICTURE,A800", "PRINT PEEK(803)",
-    "BLOAD HELLO", "BLOAD NOPE", "BLOAD PICTURE,X1", "BSAVE PICTURE,A$2000,L4",
+    "BLOAD HELLO", "BLOAD NOPE", "BLOAD PICTURE,X1", "BSAVE NEWPIC,A$2000,L4",
   ]);
   assert.match(text, /\]PRINT PEEK\(8192\); PEEK\(8193\); PEEK\(8194\); PEEK\(8195\)\n1234\n/);
   assert.match(text, /\]PRINT PEEK\(768\); PEEK\(769\); PEEK\(770\)\n120\n/);
@@ -225,7 +225,17 @@ test("BLOAD puts a B file's bytes where it says, or at ,A for ,L bytes", async (
   ]);
   // DOS's last BLOAD: length at $AA60, address at $AA72
   assert.match(dos.text, /PEEK\(43635\)\n40032\n.*PEEK\(43635\)\n2003$/s);
-  assert.match(text, /\]BLOAD HELLO\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BLOAD PICTURE,X1\n\?SYNTAX ERROR\n\]BSAVE PICTURE,A\$2000,L4\n\nWRITE PROTECTED$/);
+  assert.match(text, /\]BLOAD HELLO\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BLOAD PICTURE,X1\n\?SYNTAX ERROR\n\]BSAVE NEWPIC,A\$2000,L4\n\nWRITE PROTECTED$/);
+});
+
+test("BSAVE over a B file on the disk replaces it while the disk is in; HELLO isn't B", async () => {
+  const { text } = await drive(codeDisk(), [
+    "POKE 768, 9: POKE 769, 8: POKE 770, 7", "BSAVE PICTURE,A$300,L3",
+    "POKE 768, 0: POKE 769, 0", "BLOAD PICTURE", "PRINT PEEK(768); PEEK(769); PEEK(770); PEEK(43616)",
+    "BSAVE HELLO,A$300,L3", "BSAVE PICTURE,A$300",
+  ]);
+  assert.match(text, /PEEK\(43616\)\n9873\n/);
+  assert.match(text, /\]BSAVE HELLO,A\$300,L3\n\nWRITE PROTECTED\n\]BSAVE PICTURE,A\$300\n\?SYNTAX ERROR$/);
 });
 
 test("BLOAD at $D000 goes to the language card when it takes writes, and nowhere when it doesn't", async () => {
