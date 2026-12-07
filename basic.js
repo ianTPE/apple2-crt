@@ -1657,6 +1657,7 @@ export function createBasic({
   const CYCLES_PER_MS = 1023;
   const RETURN_TRAP = 0xc0ff;    // what CALL leaves on the stack: RTS here goes back to BASIC
   const BRK_TRAP = 0xfa40;       // where the IRQ / BRK vector points
+  const GREETING_TRAP = 0xc0fe;  // DOS's file buffers built: on to its greeting (dosGreeting)
   // The ROM bytes programs read: the vectors and the IIe's ID bytes.
   const ROM = { 0xfbb3: 0x06, 0xfbc0: 0xea, 0xfffa: 0xfb, 0xfffb: 0x03, 0xfffc: 0x62, 0xfffd: 0xfa,
     0xfffe: BRK_TRAP & 0xff, 0xffff: BRK_TRAP >> 8 };
@@ -1962,7 +1963,8 @@ export function createBasic({
     if (!file || file.type !== type || (verb === "BRUN" && name.includes(","))) return false;   // BLOAD's options start at a comma
     inserted = disk;
     // What DOS does when Applesoft first asks for a line: its vectors on page
-    // 3 from the image at $9E51, and RESET to its warm start, $9DBF.
+    // 3 from the image at $9E51, RESET to its warm start, $9DBF, and its file
+    // buffers (below).
     ram.copyWithin(0x3d0, 0x9e51, 0x9e81);
     ram[0x3f2] = 0xbf; ram[0x3f3] = 0x9d; ram[0x3f4] = 0x9d ^ 0xa5;
     const names = [];
@@ -1971,12 +1973,27 @@ export function createBasic({
       if (ram[a] & 0x80) { names.push(name); name = ""; }
     }
     dosNames = names.length === DOS_COMMANDS.length && names.every((n) => /^[ -_]+$/.test(n)) ? names : null;
+    greeting = { verb, name };
+    // The buffers are the disk DOS's own code to build, at $A7D4 (SEC; LDA
+    // $9D00; STA $40 ...): MAXFILES of them down from $9D00's address, their
+    // pointers where the file manager looks. Montezuma's Revenge opens PBGAME
+    // through DOS and needs them. Run as a subroutine, back to GREETING_TRAP.
+    const build = [0x38, 0xad, 0x00, 0x9d, 0x85, 0x40];
+    if (build.every((v, k) => ram[0xa7d4 + k] === v)) {
+      cpu.push((GREETING_TRAP - 1) >> 8); cpu.push((GREETING_TRAP - 1) & 0xff);
+      cpu.pc = 0xa7d4;
+    } else runGreeting();
+    return true;
+  }
+  let greeting = null;
+  function runGreeting() {
+    const { verb, name } = greeting;
+    greeting = null;
     screenOp(() => { cx = Math.min(ram[36], WIDTH - 1); cy = Math.min(ram[37], ROWS - 1); });
     machine = null; machineWait = null;
     if (verb === "RUN") { loadInserted(name); start(); }
     else if (verb === "BRUN") startMachineCode(bload(name), "dos");
     else { mode = "ready"; execText(name); }
-    return true;
   }
 
   // Runs machine code until it returns, waits for the keyboard, leaves, or
@@ -1988,6 +2005,7 @@ export function createBasic({
       if (vtime >= paceUntil || (clicks.length && vtime - sliceStart >= 50) || budget <= 0) return false;
       const at = cpu.pc;
       if (at === RETURN_TRAP) { leaveMachineCode(); break; }
+      if (at === GREETING_TRAP && greeting) { runGreeting(); continue; }
       if (at === BRK_TRAP) { cpu.pull(); const lo = cpu.pull(); brk((((cpu.pull() << 8) | lo) - 2) & 0xffff); break; }
       // Code in the language card's RAM runs as it is, unless it is a copy
       // of a ROM routine (copied from our empty ROM: a 0 there) - that runs
@@ -2689,7 +2707,7 @@ export function createBasic({
   }
 
   function reset(screenText = "") {
-    execLines = []; dosNames = null;
+    execLines = []; dosNames = null; greeting = null;
     stop();
     kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
@@ -2711,7 +2729,7 @@ export function createBasic({
 
   // The power switch and reset boot the System Master again: out with any disk.
   function bootHello() {
-    inserted = null; drive.eject(); execLines = []; dosNames = null;
+    inserted = null; drive.eject(); execLines = []; dosNames = null; greeting = null;
     stop();
     monitor = false;
     dialect = "fp";
@@ -2731,7 +2749,7 @@ export function createBasic({
   // a fresh machine, a cleared screen, and DOS runs the disk's greeting
   // program, HELLO. False, at the prompt, if the disk has none.
   function bootDisk() {
-    execLines = []; dosNames = null;
+    execLines = []; dosNames = null; greeting = null;
     stop();
     monitor = false;
     speed = 255;

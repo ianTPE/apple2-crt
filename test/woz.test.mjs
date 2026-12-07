@@ -256,8 +256,12 @@ function dosTrack() {
 const DOS_NAMES = ["INIT", "LOAD", "SAVE", "RUN", "CHAIN", "DELETE", "LOCK", "UNLOCK", "CLOSE", "READ", "EXEC",
   "WRITE", "POSITION", "OPEN", "APPEND", "RENAME", "CATALOG", "MON", "NOMON", "PR#", "IN#", "MAXFILES", "FP", "INT",
   "BSAVE", "BLOAD", "BRUN", "VERIFY"];
+// Its file buffer builder at $A7D4 starts as DOS 3.3's (SEC; LDA $9D00; STA
+// $40), then here just marks $9CF3 with $5A and returns.
+const BUILD_BUFFERS = [0x38, 0xad, 0x00, 0x9d, 0x85, 0x40, 0xa9, 0x5a, 0x8d, 0xf3, 0x9c, 0x60];
 function dosBoot(command, name, names = DOS_NAMES) {
   const stores = [[0x9e42, DOS_NAMES.indexOf(command) * 2], [0x9e51, 0x4c], [0x9e52, 0x11], [0x9e53, 0x22]];
+  BUILD_BUFFERS.forEach((v, k) => stores.push([0xa7d4 + k, v]));
   for (let k = 0; k < 30; k++) stores.push([0xaa75 + k, (name.charCodeAt(k) || 32) | 0x80]);
   let at = 0xa884;
   for (const n of names) [...n].forEach((c, k) => stores.push([at++, c.charCodeAt(0) | (k === n.length - 1 ? 0x80 : 0)]));
@@ -281,7 +285,7 @@ test("wozToDsk reads a WOZ's standard sectors back into DOS's order", () => {
   assert.deepEqual([...disk.files[0].data().subarray(0, 4)], [12, 0, 0x0b, 0x08]);
 });
 
-test("DOS booted from a WOZ starts Applesoft at $E000: its greeting runs here, with its page 3 vectors", async () => {
+test("DOS booted from a WOZ starts Applesoft at $E000: its greeting runs here, with its page 3 vectors and file buffers", async () => {
   const b = createBasic();
   b.insertDisk(buildWoz(dosBoot("RUN", "HELLO"), undefined, false, { 17: dosTrack() }), "dos.woz");
   b.bootDisk();
@@ -290,6 +294,8 @@ test("DOS booted from a WOZ starts Applesoft at $E000: its greeting runs here, w
   assert.equal(b.booted, false);                       // DOS's commands have the disk now
   b.submit('PRINT PEEK(976)" "PEEK(977)" "PEEK(1010) + PEEK(1011) * 256');
   assert.match(b.screen().text, /^76 17 40383$/m);      // JMP from $9E51's image; RESET to $9DBF
+  b.submit("PRINT PEEK(40179)");
+  assert.match(b.screen().text, /^90$/m);              // DOS's own $A7D4 built its file buffers first
   b.submit("CATALOG");
   assert.match(b.screen().text, / A 002 HELLO$/m);
   b.eject();
