@@ -162,7 +162,7 @@ function makeRandom(seed) {
 export function createBasic({
   initial = "", update = () => {}, clear = () => {}, reboot = null, bell = () => {},
   speaker = null, paddles = () => ({ paddle: [0, 0, 0, 0], buttons: [false, false, false] }),
-  pace = false, log = () => {}, serial = () => {},
+  pace = false, fastDisk = false, log = () => {}, serial = () => {},
 } = {}) {
   // --- Screen and display memory -----------------------------------------------
   // The screen is memory, as on the machine. Text page 1 is $400-$7FF (page 2
@@ -852,8 +852,15 @@ export function createBasic({
     // is 16 ms ahead of it, so drawing the page between slices costs nothing.
     // A program over 0.25 s behind (it waited for INPUT, or the tab slept)
     // starts again from now rather than racing to catch up.
+    // Fast disk: while the drive's motor turns, the machine runs ahead of the
+    // clock, a slice at a time, as AppleWin's enhanced disk speed did. Its own
+    // time goes as before (the disk's bits pass the head at the same cycles,
+    // so a loader's timing holds); only the wait between slices goes, and the
+    // speaker is quiet meanwhile. DOS 3.3 took some 40 s to load Montezuma's
+    // Revenge, a sector a turn, with nothing on the screen.
+    const fast = pace && fastDisk && machine !== null && drive.motor;
     let paceUntil = Infinity;
-    if (pace) {
+    if (pace && !fast) {
       const now = performance.now();
       if (paceAnchor === null || now - paceAnchor - vtime > 250) paceAnchor = now - vtime;
       paceUntil = now - paceAnchor + 16;
@@ -890,6 +897,7 @@ export function createBasic({
         stop(errorLine(e.message, current));
       }
     }
+    if (fast) { clicks = []; paceAnchor = performance.now() - vtime; }   // on from here, not racing to catch up
     let wait = flushClicks();
     if (pace) wait = Math.max(wait, vtime - (performance.now() - paceAnchor));
     if (mode === "running") schedule(wait);
@@ -2816,5 +2824,7 @@ export function createBasic({
     // A WOZ disk's own code is running (it has the keyboard to itself), and
     // whether the drive's motor is on (the IN USE light).
     get booted() { return machine?.from === "boot"; }, get motor() { return drive.motor; },
+    // Fast disk (above): on or off, and whether it is running ahead now.
+    get fastDisk() { return fastDisk; }, set fastDisk(on) { fastDisk = Boolean(on); },
     get monitor() { return monitor; }, get dialect() { return dialect; } };
 }

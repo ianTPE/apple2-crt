@@ -311,3 +311,37 @@ test("an EXEC greeting types its file's lines, under the disk DOS's own command 
   assert.match(shown, / T 002 EXEC$/m);
   b.eject();
 });
+
+test("fast disk: with the motor on, the machine runs ahead of the clock, its own time unchanged", async () => {
+  // About 3.3 s of the machine's time with the motor on (the boot ROM leaves it
+  // so), then 'D' on the screen: X counts 256 * 256 * 10 turns of DEX/BNE.
+  const code = new Uint8Array(256);
+  code.set([
+    0x01,
+    0xa9, 0x0a, 0x85, 0x06,             // LDA #10 ; STA $06
+    0xa0, 0x00, 0xa2, 0x00,             // LDY #0 ; LDX #0
+    0xca, 0xd0, 0xfd,                   // DEX ; BNE
+    0x88, 0xd0, 0xf8,                   // DEY ; BNE
+    0xc6, 0x06, 0xd0, 0xf2,             // DEC $06 ; BNE
+    0xa9, 0xc4, 0x8d, 0x00, 0x04,       // LDA #'D' ; STA $0400
+    0x4c, 0x18, 0x08,                   // JMP *
+  ]);
+  const shownWithin = async (b, ms) => {
+    const until = Date.now() + ms;
+    while (Date.now() < until && !(b.screen().text || b.screen().row).startsWith("D")) await new Promise((r) => setTimeout(r, 5));
+    return (b.screen().text || b.screen().row).startsWith("D");
+  };
+  const fast = createBasic({ pace: true, fastDisk: true });
+  fast.insertDisk(buildWoz([code]), "fast.woz");
+  fast.bootDisk();
+  const quick = await shownWithin(fast, 1500);
+  fast.interrupt();
+  assert.equal(quick, true);
+  const slow = createBasic({ pace: true });
+  assert.equal(slow.fastDisk, false);
+  slow.insertDisk(buildWoz([code]), "slow.woz");
+  slow.bootDisk();
+  const early = await shownWithin(slow, 1000);
+  slow.interrupt();
+  assert.equal(early, false);                           // at the machine's own pace it takes its 3 s
+});

@@ -83,6 +83,12 @@
       font-weight: 600; letter-spacing: 0.04em; }
     #color[aria-pressed="true"] { background: linear-gradient(90deg, #e31e60, #ff6a3c, #d0dd8d, #14f53c, #14cffd, #604ebd, #ff44fd);
       color: #111; text-shadow: 0 0 3px #fff; }
+    /* Fast disk: while the drive turns, the machine runs ahead of the clock (on
+       unless turned off, as AppleWin's enhanced disk speed is). */
+    #fast { position: fixed; top: 108px; right: 164px; cursor: pointer; padding: 6px 8px;
+      background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
+      font-weight: 600; letter-spacing: 0.04em; }
+    #fast[aria-pressed="true"] { background: #41ff5f; color: #10241a; }
     /* The disk drive: a Disk II front, under RESET. Click it (or drop on the page)
        to put a .dsk in; the IN USE light shows while it reads. */
     #drive { position: fixed; top: 152px; right: 12px; width: 132px; padding: 8px 8px 6px; cursor: pointer;
@@ -180,20 +186,20 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=5c79e6e017",
-      "./cpu6502.js": "./cpu6502.js?v=5c79e6e017",
-      "./disk.js": "./disk.js?v=5c79e6e017",
-      "./dsk.js": "./dsk.js?v=5c79e6e017",
-      "./woz.js": "./woz.js?v=5c79e6e017",
-      "./diskii.js": "./diskii.js?v=5c79e6e017",
-      "./status.js": "./status.js?v=5c79e6e017",
-      "./sound.js": "./sound.js?v=5c79e6e017",
-      "./joystick.js": "./joystick.js?v=5c79e6e017",
-      "./monitor-ii.js": "./monitor-ii.js?v=5c79e6e017",
-      "./signal.js": "./signal.js?v=5c79e6e017",
-      "./graphics.js": "./graphics.js?v=5c79e6e017",
-      "./crt.js": "./crt.js?v=5c79e6e017",
-      "./modem.js": "./modem.js?v=5c79e6e017",
+      "./basic.js": "./basic.js?v=9ee97a8f0c",
+      "./cpu6502.js": "./cpu6502.js?v=9ee97a8f0c",
+      "./disk.js": "./disk.js?v=9ee97a8f0c",
+      "./dsk.js": "./dsk.js?v=9ee97a8f0c",
+      "./woz.js": "./woz.js?v=9ee97a8f0c",
+      "./diskii.js": "./diskii.js?v=9ee97a8f0c",
+      "./status.js": "./status.js?v=9ee97a8f0c",
+      "./sound.js": "./sound.js?v=9ee97a8f0c",
+      "./joystick.js": "./joystick.js?v=9ee97a8f0c",
+      "./monitor-ii.js": "./monitor-ii.js?v=9ee97a8f0c",
+      "./signal.js": "./signal.js?v=9ee97a8f0c",
+      "./graphics.js": "./graphics.js?v=9ee97a8f0c",
+      "./crt.js": "./crt.js?v=9ee97a8f0c",
+      "./modem.js": "./modem.js?v=9ee97a8f0c",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -207,6 +213,7 @@
     title="Drag the rim to rotate. Use the arrow keys to fine-tune.">
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
+  <button type="button" id="fast" aria-pressed="true" title="Fast disk: while the drive's motor turns, run ahead of the clock, so a disk loads in seconds rather than the half minute DOS 3.3 could take (the program sees no difference). Off: the machine's own pace">FAST DISK</button>
   <button type="button" id="color" aria-pressed="false" title="Colour TV: show the composite signal's colours, as a colour TV or monitor did. Off: the Monitor II's green">COLOR</button>
   <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6): the disk in the drive, or the System Master">RESET</button>
   <button type="button" id="drive" title="Put a disk image from this computer in the drive: a DOS 3.3 disk (.dsk, .do or .po), or a WOZ image of an original disk (.woz), which RESET boots. You can also drop one anywhere on the page."
@@ -243,6 +250,9 @@
       modemDial, modemRing, modemHandshake, stopModemAudio } from "./sound.js";
     import { createModem } from "./modem.js";
 
+    // Fast disk, on unless turned off (localStorage keeps the choice).
+    let fastDisk = true;
+    try { fastDisk = localStorage.getItem("crt-fast-disk") !== "0"; } catch {}
     // Colour TV or the Monitor II's green (localStorage keeps the choice).
     let colorTV = false;
     try { colorTV = localStorage.getItem("crt-color") === "1"; } catch {}
@@ -400,6 +410,7 @@
       speaker: speakerClicks,
       paddles: createJoystick({ grabAlt: () => basic.mode === "running" }),
       pace: true,   // programs run at the machine's speed: about a millisecond a statement
+      fastDisk,     // but ahead of it while the disk turns
       serial: (ch) => { flashLamp("SD"); modem.write(ch); modemLights(); },
     });
     // The Super Serial Card's cable goes to a modem, and 555-1983 is the BBS
@@ -670,6 +681,16 @@
     // arrows and Delete give the codes the Apple IIe's keys did.
     const GET_KEYS = { Enter: "\r", ArrowLeft: "\b", ArrowRight: "\x15", ArrowUp: "\x0b", ArrowDown: "\n",
       Backspace: "\x7f", Delete: "\x7f", Tab: "\t", Escape: "\x1b" };
+    // FAST DISK: on or off.
+    const fastButton = document.getElementById("fast");
+    fastButton.setAttribute("aria-pressed", String(fastDisk));
+    fastButton.addEventListener("click", () => {
+      fastDisk = !fastDisk;
+      try { localStorage.setItem("crt-fast-disk", fastDisk ? "1" : "0"); } catch {}
+      basic.fastDisk = fastDisk;
+      fastButton.setAttribute("aria-pressed", String(fastDisk));
+      if (!form.inert) input.focus({ preventScroll: true });
+    });
     // COLOR: the Monitor II's green or a colour TV, for text, graphics and glow.
     const colorButton = document.getElementById("color");
     colorButton.setAttribute("aria-pressed", String(colorTV));
@@ -752,7 +773,7 @@
     form.addEventListener("click", event => {
       if (event.target !== input && getSelection().isCollapsed && !form.inert) input.focus({ preventScroll: true });
     });
-    const handsOff = new Set([document.body, null, drive, eject, document.querySelector("#reset")]);
+    const handsOff = new Set([document.body, null, drive, eject, document.querySelector("#reset"), fastButton]);
     addEventListener("keydown", event => {
       if (form.inert || booting || !handsOff.has(document.activeElement)) return;
       if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
