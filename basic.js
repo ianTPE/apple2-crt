@@ -161,7 +161,7 @@ function makeRandom(seed) {
 
 export function createBasic({
   initial = "", update = () => {}, clear = () => {}, reboot = null, bell = () => {},
-  speaker = null, paddles = () => ({ paddle: [0, 0, 0, 0], buttons: [false, false, false] }),
+  speaker = null, paddles = () => ({ paddle: [127, 127, 127, 127], buttons: [false, false, false] }),
   pace = false, fastDisk = false, log = () => {}, serial = () => {},
 } = {}) {
   // --- Screen and display memory -----------------------------------------------

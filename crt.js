@@ -720,6 +720,20 @@ export async function createCrt({ canvas, form, dots: lores, monitor, colorTV = 
     renderer, camera, controls, screen, texture, glowTexture, bulge,
     get uploads() { return uploads; },
     get poweredOn() { return poweredOn; },
+    // Where a pointer at (x, y) on the page is on the glass: [across, down],
+    // 0 to 1, held at the glass's edges while it is on the monitor's bezel or
+    // case; null when it isn't on the monitor at all.
+    glassAt(x, y) {
+      const bounds = canvas.getBoundingClientRect();
+      pointer.set(2 * (x - bounds.left) / bounds.width - 1, 1 - 2 * (y - bounds.top) / bounds.height);
+      ray.setFromCamera(pointer, camera);
+      const hit = ray.intersectObject(head, true)[0];
+      if (!hit) return null;
+      if (!screen.geometry.boundingBox) screen.geometry.computeBoundingBox();
+      const box = screen.geometry.boundingBox, at = screen.worldToLocal(hit.point.clone());
+      const unit = (v) => Math.max(0, Math.min(1, v));
+      return [unit((at.x - box.min.x) / (box.max.x - box.min.x)), unit((box.max.y - at.y) / (box.max.y - box.min.y))];
+    },
     powerOn() { poweredOn = true; monitor.setPower(true); },
     setColorTV(on) {
       colorTV = on;

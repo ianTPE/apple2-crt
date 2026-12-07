@@ -3,14 +3,22 @@ import { show } from "./status.js";
 
 // The paddles as basic.js reads them: { paddle: [4 values], buttons: [3] }.
 // grabAlt says when Alt (the buttons) shouldn't reach the browser's menus.
-export function createJoystick({ grabAlt = () => false } = {}) {
-  // The game paddles: the pointer across and down the window gives PDL(0) and
+// glassAt(x, y): where a page position is on the screen's glass, [0-1, 0-1],
+// or null off the monitor (crt.js); without it, the whole window.
+export function createJoystick({ grabAlt = () => false, glassAt = (x, y) => [x / innerWidth, y / innerHeight] } = {}) {
+  // The game paddles: the pointer across and down the screen gives PDL(0) and
   // PDL(1), 0-255; the mouse button or left Alt is button 0 (Open Apple),
   // right Alt button 1 (Solid Apple), for PEEK(-16287) and PEEK(-16286).
-  const pad = { x: 0, y: 0, mouse: false, leftAlt: false, rightAlt: false };
+  // Off the monitor (on RESET or the drive) or out of the window, the stick
+  // is let go and rests at 127, as an Apple joystick did. A game such as Math
+  // Man reads the keyboard only while the stick rests: with the pointer left
+  // by RESET counting as pushed right, Z chose X's game.
+  const pad = { x: 127, y: 127, mouse: false, leftAlt: false, rightAlt: false };
   window.addEventListener("pointermove", (e) => {
-    pad.x = (e.clientX / innerWidth) * 255; pad.y = (e.clientY / innerHeight) * 255;
+    const at = glassAt(e.clientX, e.clientY);
+    [pad.x, pad.y] = at ? [at[0] * 255, at[1] * 255] : [127, 127];
   }, { capture: true });
+  document.documentElement.addEventListener("pointerleave", () => { pad.x = pad.y = 127; });
   window.addEventListener("pointerdown", (e) => { if (e.button === 0) pad.mouse = true; }, { capture: true });
   window.addEventListener("pointerup", (e) => { if (e.button === 0) pad.mouse = false; }, { capture: true });
   for (const type of ["keydown", "keyup"]) {
