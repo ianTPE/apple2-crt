@@ -164,6 +164,14 @@ test("JMP ($FFFC) resets: on through $3F2 when $3F4 checks out, else a cold star
   assert.doesNotMatch(b.printed.split("LIST").at(-1), /10 PRINT 1/);  // a cold start: the program is gone
 });
 
+test("WAIT ($FCA8) returns A = 0 with Z and C set, as the ROM did", async () => {
+  const b = machine();
+  // LDX #1 (Z clear); CLC; LDA #$28; JSR WAIT; PHP; PLA; STA $300; RTS
+  await b.load(0x310, [0xa2, 0x01, 0x18, 0xa9, 0x28, 0x20, 0xa8, 0xfc, 0x08, 0x68, 0x8d, 0x00, 0x03, 0x60]);
+  await b.run("CALL 784: PRINT PEEK(768)");
+  assert.match(b.printed, /\n55\n$/);                             // $37 as PHP pushed it: Z and C set, N clear, as the ROM's $27
+});
+
 test("HPLOT and HLIN leave A, X, Y and the zero page as the ROM did (Math Man's MOVE takes HLIN's Y)", async () => {
   const b = machine();
   // HPLOT 279,191: LDX #$17; LDY #1; LDA #191; JSR $F457; STA/STX/STY $300-$302

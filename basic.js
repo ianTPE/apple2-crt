@@ -1865,6 +1865,7 @@ export function createBasic({
       const a = cpu.a || 256;
       vtime += (26 + 27 * a + 5 * a * a) / 2 / CYCLES_PER_MS;
       cpu.a = 0;
+      cpu.p = (cpu.p & ~0x80) | 0x03;                    // as its last SBC left them: Z and C set, N clear (Karateka's seek branches on Z)
     },
     // Monitor: the keyboard. These wait for a key or a line, then return.
     FD0C: () => { waitForKey(); return "wait"; }, FD1B: () => { waitForKey(); return "wait"; }, // RDKEY, KEYIN
