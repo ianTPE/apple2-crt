@@ -85,3 +85,59 @@ test("disassemble lists as the Monitor did", () => {
     "0307-   B1 28       LDA   ($28),Y",
   ]);
 });
+
+test("undocumented opcodes take their operands, as the NMOS part did (Choplifter's $14 is two bytes)", () => {
+  // $14 $A9 is NOP zp,X: then INX. Taken as one byte, $A9 $E8 would be LDA #$E8.
+  const { cpu, run } = machine([0x14, 0xa9, 0xe8]);
+  run();
+  assert.equal(cpu.x, 1);
+  assert.equal(cpu.a, 0);
+  for (const [op, size] of [[0x1a, 1], [0x80, 2], [0x04, 2], [0x0c, 3], [0x1c, 3], [0xa7, 2], [0xcf, 3]]) {
+    const m = machine([op, 0x10, 0x20]);
+    m.cpu.step();
+    assert.equal(m.cpu.pc, 0x300 + size, op.toString(16));
+  }
+  const jam = machine([0x02]);
+  jam.cpu.step(); jam.cpu.step();
+  assert.equal(jam.cpu.pc, 0x300);                // JAM: the machine hangs there
+});
+
+test("undocumented opcodes' work: LAX, SAX, SLO, DCP, ISC, ALR, ANC, SBX", () => {
+  const { cpu, ram, run } = machine([
+    0xa7, 0x10,               // LAX $10      A = X = $84
+    0xa9, 0xf0, 0xa2, 0x3c,   // LDA #$F0 ; LDX #$3C
+    0x87, 0x11,               // SAX $11      $11 = $30
+    0xa9, 0x02, 0x07, 0x12,   // LDA #2 ; SLO $12   $81 -> $02, carry; A = 2 | 2
+  ]);
+  ram[0x10] = 0x84; ram[0x12] = 0x81;
+  run();
+  assert.equal(ram[0x11], 0x30);
+  assert.equal(ram[0x12], 0x02);
+  assert.equal(cpu.a, 0x02);
+  assert.equal(cpu.p & FLAGS.C, FLAGS.C);
+  const m = machine([
+    0xa9, 0x04, 0xc7, 0x13,   // LDA #4 ; DCP $13   5 -> 4, equal: Z and C
+  ]);
+  m.ram[0x13] = 5; m.run();
+  assert.equal(m.ram[0x13], 4);
+  assert.equal(m.cpu.p & (FLAGS.Z | FLAGS.C), FLAGS.Z | FLAGS.C);
+  const n = machine([0x38, 0xa9, 0x05, 0xe7, 0x14]);   // SEC ; LDA #5 ; ISC $14   1 -> 2, A = 5 - 2
+  n.ram[0x14] = 1; n.run();
+  assert.equal(n.ram[0x14], 2);
+  assert.equal(n.cpu.a, 3);
+  const o = machine([0xa9, 0x07, 0x4b, 0x03]);          // LDA #7 ; ALR #3   (7 AND 3) >> 1, carry from the bit out
+  o.run();
+  assert.equal(o.cpu.a, 1);
+  assert.equal(o.cpu.p & FLAGS.C, FLAGS.C);
+  const q = machine([0xa9, 0xff, 0x0b, 0x80]);          // LDA #$FF ; ANC #$80   carry = N
+  q.run();
+  assert.equal(q.cpu.a, 0x80);
+  assert.equal(q.cpu.p & FLAGS.C, FLAGS.C);
+  const r = machine([0xa9, 0x0f, 0xa2, 0x06, 0xcb, 0x02]); // SBX #2: X = (A AND X) - 2
+  r.run();
+  assert.equal(r.cpu.x, 4);
+});
+
+test("undocumented opcodes stay ??? to the disassembler, as the Monitor's L had them", () => {
+  assert.match(disassemble((a) => (a === 0x300 ? 0xa7 : 0x10), 0x300).text, /A7\s+\?\?\?$/);
+});

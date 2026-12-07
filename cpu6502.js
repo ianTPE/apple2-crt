@@ -2,8 +2,9 @@
 // decimal mode as the NMOS part did it (ADC takes N and V from the sum after
 // the low digit is adjusted and Z from the binary sum; SBC's flags are all
 // binary), the JMP ($xxFF) page-wrap bug, and cycle counts with the
-// page-crossing extras.
-// Undocumented opcodes run as 1-byte, 2-cycle NOPs.
+// page-crossing extras. The 105 undocumented opcodes do what the NMOS part
+// did (as AppleWin has them): SLO, RLA, SRE, RRA, SAX, LAX, DCP, ISC, the
+// immediate oddities, the NOPs that read, and the JAMs that hang it.
 //
 //   const cpu = createCpu({ read: (a) => byte, write: (a, v) => {} });
 //   cpu.pc = 0x300; const cycles = cpu.step();
@@ -55,6 +56,30 @@ for (const [name, code, cycles] of [["BRK", "00", 7], ["RTI", "40", 6], ["RTS", 
   ["INX", "E8", 2], ["INY", "C8", 2], ["DEX", "CA", 2], ["DEY", "88", 2]]) ops(name, `${code}:imp:${cycles}`);
 export const OPCODES = OPS;
 
+// The undocumented ones, kept apart: the Monitor's L and INSDS2 knew them only
+// as ??? of one byte, and so do disassemble() and opcode() here.
+const UNDOC = {};
+const RMW7 = (a, b, c, d, e, f, g) => `${a}:izx:8 ${b}:zp:5 ${c}:abs:6 ${d}:izy:8 ${e}:zpx:6 ${f}:absy:7 ${g}:absx:7`;
+for (const [name, list] of [
+  ["SLO", RMW7("03", "07", "0F", "13", "17", "1B", "1F")], ["RLA", RMW7("23", "27", "2F", "33", "37", "3B", "3F")],
+  ["SRE", RMW7("43", "47", "4F", "53", "57", "5B", "5F")], ["RRA", RMW7("63", "67", "6F", "73", "77", "7B", "7F")],
+  ["DCP", RMW7("C3", "C7", "CF", "D3", "D7", "DB", "DF")], ["ISC", RMW7("E3", "E7", "EF", "F3", "F7", "FB", "FF")],
+  ["SAX", "83:izx:6 87:zp:3 8F:abs:4 97:zpy:4"],
+  ["LAX", "A3:izx:6 A7:zp:3 AF:abs:4 B3:izy:5+ B7:zpy:4 BF:absy:4+"],
+  ["ANC", "0B:imm:2 2B:imm:2"], ["ALR", "4B:imm:2"], ["ARR", "6B:imm:2"], ["XAA", "8B:imm:2"],
+  ["LXA", "AB:imm:2"], ["SBX", "CB:imm:2"], ["SBC", "EB:imm:2"],
+  ["SHA", "93:izy:6 9F:absy:5"], ["TAS", "9B:absy:5"], ["SHY", "9C:absx:5"], ["SHX", "9E:absy:5"], ["LAS", "BB:absy:4+"],
+  ["NOP", "1A:imp:2 3A:imp:2 5A:imp:2 7A:imp:2 DA:imp:2 FA:imp:2 80:imm:2 82:imm:2 89:imm:2 C2:imm:2 E2:imm:2 " +
+    "04:zp:3 44:zp:3 64:zp:3 0C:abs:4 14:zpx:4 34:zpx:4 54:zpx:4 74:zpx:4 D4:zpx:4 F4:zpx:4 " +
+    "1C:absx:4+ 3C:absx:4+ 5C:absx:4+ 7C:absx:4+ DC:absx:4+ FC:absx:4+"],
+  ["JAM", "02:imp:2 12:imp:2 22:imp:2 32:imp:2 42:imp:2 52:imp:2 62:imp:2 72:imp:2 92:imp:2 B2:imp:2 D2:imp:2 F2:imp:2"],
+]) {
+  for (const entry of list.split(" ")) {
+    const [code, mode, cycles] = entry.split(":");
+    UNDOC[parseInt(code, 16)] = { name, mode, cycles: parseInt(cycles), extra: cycles.endsWith("+") };
+  }
+}
+
 export function createCpu({ read, write }) {
   const cpu = { a: 0, x: 0, y: 0, s: 0xff, p: U | I, pc: 0, step, push, pull };
   const read16 = (a) => read(a & 0xffff) | (read((a + 1) & 0xffff) << 8);
@@ -101,13 +126,29 @@ export function createCpu({ read, write }) {
     cpu.a = nz(diff & 0xff);
   }
   const compare = (r, v) => { flag(C, r >= v); nz((r - v) & 0xff); };
+  // ARR: AND, then ROR with the carry; its flags and decimal fix-up as AppleWin has them.
+  function arr(t) {
+    let v = (t | ((cpu.p & C) << 8)) >> 1;
+    if (cpu.p & D) {
+      flag(N, cpu.p & C); flag(Z, !(v & 0xff)); flag(V, (v ^ t) & 0x40);
+      if ((v & 0x0f) + (v & 0x01) > 0x05) v = (v & 0xf0) | ((v + 0x06) & 0x0f);
+      const fix = (v & 0xf0) + (v & 0x10) > 0x50;
+      if (fix) v = (v & 0x0f) | ((v + 0x60) & 0xf0);
+      flag(C, fix);
+      cpu.a = v & 0xff;
+      return;
+    }
+    cpu.a = nz(v & 0xff);
+    flag(C, v & 0x40);
+    flag(V, (v & 0x40) ^ ((v & 0x20) << 1));
+  }
 
   // Runs one instruction; returns the cycles it took.
   function step() {
-    const op = OPS[read(cpu.pc)];
+    const code = read(cpu.pc);
+    const op = OPS[code] ?? UNDOC[code];
     cpu.pc = (cpu.pc + 1) & 0xffff;
-    if (!op) return 2;
-    let cycles = op.cycles, addr = 0, crossed = false;
+    let cycles = op.cycles, addr = 0, crossed = false, base = 0;
     switch (op.mode) {
       case "imm": addr = cpu.pc; cpu.pc = (cpu.pc + 1) & 0xffff; break;
       case "zp": addr = read(cpu.pc); cpu.pc = (cpu.pc + 1) & 0xffff; break;
@@ -115,7 +156,7 @@ export function createCpu({ read, write }) {
       case "zpy": addr = (read(cpu.pc) + cpu.y) & 0xff; cpu.pc = (cpu.pc + 1) & 0xffff; break;
       case "abs": addr = read16(cpu.pc); cpu.pc = (cpu.pc + 2) & 0xffff; break;
       case "absx": case "absy": {
-        const base = read16(cpu.pc);
+        base = read16(cpu.pc);
         cpu.pc = (cpu.pc + 2) & 0xffff;
         addr = (base + (op.mode === "absx" ? cpu.x : cpu.y)) & 0xffff;
         crossed = (base & 0xff00) !== (addr & 0xff00);
@@ -135,7 +176,7 @@ export function createCpu({ read, write }) {
       case "izy": {
         const zp = read(cpu.pc);
         cpu.pc = (cpu.pc + 1) & 0xffff;
-        const base = read(zp) | (read((zp + 1) & 0xff) << 8);
+        base = read(zp) | (read((zp + 1) & 0xff) << 8);
         addr = (base + cpu.y) & 0xffff;
         crossed = (base & 0xff00) !== (addr & 0xff00);
         break;
@@ -220,18 +261,43 @@ export function createCpu({ read, write }) {
       case "CLV": cpu.p &= ~V; break;
       case "CLD": cpu.p &= ~D; break;
       case "SED": cpu.p |= D; break;
-      case "NOP": break;
+      case "NOP": if (op.mode !== "imp" && op.mode !== "imm") read(addr); break;   // the undocumented ones read
+      // Undocumented: a shift or a step on memory, then on A.
+      case "SLO": { const v = read(addr); flag(C, v & 0x80); const r = (v << 1) & 0xff; write(addr, r); cpu.a = nz(cpu.a | r); break; }
+      case "RLA": { const v = read(addr), r = ((v << 1) | (cpu.p & C)) & 0xff; flag(C, v & 0x80); write(addr, r); cpu.a = nz(cpu.a & r); break; }
+      case "SRE": { const v = read(addr); flag(C, v & 1); const r = v >> 1; write(addr, r); cpu.a = nz(cpu.a ^ r); break; }
+      case "RRA": { const v = read(addr), r = (v >> 1) | ((cpu.p & C) << 7); flag(C, v & 1); write(addr, r); adc(r); break; }
+      case "DCP": { const r = (read(addr) - 1) & 0xff; write(addr, r); compare(cpu.a, r); break; }
+      case "ISC": { const r = (read(addr) + 1) & 0xff; write(addr, r); sbc(r); break; }
+      case "SAX": write(addr, cpu.a & cpu.x); break;
+      case "LAX": cpu.a = cpu.x = nz(read(addr)); break;
+      case "ANC": cpu.a = nz(cpu.a & read(addr)); flag(C, cpu.a & N); break;
+      case "ALR": { const v = cpu.a & read(addr); flag(C, v & 1); cpu.a = nz(v >> 1); break; }
+      case "ARR": arr(cpu.a & read(addr)); break;
+      case "XAA": cpu.a = nz(cpu.x & read(addr)); break;
+      case "LXA": cpu.a = cpu.x = nz((cpu.a | 0xee) & read(addr)); break;
+      case "SBX": { const t = cpu.a & cpu.x, v = read(addr); flag(C, t >= v); cpu.x = nz((t - v) & 0xff); break; }
+      case "LAS": cpu.a = cpu.x = cpu.s = nz(read(addr) & cpu.s); break;
+      // Stores ANDed with the base address's high byte plus one; crossing a
+      // page, that value is the high byte written to.
+      case "SHA": case "SHX": case "SHY": case "TAS": {
+        if (op.name === "TAS") cpu.s = cpu.a & cpu.x;
+        const r = { SHA: cpu.a & cpu.x, SHX: cpu.x, SHY: cpu.y, TAS: cpu.s }[op.name] & (((base >> 8) + 1) & 0xff);
+        write(crossed ? (r << 8) | (addr & 0xff) : addr, r);
+        break;
+      }
+      case "JAM": cpu.pc = (cpu.pc - 1) & 0xffff; break;               // hangs on itself until RESET
     }
     return cycles;
   }
   return cpu;
 }
 
-// One instruction as the Monitor's L lists it: "0300-   A9 01       LDA   #$01".
-// Returns the text and the instruction's length.
 // An opcode's mnemonic and addressing mode, or null for an undocumented one.
 export function opcode(op) { const o = OPS[op & 0xff]; return o ? { name: o.name, mode: o.mode } : null; }
 
+// One instruction as the Monitor's L lists it: "0300-   A9 01       LDA   #$01".
+// Returns the text and the instruction's length.
 export function disassemble(read, at) {
   const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
   const hex4 = (n) => n.toString(16).toUpperCase().padStart(4, "0");
