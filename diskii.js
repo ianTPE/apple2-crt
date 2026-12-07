@@ -24,8 +24,10 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
   let magnets = 0;               // the phases that are on, a bit each
   let motor = false, drive2 = false, q6 = false, q7 = false;
   let offAt = -Infinity;         // the cycle the motor was switched off
-  let latch = 0, held = 0;       // a full nibble stays in the latch two bit cells (8 cycles)
-  let pending = 0;               // the bit that came in the meantime
+  let latch = 0;                 // what the 6502 reads
+  let shifter = 0;               // the bits coming in behind a nibble the latch holds
+  let hold = 0;                  // bit cells the latch keeps its nibble yet
+  let fresh = false;             // a nibble came in that the boot ROM hasn't had
   let position = 0;              // the bit under the head on this track
   let last = 0;                  // the cycle the disk was last brought up to
   let zeros = 0;                 // zero bits in a row: after three the drive reads noise
@@ -63,10 +65,13 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
     } else {
       bit = random() < 0.3 ? 1 : 0;
     }
-    if (held === 1) { held = 2; pending = bit; return; }
-    if (held === 2) { held = 0; latch = (pending << 1) | bit; return; }
-    latch = ((latch << 1) | bit) & 0xff;
-    if (latch & 0x80) held = 1;
+    // A full nibble stays in the latch while 0 bits follow it, and for two
+    // bit cells after the first 1 (as AppleWin has the sequencer: GH#662).
+    // Protection reads one nibble twice on the strength of those 0s.
+    shifter = ((shifter << 1) | bit) & 0xff;
+    if (hold) { hold = shifter ? hold - 1 : 2; if (hold) return; }
+    latch = shifter;
+    if (latch & 0x80) { hold = 2; shifter = 0; fresh = true; }
   }
 
   // Brings the spinning disk up to now.
@@ -105,11 +110,10 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
   function nibble() {
     spin();
     let cells = 0;
-    while (!(latch & 0x80) || held !== 1) { shift(); cells++; if (cells > 100000) return { value: 0, cycles: cells * 4 }; }
-    const value = latch;
-    shift(); shift(); cells += 2;         // past it, so the next call finds the next one
+    fresh = false;
+    while (!fresh) { shift(); cells++; if (cells > 100000) return { value: 0, cycles: cells * 4 }; }
     last += cells * 4;
-    return { value, cycles: cells * 4 };
+    return { value: latch, cycles: cells * 4 };
   }
 
   return {

@@ -1817,7 +1817,8 @@ export function createBasic({
   // on: $C600 builds the 6-and-2 table at $36C-$3D5 (a nibble's 6 bits at
   // $2D6 + nibble), puts the slot times 16 in $2B and X, starts the motor,
   // brings the head to track 0, and reads track 0, sector 0 to $800. $C65C
-  // reads sector $3D of track $41 into ($26): the 86 nibbles of 2-bit pieces
+  // reads sector $3D of track $41 (the address field's volume, track and sector,
+  // not its checksum) into ($26): the 86 nibbles of 2-bit pieces
   // into $355 down to $300, the 256 others into the buffer and a checksum (not
   // the $DE $AA after it), then puts the pieces back on. Then, as the ROM's end
   // did, it adds one to $27 and to $3D, reads again while $3D is below the
@@ -1851,9 +1852,10 @@ export function createBasic({
     };
     for (let tries = 0; tries < 64; tries++) {
       if (!prologue(0x96)) continue;
+      // Three pairs, as the ROM's LDY #3 loop read them: no checksum after
+      // (Frogger's address field has none; its data field follows at once).
       pair();                                         // volume
       const track = pair(), sector = pair();
-      pair();                                         // checksum
       ram[0x40] = track;
       if (sector !== ram[0x3d] || track !== ram[0x41]) continue;
       if (!prologue(0xad)) continue;
@@ -1875,6 +1877,10 @@ export function createBasic({
       ram[0x3d] = (ram[0x3d] + 1) & 0xff;
       cpu.x = ram[0x2b];
       if (ram[0x3d] < ram[0x800]) { tries = -1; continue; }
+      // As the ROM left it: LDA $3D, CMP $800 (carry set: done), then LDX $2B
+      // (Z and N from the slot times 16). Frogger's boot code looks at both.
+      cpu.a = ram[0x3d];
+      cpu.p = (cpu.p & ~0x83) | 0x01 | (cpu.x === 0 ? 0x02 : 0) | (cpu.x & 0x80);
       cpu.pc = 0x801;
       return;
     }

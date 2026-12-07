@@ -16,7 +16,7 @@ const NIBBLES = `96 97 9a 9b 9d 9e 9f a6 a7 ab ac ad ae af b2 b3 b4 b5 b6 b7 b9 
 // then the data field: 86 nibbles of the bytes' low two bits (swapped, three
 // bytes to a nibble), 256 of their top six, each XORed with the one before,
 // and a checksum.
-function sectorNibbles(track, sector, data, volume = 254, epilogue = [0xde, 0xaa, 0xeb]) {
+function sectorNibbles(track, sector, data, volume = 254, epilogue = [0xde, 0xaa, 0xeb], bare = false) {
   const sync = (n) => Array(n).fill("sync");
   const fourAndFour = (v) => [(v >> 1) | 0xaa, v | 0xaa];
   const low = (v) => ((v & 1) << 1) | ((v >> 1) & 1);
@@ -28,7 +28,7 @@ function sectorNibbles(track, sector, data, volume = 254, epilogue = [0xde, 0xaa
   for (const v of values) { field.push(NIBBLES[v ^ last]); last = v; }
   field.push(NIBBLES[last]);
   return [...sync(12), 0xd5, 0xaa, 0x96, ...fourAndFour(volume), ...fourAndFour(track), ...fourAndFour(sector),
-    ...fourAndFour(volume ^ track ^ sector), 0xde, 0xaa, 0xeb, ...sync(6), 0xd5, 0xaa, 0xad, ...field, ...epilogue];
+    ...(bare ? [] : [...fourAndFour(volume ^ track ^ sector), 0xde, 0xaa, 0xeb, ...sync(6)]), 0xd5, 0xaa, 0xad, ...field, ...epilogue];
 }
 // The bits: each nibble's 8, a sync byte's FF and two 0s.
 function trackBits(nibbles) {
@@ -41,9 +41,9 @@ function trackBits(nibbles) {
   return bits;
 }
 // A WOZ2 file: INFO, TMAP (track 0 under quarter tracks 0 and 1), TRKS.
-function buildWoz(sectors, epilogue) {
+function buildWoz(sectors, epilogue, bare) {
   let nibbles = [];
-  for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(0, s, sectors[s] ?? new Uint8Array(256), 254, epilogue));
+  for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(0, s, sectors[s] ?? new Uint8Array(256), 254, epilogue, bare));
   const bits = trackBits(nibbles.concat(Array(40).fill("sync")));
   const trackBytes = new Uint8Array(Math.ceil(bits.length / 512 / 8) * 512);
   bits.forEach((b, i) => { if (b) trackBytes[i >> 3] |= 0x80 >> (i & 7); });
@@ -103,6 +103,18 @@ test("the Disk II's latch shows a nibble once its top bit is in, for two bit cel
   now = 40; assert.equal(drive.io(0xc0ec), 0x03);      // then the next bits shift in
   drive.io(0xc0ed);                                    // Q6 on: the write-protect sense
   assert.equal(drive.io(0xc0ee), 0);
+});
+
+test("0 bits after a nibble keep it in the latch, so it can be read twice (Snack Attack's check)", () => {
+  let now = 0;
+  const bits = Uint8Array.from([1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]);
+  const drive = createDiskII({ cycles: () => now, random: () => 0.9 });
+  drive.insert({ writeProtected: false, track: () => ({ bits, length: bits.length }) });
+  drive.io(0xc0e9); drive.io(0xc0ee);
+  now = 32; assert.equal(drive.io(0xc0ec), 0xd5);      // 8 bits: D5
+  now = 40; assert.equal(drive.io(0xc0ec), 0xd5);      // two 0s go by: still D5
+  now = 44; assert.equal(drive.io(0xc0ec), 0xd5);      // the first 1, and a cell more
+  now = 48; assert.equal(drive.io(0xc0ec), 0x03);      // then what came in behind it
 });
 
 test("motor off, the disk turns on for a second, as the card's timer kept it, then stops", () => {
@@ -167,9 +179,11 @@ test("RESET boots a WOZ disk: the slot's ROM reads its sectors to $800 and runs 
   assert.equal(b.bootDisk(), false);                   // the drive is empty again
 });
 
-test("the boot ROM takes a sector on its checksum, without the $DE $AA after it (as Math Man's has $FF $FF)", async () => {
+for (const [what, epilogue, bare] of [["without the $DE $AA after it (as Math Man's has $FF $FF)", [0xff, 0xff, 0xeb], false],
+  ["with no checksum after the address field's sector, the data field straight after (as Frogger's)", undefined, true]])
+test(`the boot ROM takes a sector ${what}`, async () => {
   const b = createBasic();
-  b.insertDisk(buildWoz([BOOT, SECOND], [0xff, 0xff, 0xeb]), "odd.woz");
+  b.insertDisk(buildWoz([BOOT, SECOND], epilogue, bare), "odd.woz");
   b.bootDisk();
   const until = Date.now() + 5000;
   const shown = () => b.screen().text || b.screen().row;
@@ -177,5 +191,25 @@ test("the boot ROM takes a sector on its checksum, without the $DE $AA after it 
   const seen = shown();
   b.interrupt();
   assert.equal(seen.slice(0, 3), "HZI");
+  b.eject();
+});
+
+test("the boot ROM jumps to $801 with the carry set and Z clear, as CMP $800 and LDX $2B left them (Frogger looks)", async () => {
+  const code = new Uint8Array(256);
+  code.set([
+    0x01,
+    0xa9, 0xce, 0x90, 0x04, 0xf0, 0x02,     // LDA #'N' ; BCC +4 ; BEQ +2
+    0xa9, 0xd9,                             // LDA #'Y'
+    0x8d, 0x00, 0x04, 0x4c, 0x0c, 0x08,     // STA $0400 ; JMP *
+  ]);
+  const b = createBasic();
+  b.insertDisk(buildWoz([code]), "carry.woz");
+  b.bootDisk();
+  const until = Date.now() + 5000;
+  const shown = () => (b.screen().text || b.screen().row).slice(0, 1);
+  while (Date.now() < until && !"NY".includes(shown() || "x")) await new Promise((r) => setTimeout(r, 5));
+  const seen = shown();
+  b.interrupt();
+  assert.equal(seen, "Y");
   b.eject();
 });
