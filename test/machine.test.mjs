@@ -143,6 +143,25 @@ test("COLOR= and HCOLOR= are the same in BASIC and in the ROM routines", async (
   assert.match(b.printed, /\n129\n$/);
 });
 
+test("$F6F0, inside HCOLOR=, takes the colour from X unchecked (Math Man calls it there)", async () => {
+  const b = machine();
+  await b.load(0x300, [0xa2, 0x05, 0x20, 0xf0, 0xf6, 0x85, 0x06, 0x60]);  // LDX #5; JSR $F6F0; STA 6; RTS
+  await b.run("CALL 768: PRINT PEEK(228); PEEK(6)");
+  assert.match(b.printed, /\n170170\n$/);
+});
+
+test("HIMEM: and LOMEM: move the pointers, the colon no statement's end", async () => {
+  const b = machine();
+  await b.run("A = 1: HIMEM: 16384: PRINT PEEK(115) + PEEK(116) * 256; A");
+  assert.match(b.printed, /\n163841\n$/);
+  await b.run("LOMEM: 8192: PRINT PEEK(105) + PEEK(106) * 256; A");   // and the variables are gone
+  assert.match(b.printed, /\n81920\n$/);
+  await b.run("LOMEM: 30000");
+  assert.match(b.printed, /\?OUT OF MEMORY ERROR\n$/);                   // past HIMEM
+  await b.run("HIMEM: 100");
+  assert.match(b.printed, /\?OUT OF MEMORY ERROR\n$/);                   // below the variables
+});
+
 test("$E000 starts Applesoft cold the same way from the Monitor and from code", async () => {
   for (const enter of [["CALL -151", "E000G"], ["CALL -151", "300G"]]) {
     const b = machine();

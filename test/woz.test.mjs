@@ -3,7 +3,8 @@
 // slot 6 boot ROM of basic.js.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isWoz, readWoz } from "../woz.js";
+import { isWoz, readWoz, wozToDsk } from "../woz.js";
+import { readDisk } from "../dsk.js";
 import { createDiskII } from "../diskii.js";
 import { createBasic } from "../basic.js";
 
@@ -40,14 +41,19 @@ function trackBits(nibbles) {
   }
   return bits;
 }
-// A WOZ2 file: INFO, TMAP (track 0 under quarter tracks 0 and 1), TRKS.
-function buildWoz(sectors, epilogue, bare) {
-  let nibbles = [];
-  for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(0, s, sectors[s] ?? new Uint8Array(256), 254, epilogue, bare));
-  const bits = trackBits(nibbles.concat(Array(40).fill("sync")));
-  const trackBytes = new Uint8Array(Math.ceil(bits.length / 512 / 8) * 512);
-  bits.forEach((b, i) => { if (b) trackBytes[i >> 3] |= 0x80 >> (i & 7); });
-  const out = new Uint8Array(1536 + trackBytes.length);
+// A WOZ2 file: INFO, TMAP (track 0 under quarter tracks 0 and 1, any more
+// tracks under their whole tracks' quarter), TRKS. more: { track: sectors }.
+function buildWoz(sectors, epilogue, bare, more = {}) {
+  const all = [[0, sectors], ...Object.entries(more).map(([t, s]) => [Number(t), s])];
+  const tracks = all.map(([t, list]) => {
+    let nibbles = [];
+    for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(t, s, list[s] ?? new Uint8Array(256), 254, epilogue, bare));
+    const bits = trackBits(nibbles.concat(Array(40).fill("sync")));
+    const bytes = new Uint8Array(Math.ceil(bits.length / 512 / 8) * 512);
+    bits.forEach((b, i) => { if (b) bytes[i >> 3] |= 0x80 >> (i & 7); });
+    return { t, bits, bytes };
+  });
+  const out = new Uint8Array(1536 + tracks.reduce((n, k) => n + k.bytes.length, 0));
   out.set([0x57, 0x4f, 0x5a, 0x32, 0xff, 0x0a, 0x0d, 0x0a]);
   const view = new DataView(out.buffer);
   const chunk = (at, id, size) => { for (let k = 0; k < 4; k++) out[at + k] = id.charCodeAt(k); view.setUint32(at + 4, size, true); return at + 8; };
@@ -55,12 +61,17 @@ function buildWoz(sectors, epilogue, bare) {
   out.set([2, 1, 0, 1, 1], info);                     // WOZ2, 5.25", not write protected, synchronized, cleaned
   const tmap = chunk(80, "TMAP", 160);
   out.fill(0xff, tmap, tmap + 160);
-  out[tmap] = out[tmap + 1] = 0;
-  const trks = chunk(248, "TRKS", 1280 + trackBytes.length);
-  view.setUint16(trks, 3, true);                      // track 0 from block 3 (byte 1536)
-  view.setUint16(trks + 2, trackBytes.length / 512, true);
-  view.setUint32(trks + 4, bits.length, true);
-  out.set(trackBytes, 1536);
+  const trks = chunk(248, "TRKS", out.length - 256);
+  let block = 3;                                      // the first track's bits from byte 1536
+  tracks.forEach(({ t, bits, bytes }, k) => {
+    out[tmap + t * 4] = k;
+    if (t === 0) out[tmap + 1] = k;
+    view.setUint16(trks + k * 8, block, true);
+    view.setUint16(trks + k * 8 + 2, bytes.length / 512, true);
+    view.setUint32(trks + k * 8 + 4, bits.length, true);
+    out.set(bytes, block * 512);
+    block += bytes.length / 512;
+  });
   return out;
 }
 
@@ -211,5 +222,86 @@ test("the boot ROM jumps to $801 with the carry set and Z clear, as CMP $800 and
   const seen = shown();
   b.interrupt();
   assert.equal(seen, "Y");
+  b.eject();
+});
+
+// A DOS 3.3 disk, as far as the greeting needs: on track 17 the VTOC, a
+// catalog of HELLO (10 PRINT "HI") and EXEC (a T file of lines to type),
+// each sector where DOS's skew puts its logical number.
+const PHYSICAL = [0, 13, 11, 9, 7, 5, 3, 1, 14, 12, 10, 8, 6, 4, 2, 15];
+const EXEC_LINES = "HIMEM: 16384\rPRINT PEEK(116)\rCG\r";
+function dosTrack() {
+  const logical = Array.from({ length: 16 }, () => new Uint8Array(256));
+  logical[0].set([0x04, 17, 15, 3], 0); logical[0][6] = 254; logical[0][0x27] = 122;
+  logical[0][0x34] = 35; logical[0][0x35] = 16; logical[0][0x37] = 1;
+  const entry = (at, ts, type, name, sectors) => {
+    logical[15].set([17, ts, type], at);
+    for (let k = 0; k < 30; k++) logical[15][at + 3 + k] = (name.charCodeAt(k) || 32) | 0x80;
+    logical[15][at + 33] = sectors;
+  };
+  entry(0x0b, 14, 0x02, "HELLO", 2);
+  entry(0x0b + 35, 12, 0x00, "EXEC", 2);
+  logical[14].set([17, 13], 0x0c);
+  logical[13].set([12, 0, 0x0b, 0x08, 10, 0, 0xba, 0x22, 0x48, 0x49, 0x22, 0, 0, 0]);
+  logical[12].set([17, 11], 0x0c);
+  logical[11].set([...EXEC_LINES].map((c) => c.charCodeAt(0) | 0x80));
+  const physical = [];
+  logical.forEach((data, l) => { physical[PHYSICAL[l]] = data; });
+  return physical;
+}
+// Boot code that leaves in RAM what DOS 3.3 had there when it started
+// Applesoft: the greeting's command ($9E42, twice its number in DOS's table)
+// and name ($AA75), its page 3 image ($9E51) and its command names ($A884),
+// then JMP $E000. Stored a byte at a time: LDA #v ; STA addr.
+const DOS_NAMES = ["INIT", "LOAD", "SAVE", "RUN", "CHAIN", "DELETE", "LOCK", "UNLOCK", "CLOSE", "READ", "EXEC",
+  "WRITE", "POSITION", "OPEN", "APPEND", "RENAME", "CATALOG", "MON", "NOMON", "PR#", "IN#", "MAXFILES", "FP", "INT",
+  "BSAVE", "BLOAD", "BRUN", "VERIFY"];
+function dosBoot(command, name, names = DOS_NAMES) {
+  const stores = [[0x9e42, DOS_NAMES.indexOf(command) * 2], [0x9e51, 0x4c], [0x9e52, 0x11], [0x9e53, 0x22]];
+  for (let k = 0; k < 30; k++) stores.push([0xaa75 + k, (name.charCodeAt(k) || 32) | 0x80]);
+  let at = 0xa884;
+  for (const n of names) [...n].forEach((c, k) => stores.push([at++, c.charCodeAt(0) | (k === n.length - 1 ? 0x80 : 0)]));
+  const code = stores.flatMap(([a, v]) => [0xa9, v, 0x8d, a & 0xff, a >> 8]).concat([0x4c, 0x00, 0xe0]);
+  const count = Math.ceil((code.length + 1) / 256);
+  const bytes = new Uint8Array(count * 256);
+  bytes[0] = count; bytes.set(code, 1);
+  return Array.from({ length: count }, (_, k) => bytes.subarray(k * 256, k * 256 + 256));
+}
+async function bootUntil(b, done) {
+  const until = Date.now() + 10000;
+  while (Date.now() < until && !done()) await new Promise((r) => setTimeout(r, 5));
+  return b.screen().text;
+}
+
+test("wozToDsk reads a WOZ's standard sectors back into DOS's order", () => {
+  const dsk = wozToDsk(readWoz(buildWoz(dosBoot("RUN", "HELLO"), undefined, false, { 17: dosTrack() })));
+  assert.equal(dsk.sectors, 32);
+  const disk = readDisk(dsk.bytes);
+  assert.deepEqual(disk.files.map((f) => f.type + f.name), ["AHELLO", "TEXEC"]);
+  assert.deepEqual([...disk.files[0].data().subarray(0, 4)], [12, 0, 0x0b, 0x08]);
+});
+
+test("DOS booted from a WOZ starts Applesoft at $E000: its greeting runs here, with its page 3 vectors", async () => {
+  const b = createBasic();
+  b.insertDisk(buildWoz(dosBoot("RUN", "HELLO"), undefined, false, { 17: dosTrack() }), "dos.woz");
+  b.bootDisk();
+  const shown = await bootUntil(b, () => b.mode === "ready" && /HI/.test(b.screen().text));
+  assert.match(shown, /^HI$/m);
+  assert.equal(b.booted, false);                       // DOS's commands have the disk now
+  b.submit('PRINT PEEK(976)" "PEEK(977)" "PEEK(1010) + PEEK(1011) * 256');
+  assert.match(b.screen().text, /^76 17 40383$/m);      // JMP from $9E51's image; RESET to $9DBF
+  b.submit("CATALOG");
+  assert.match(b.screen().text, / A 002 HELLO$/m);
+  b.eject();
+});
+
+test("an EXEC greeting types its file's lines, under the disk DOS's own command names (CG for CATALOG)", async () => {
+  const names = DOS_NAMES.map((n) => (n === "CATALOG" ? "CG" : n));
+  const b = createBasic();
+  b.insertDisk(buildWoz(dosBoot("EXEC", "EXEC", names), undefined, false, { 17: dosTrack() }), "exec.woz");
+  b.bootDisk();
+  const shown = await bootUntil(b, () => / T 002 EXEC$/m.test(b.screen().text));
+  assert.match(shown, /^\]HIMEM: 16384\n\]PRINT PEEK\(116\)\n64\n\]CG\n/m);
+  assert.match(shown, / T 002 EXEC$/m);
   b.eject();
 });

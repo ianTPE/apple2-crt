@@ -17,7 +17,7 @@
 import { DISK } from "./disk.js";
 import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } from "./dsk.js";
 import { createCpu, disassemble, opcode } from "./cpu6502.js";
-import { isWoz, readWoz } from "./woz.js";
+import { isWoz, readWoz, wozToDsk } from "./woz.js";
 import { createDiskII } from "./diskii.js";
 
 const WIDTH = 40, SLICE = 2000;
@@ -119,15 +119,16 @@ export function crunchApplesoft(text) {
   return out.trim();
 }
 
-// Split a line into statements at colons outside quotes. REM swallows the rest,
-// as a statement of its own or after THEN.
+// Split a line into statements at colons outside quotes, but for the one that
+// is part of HIMEM: and LOMEM:. REM swallows the rest, as a statement of its
+// own or after THEN.
 function splitStatements(text) {
   const parts = [];
   let current = "", quoted = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '"') quoted = !quoted;
-    if (ch === ":" && !quoted) { parts.push(current.trim()); current = ""; continue; }
+    if (ch === ":" && !quoted && !/\b(HIMEM|LOMEM)\s*$/.test(current)) { parts.push(current.trim()); current = ""; continue; }
     current += ch;
     // After THEN only the whole word REM counts: THEN REMAIN=7 sets a variable.
     const remark = /^\s*REM$/.test(current) ||
@@ -823,6 +824,7 @@ export function createBasic({
   // reset or a cold start.
   function stop(message) {
     mode = "ready";
+    execSoon();
     reading = null;
     machine = null; machineWait = null;
     pendingOut = [];
@@ -1084,7 +1086,7 @@ export function createBasic({
     "DIM", "DATA", "READ", "RESTORE", "ON", "DEF", "FN", "GET",
     "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT", "HGR", "HGR2", "HCOLOR", "HPLOT", "POKE",
     "DRAW", "XDRAW", "ROT", "SCALE",
-    "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW", "LIST"]);
+    "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW", "LIST", "HIMEM", "LOMEM"]);
   const APPLESOFT_ONLY = new Set(["ONERR", "RESUME"]);
   const isKeyword = (word) => KEYWORDS.has(word) || (dialect !== "int" && APPLESOFT_ONLY.has(word));
   // Applesoft finds its keywords anywhere; Integer BASIC's lines go as typed.
@@ -1130,6 +1132,7 @@ export function createBasic({
         while (p.take(",")) p.target();
         break;
       case "GOTO": case "GOSUB": case "CALL": case "VTAB": number(); break;
+      case "HIMEM": case "LOMEM": p.need(":"); number(); break;
       case "LIST": if (!p.done()) { number(); if (p.take(",")) number(); } break;
       case "COLOR": p.need("="); number(); break;
       case "POKE": case "PLOT": pair(); break;
@@ -1361,6 +1364,25 @@ export function createBasic({
         const cells = [];
         for (let k = a; k <= b; k++) cells.push(word === "HLIN" ? blockAt(k, at) : blockAt(at, k));
         plot(cells);
+        return;
+      }
+      // HIMEM: and LOMEM: move the pointers the ROM kept: the top of memory
+      // (Applesoft's MEMSIZ and FRETOP, Integer BASIC's HIMEM) and the start
+      // of the variables (VARTAB, ARYTAB, STREND; Integer BASIC's LOMEM), which
+      // clears them. Past the program or the other end: OUT OF MEMORY.
+      case "HIMEM": case "LOMEM": {
+        p.need(":");
+        const v = address(p.expression());
+        end(p);
+        const int = dialect === "int";
+        if (word === "HIMEM") {
+          if (v < word16(int ? 0x4a : 0x6d)) fail(int ? "MEM FULL" : "OUT OF MEMORY");
+          for (const a of int ? [0x4c] : [0x73, 0x6f]) setWord(a, v);
+        } else {
+          if (v >= word16(int ? 0x4c : 0x73) || (!int && v < word16(0xaf))) fail(int ? "MEM FULL" : "OUT OF MEMORY");
+          for (const a of int ? [0x4a, 0xcc] : [0x69, 0x6b, 0x6d]) setWord(a, v);
+          variables = new Map(); loops = []; calls = [];
+        }
         return;
       }
       case "SPEED": {
@@ -1656,7 +1678,7 @@ export function createBasic({
   function leaveMachineCode() {
     const from = machine?.from;
     machine = null;
-    if (from === "monitor" || from === "dos") { mode = "ready"; freshLine(); }
+    if (from === "monitor" || from === "dos") { mode = "ready"; freshLine(); execSoon(); }
   }
   // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
   function toMonitor() { stop(); monitor = true; }
@@ -1823,6 +1845,7 @@ export function createBasic({
       setLastPoint(to);
     },
     F6EC: () => { if (cpu.x < 8) setHcolor(cpu.x); },        // HCOLOR= from X
+    F6F0: () => { cpu.a = HCOLOR_BYTES[cpu.x & 7]; ram[0xe4] = cpu.a; },   // the same, X already checked
     // Leaving: to the Monitor, or back to BASIC.
     FF59: () => { toMonitor(); return "left"; }, FF69: () => { toMonitor(); return "left"; }, // OLDRST, MONZ
     FF65: () => { bell(); toMonitor(); return "left"; },                    // MON
@@ -1905,6 +1928,41 @@ export function createBasic({
     cpu.pc = 0xc600;                                  // no such sector: the ROM kept on looking
   }
 
+  // A DOS 3.3 disk booted from its bits: DOS, in RAM now, starts Applesoft
+  // at $E000, and Applesoft's first prompt would have DOS give the greeting
+  // command. With no Applesoft ROM here, DOS's commands take over: they read
+  // the disk's standard sectors, and the command and the name are DOS's own,
+  // as INIT left them in its RAM - $9E42, twice the command's number in DOS's
+  // table (RUN, BRUN or EXEC), and the 30 characters at $AA75. False, and the
+  // jump goes on to nowhere, if the disk's DOS isn't one to read like that.
+  function dosGreeting() {
+    const verb = DOS_COMMANDS[ram[0x9e42] >> 1];
+    const type = { RUN: "A", BRUN: "B", EXEC: "T" }[verb];
+    if ((ram[0x9e42] & 1) || !type) return false;
+    const name = Array.from(ram.subarray(0xaa75, 0xaa93), (c) => String.fromCharCode(c & 0x7f)).join("").replace(/ +$/, "");
+    let disk;
+    try { disk = readDisk(wozToDsk(drive.disk).bytes); } catch { return false; }
+    const file = disk.files.find((f) => f.name === name);
+    if (!file || file.type !== type || (verb === "BRUN" && name.includes(","))) return false;   // BLOAD's options start at a comma
+    inserted = disk;
+    // What DOS does when Applesoft first asks for a line: its vectors on page
+    // 3 from the image at $9E51, and RESET to its warm start, $9DBF.
+    ram.copyWithin(0x3d0, 0x9e51, 0x9e81);
+    ram[0x3f2] = 0xbf; ram[0x3f3] = 0x9d; ram[0x3f4] = 0x9d ^ 0xa5;
+    const names = [];
+    for (let a = 0xa884, name = ""; a < 0xa984 && names.length < DOS_COMMANDS.length; a++) {
+      name += String.fromCharCode(ram[a] & 0x7f);
+      if (ram[a] & 0x80) { names.push(name); name = ""; }
+    }
+    dosNames = names.length === DOS_COMMANDS.length && names.every((n) => /^[ -_]+$/.test(n)) ? names : null;
+    screenOp(() => { cx = Math.min(ram[36], WIDTH - 1); cy = Math.min(ram[37], ROWS - 1); });
+    machine = null; machineWait = null;
+    if (verb === "RUN") { loadInserted(name); start(); }
+    else if (verb === "BRUN") startMachineCode(bload(name), "dos");
+    else { mode = "ready"; execText(name); }
+    return true;
+  }
+
   // Runs machine code until it returns, waits for the keyboard, leaves, or
   // the slice is up (with pace, 16 ms ahead of the clock; otherwise 100,000
   // cycles, about a tenth of a second). True when the slice may go on.
@@ -1919,6 +1977,7 @@ export function createBasic({
       // of a ROM routine (copied from our empty ROM: a 0 there) - that runs
       // as the ROM's own.
       const own = at >= 0xd000 && lc.read && lcRam[lcOffset(at)] !== 0;
+      if (at === 0xe000 && !own && machine.from === "boot" && dosGreeting()) continue;
       const routine = own ? null : ROUTINES.get(at);
       if (routine) {
         const how = routine();
@@ -2218,13 +2277,46 @@ export function createBasic({
   const DOS_COMMANDS = ["INIT", "LOAD", "SAVE", "RUN", "CHAIN", "DELETE", "LOCK", "UNLOCK", "CLOSE", "READ", "EXEC",
     "WRITE", "POSITION", "OPEN", "APPEND", "RENAME", "CATALOG", "MON", "NOMON", "PR#", "IN#", "MAXFILES", "FP", "INT",
     "BSAVE", "BLOAD", "BRUN", "VERIFY"];
+  // A booted disk's DOS may have its own names for them (Centipede's BRUN is
+  // BN): dosGreeting reads them from its table, in the same order, at $A884.
+  let dosNames = null;
   function dosCommand(text) {
-    for (const name of DOS_COMMANDS) {
+    for (const [k, name] of (dosNames ?? DOS_COMMANDS).entries()) {
       let i = 0;
       const matched = [...name].every((ch) => { while (text[i] === " ") i++; return text[i++] === ch; });
-      if (matched) return [name, text.slice(i).trim()];
+      if (matched) return [DOS_COMMANDS[k], text.slice(i).trim()];
     }
     return null;
+  }
+  // EXEC NAME: the lines of a T file are typed at the prompt, one each time
+  // it comes back, DOS's commands and BASIC's alike, until the file ends.
+  let execLines = [], execTimer = null;
+  function execText(name) {
+    const file = insertedFile(name) ?? fail("FILE NOT FOUND");
+    if (file.type !== "T") fail("FILE TYPE MISMATCH");
+    const data = file.data(), end = data.indexOf(0);
+    const text = Array.from(end < 0 ? data : data.subarray(0, end), (c) => String.fromCharCode(c & 0x7f)).join("");
+    execLines = text.split("\r");
+    if (execLines.at(-1) === "") execLines.pop();
+    execSoon();
+  }
+  function execSoon() {
+    if (execLines.length && execTimer === null) execTimer = setTimeout(execNext, 0);
+  }
+  function execNext() {
+    execTimer = null;
+    if (mode !== "ready" || monitor || !execLines.length) return;
+    const line = execLines.shift().toUpperCase();
+    if (!dosCommand(line.trim())) { submit(line); execSoon(); return; }
+    write(promptChar() + line + "\n", false);
+    try { command(line.trim(), true); } catch (caught) {
+      const e = asBasicError(caught);
+      if (!(e instanceof BasicError)) throw e;
+      execLines = [];
+      write(errorLine(e.message) + "\n", false);
+    }
+    update();
+    execSoon();
   }
   function command(line, fromCtrlD = false) {
     const trimmed = line.trim();
@@ -2256,6 +2348,7 @@ export function createBasic({
         echoDos();
         return true;
       case "CLOSE": echoDos(); closeText(arg); return true;
+      case "EXEC": if (!arg) fail("SYNTAX"); echoDos(); execText(arg.replace(/(\s*,\s*[RSDV]\d+)+\s*$/, "").trim()); return true;
       case "RUN":
         echoDos();
         machine = null; machineWait = null;      // from machine code's COUT: on to BASIC
@@ -2580,6 +2673,7 @@ export function createBasic({
   }
 
   function reset(screenText = "") {
+    execLines = []; dosNames = null;
     stop();
     kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
@@ -2601,7 +2695,7 @@ export function createBasic({
 
   // The power switch and reset boot the System Master again: out with any disk.
   function bootHello() {
-    inserted = null; drive.eject();
+    inserted = null; drive.eject(); execLines = []; dosNames = null;
     stop();
     monitor = false;
     dialect = "fp";
@@ -2621,6 +2715,7 @@ export function createBasic({
   // a fresh machine, a cleared screen, and DOS runs the disk's greeting
   // program, HELLO. False, at the prompt, if the disk has none.
   function bootDisk() {
+    execLines = []; dosNames = null;
     stop();
     monitor = false;
     speed = 255;
@@ -2638,6 +2733,7 @@ export function createBasic({
       resetLanguageCard();
       cpu.s = 0xff; cpu.p = 0x24;
       machine = { from: "boot" };
+      inserted = null;                 // until DOS, booted, hands over (dosGreeting)
       cpu.pc = 0xc600;
       mode = "running";
       schedule();
