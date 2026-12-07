@@ -150,6 +150,20 @@ test("$F6F0, inside HCOLOR=, takes the colour from X unchecked (Math Man calls i
   assert.match(b.printed, /\n170170\n$/);
 });
 
+test("JMP ($FFFC) resets: on through $3F2 when $3F4 checks out, else a cold start", async () => {
+  const b = machine();
+  // LDA #$10; STA $3F2; LDA #3; STA $3F3; JSR SETPWRC; JMP ($FFFC) -- and at $310: LDA #'R'; JSR COUT; RTS
+  await b.load(0x300, [0xa9, 0x10, 0x8d, 0xf2, 0x03, 0xa9, 0x03, 0x8d, 0xf3, 0x03, 0x20, 0x6f, 0xfb, 0x6c, 0xfc, 0xff]);
+  await b.load(0x310, [0xa9, 0xd2, 0x20, 0xed, 0xfd, 0x60]);
+  await b.run("CALL 768");
+  assert.match(b.printed, /CALL 768\nR\n$/);
+  await b.run("10 PRINT 1");
+  await b.load(0x30a, [0xea, 0xea, 0xea]);                          // no SETPWRC: $3F4 doesn't match
+  await b.run("POKE 1012,0: CALL 768");
+  await b.run("LIST");
+  assert.doesNotMatch(b.printed.split("LIST").at(-1), /10 PRINT 1/);  // a cold start: the program is gone
+});
+
 test("HIMEM: and LOMEM: move the pointers, the colon no statement's end", async () => {
   const b = machine();
   await b.run("A = 1: HIMEM: 16384: PRINT PEEK(115) + PEEK(116) * 256; A");

@@ -1793,6 +1793,22 @@ export function createBasic({
     C600: () => { bootSlot6(); return "jump"; }, C65C: () => { readSector(); return "jump"; },
     FB2F: textMode, FB39: textMode, FB40: grMode,                           // INIT, SETTXT, SETGR
     FB6F: () => { cpu.a = ram[0x3f3] ^ 0xa5; ram[0x3f4] = cpu.a; },        // SETPWRC: the reset vector's check byte
+    // RESET, as code reaches it with JMP ($FFFC) (Montezuma's Revenge, to start
+    // the code it has put at $0000): SETNORM, INIT, the keyboard's strobe
+    // cleared and a beep, then on through SOFTEV ($3F2) if PWREDUP ($3F4) is
+    // its high byte EOR $A5 ($E000 there made $E003, as the ROM did), else the
+    // power-up boot.
+    FA62: () => {
+      cpu.p &= ~0x08;
+      ram[0x32] = 0xff; textMode(); kbd &= 0x7f; bell();
+      if ((ram[0x3f3] ^ 0xa5) !== ram[0x3f4]) {
+        if (!bootDisk()) toBasic(true);
+        return "left";
+      }
+      if (ram[0x3f2] === 0 && ram[0x3f3] === 0xe0) ram[0x3f2] = 3;
+      cpu.pc = ram[0x3f2] | (ram[0x3f3] << 8);
+      return "jump";
+    },
     FB1E: () => {                                                           // PREAD: paddle X's count in Y
       io(0xc070);                                                           // start the timers, then 11 cycles a step
       const v = Math.max(0, Math.min(255, Math.round(paddles().paddle[cpu.x & 3] ?? 0)));
