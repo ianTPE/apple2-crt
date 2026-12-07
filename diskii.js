@@ -96,7 +96,14 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
     else if (k === 10) drive2 = false;
     else if (k === 11) drive2 = true;
     else if (k === 12) q6 = false;
-    else if (k === 13) q6 = true;
+    else if (k === 13) {
+      // $C08D, while the disk turns, puts the write protect switch in the
+      // latch and starts the sequencer over (AppleWin's LoadWriteProtect, from
+      // UTAIIe 9-21): the next read waits for a nibble off the disk, not the
+      // one already there. Stickybear's RWTS does it before a data field.
+      q6 = true;
+      if (motor || cycles() < offAt + SPIN_DOWN) { latch = disk?.writeProtected ? 0xff : 0; shifter = 0; hold = 0; }
+    }
     else if (k === 14) q7 = false;
     else if (k === 15) q7 = true;
     if (k & 1) return 0;

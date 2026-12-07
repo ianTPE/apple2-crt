@@ -2173,9 +2173,11 @@ export function createBasic({
   }
   // Reading or writing a soft switch does the same; undefined if a isn't one.
   function io(a, write = false) {
-    if (a === 0xc000) return kbd;                            // -16384 keyboard
+    // -16384 keyboard: reads anywhere in $C000-$C00F give it, as on the IIe
+    // (writes there are its memory switches). Frogger reads it at $C006.
+    if (a >= 0xc000 && a <= 0xc00f && !write) return kbd;
     if (a === 0xc010) { kbd &= 0x7f; return kbd; }            // -16368 clear strobe
-    if (a === 0xc030) { clicks.push(machine ? vtime : (vtime += 0.02)); return 0; } // -16336 speaker
+    if (a >= 0xc030 && a <= 0xc03f) { clicks.push(machine ? vtime : (vtime += 0.02)); return 0; } // -16336 speaker, all 16
     if (a >= 0xc050 && a <= 0xc057) {
       const k = a - 0xc050;
       screenOp(() => setDisplay([{ graphics: true }, { graphics: false }, { mixed: false }, { mixed: true },

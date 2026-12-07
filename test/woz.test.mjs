@@ -117,6 +117,19 @@ test("the Disk II's latch shows a nibble once its top bit is in, for two bit cel
   assert.equal(drive.io(0xc0ee), 0);
 });
 
+test("$C08D while the disk turns clears the latch: the next read waits for a nibble off the disk (Stickybear's RWTS)", () => {
+  let now = 0;
+  const bits = Uint8Array.from([1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0]);
+  const drive = createDiskII({ cycles: () => now, random: () => 0.9 });
+  drive.insert({ writeProtected: false, track: () => ({ bits, length: bits.length }) });
+  drive.io(0xc0e9); drive.io(0xc0ee);
+  now = 32; assert.equal(drive.io(0xc0ec), 0xd5);      // D5 in the latch
+  drive.io(0xc0ed);                                    // write protect sense: 0, and the sequencer starts over
+  assert.equal(drive.io(0xc0ec), 0);                   // not D5 again
+  now = 60; assert.equal(drive.io(0xc0ec) & 0x80, 0);  // 7 bits of AA
+  now = 64; assert.equal(drive.io(0xc0ec), 0xaa);      // then AA
+});
+
 test("0 bits after a nibble keep it in the latch, so it can be read twice (Snack Attack's check)", () => {
   let now = 0;
   const bits = Uint8Array.from([1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]);

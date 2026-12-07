@@ -76,6 +76,18 @@ test("a speaker loop in machine code clicks at the machine's pitch", async () =>
   assert.ok(times.slice(1).every((t, k) => Math.abs(t - times[k] - ms) < 0.001), String(times[1] - times[0]));
 });
 
+test("the keyboard reads anywhere in $C000-$C00F (Frogger's $C006), the speaker clicks anywhere in $C030-$C03F", async () => {
+  const times = [];
+  const b = machine({ speaker: (c) => { times.push(...c); return 0; } });
+  b.press("A");
+  await b.run("PRINT PEEK(-16384); \" \"; PEEK(-16378); \" \"; PEEK(-16369)");
+  assert.match(b.printed, /\n193 193 193\n$/);
+  // LDA $C034; LDA $C03F; RTS
+  await b.load(0x300, [0xad, 0x34, 0xc0, 0xad, 0x3f, 0xc0, 0x60]);
+  await b.run("CALL 768");
+  assert.equal(times.length, 2);
+});
+
 test("WAIT, PLOT and HPLOT in the ROM; the ROM can't be POKEd", async () => {
   const b = machine();
   await b.run("GR");
