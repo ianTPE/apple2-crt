@@ -83,7 +83,11 @@ export function playBootAudio({ cold = true } = {}) {
 // machine's milliseconds; here they become a square wave, scheduled from a
 // base time so the pitch holds, and the BASIC waits while the sound is
 // more than 0.1 s ahead, so a program with sound runs at the old pace.
+// The BASIC hands the clicks over every 50 ms or so; the cone stays where the
+// last click left it until the next (the next batch's first buffer cuts the
+// last one's tail where it starts), and lets go 50 ms after the last click.
 let speakerBase = null, speakerNodes = [];
+let speakerLevel = -0.06, speakerLast = null, speakerLastMs = -Infinity;
 export function speakerClicks(times) {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return 0;
@@ -92,26 +96,34 @@ export function speakerClicks(times) {
   // Not allowed to play yet (no click or key so far): no sound, and no waiting.
   if (audioCtx.state !== "running") return 0;
   const now = audioCtx.currentTime, rate = audioCtx.sampleRate;
-  if (speakerBase === null || speakerBase + times[0] / 1000 < now + 0.02) speakerBase = now + 0.05 - times[0] / 1000;
+  if (speakerBase === null || speakerBase + times[0] / 1000 < now + 0.02) {
+    speakerBase = now + 0.05 - times[0] / 1000;
+    speakerLast = null;                    // fell behind: start over from here
+  }
   // A gap of over 50 ms ends a run of clicks; each run is one buffer.
   let first = 0;
   for (let k = 1; k <= times.length; k++) {
     if (k < times.length && times[k] - times[k - 1] <= 50) continue;
     const run = times.slice(first, k);
     first = k;
-    const length = Math.ceil(((run.at(-1) - run[0]) / 1000 + 0.012) * rate);
+    const start = speakerBase + run[0] / 1000;
+    if (speakerLast && run[0] - speakerLastMs <= 50) { try { speakerLast.stop(start); } catch {} }
+    // Each click moves the cone; held 50 ms past the last, then let go over 10 ms.
+    const length = Math.ceil(((run.at(-1) - run[0]) / 1000 + 0.06) * rate);
     const buffer = audioCtx.createBuffer(1, length, rate);
     const samples = buffer.getChannelData(0);
-    let level = 0.06, next = 1;
+    let next = 0;
     for (let i = 0; i < length; i++) {
       const t = run[0] + (i / rate) * 1000;
-      while (next < run.length && run[next] <= t) { level = -level; next++; }
-      samples[i] = level * Math.min(1, (length - i) / 96); // no click at the end
+      while (next < run.length && run[next] <= t) { speakerLevel = -speakerLevel; next++; }
+      const idle = t - run.at(-1);
+      samples[i] = speakerLevel * (idle > 50 ? Math.max(0, 1 - (idle - 50) / 10) : 1);
     }
     const source = audioCtx.createBufferSource();
     source.buffer = buffer;
     source.connect(audioCtx.destination);
-    source.start(speakerBase + run[0] / 1000);
+    source.start(start);
+    speakerLast = source; speakerLastMs = run.at(-1);
     source.onended = () => { speakerNodes = speakerNodes.filter((n) => n !== source); };
     speakerNodes.push(source);
   }
@@ -121,7 +133,7 @@ export function speakerClicks(times) {
 export function silenceSpeaker() {
   for (const node of speakerNodes) { try { node.stop(); } catch {} }
   speakerNodes = [];
-  speakerBase = null;
+  speakerBase = null; speakerLast = null; speakerLastMs = -Infinity; speakerLevel = -0.06;
 }
 
 // CHR$(7) / CALL -198: the Apple II speaker's ~1 kHz, 0.1 s beep.

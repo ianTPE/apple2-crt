@@ -134,5 +134,7 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
     get quarter() { return quarter; },
     // Turning: the IN USE light, lit through the second after motor off too.
     get motor() { return motor || cycles() - offAt < SPIN_DOWN; },
+    // Switched on ($C0E9), not just still turning.
+    get motorOn() { return motor; },
   };
 }

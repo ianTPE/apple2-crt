@@ -907,13 +907,15 @@ export function createBasic({
     // is 16 ms ahead of it, so drawing the page between slices costs nothing.
     // A program over 0.25 s behind (it waited for INPUT, or the tab slept)
     // starts again from now rather than racing to catch up.
-    // Fast disk: while the drive's motor turns, the machine runs ahead of the
+    // Fast disk: while the drive's motor is on, the machine runs ahead of the
     // clock, a slice at a time, as AppleWin's enhanced disk speed did. Its own
     // time goes as before (the disk's bits pass the head at the same cycles,
     // so a loader's timing holds); only the wait between slices goes, and the
     // speaker is quiet meanwhile. DOS 3.3 took some 40 s to load Montezuma's
     // Revenge, a sector a turn, with nothing on the screen.
-    const fast = pace && fastDisk && machine !== null && drive.motor;
+    // Only while the motor is switched on: in the second it turns on after,
+    // a game that has loaded may already be playing its tune.
+    const fast = pace && fastDisk && machine !== null && drive.motorOn;
     let paceUntil = Infinity;
     if (pace && !fast) {
       const now = performance.now();
