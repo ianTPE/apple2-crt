@@ -19,7 +19,7 @@ import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } fr
 import { createCpu, disassemble, opcode } from "./cpu6502.js";
 import { isWoz, readWoz, wozToDsk } from "./woz.js";
 import { createDiskII } from "./diskii.js";
-import { floatingPoint } from "./floating-point.js";
+import { floatingPoint, facBytes } from "./floating-point.js";
 
 const WIDTH = 40, SLICE = 2000;
 // The page loads this file as basic.js?v=<hash of basic.js and disk.js>
@@ -33,7 +33,7 @@ const asBasicError = (e) => (e instanceof RangeError ? new BasicError("OUT OF ME
 const fail = (message) => { throw new BasicError(message); };
 
 // --- Tokens -----------------------------------------------------------------
-const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E([+-]?\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*\$?)|(<=|>=|<>|[-+*/^=<>(),;:?#]))/y;
+const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E([+-]?\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*\$?)|(<=|>=|<>|[-+*/^=<>(),;:?#&]))/y;
 
 function tokenize(source) {
   const tokens = [];
@@ -54,6 +54,7 @@ function tokenize(source) {
       tokens.push({ type: "word", value: m[4] });
     }
     else tokens.push({ type: "op", value: m[5] === "?" ? "PRINT" : m[5], word: m[5] === "?" });
+    tokens.at(-1).end = TOKEN.lastIndex;          // where it ends in the text (the & statement's GETBYT)
   }
   return tokens;
 }
@@ -506,6 +507,21 @@ export function createBasic({
       ram[0x800] = 0;
       ram.set(bytes, 0x801);
       const end = 0x801 + bytes.length;
+      // A file saved from elsewhere (Ten Little Robots' MENU, from $6001)
+      // has that place's links in it: each is moved by as much as the first
+      // one is off, along the links themselves. A program whose first link
+      // is right is left as it is (Robotwar's HELLO, one line of BASIC with
+      // its machine code after it).
+      let first = 0x805;
+      while (first < end && ram[first] !== 0) first++;
+      const link = (a) => ram[a] | (ram[a + 1] << 8);
+      const delta = link(0x801) - (first + 1);
+      for (let at = 0x801, k = 0; delta && k < 4096 && at + 1 < end && ram[at + 1] !== 0; k++) {
+        const next = (link(at) - delta) & 0xffff;
+        put16(at, next);
+        if (next <= at) break;
+        at = next;
+      }
       put16(0x67, 0x801);
       for (const a of [0x69, 0x6b, 0x6d, 0xaf]) put16(a, end);
       put16(0x73, DOS_HIMEM); put16(0x6f, DOS_HIMEM);
@@ -1333,6 +1349,7 @@ export function createBasic({
     if (!t) return;
     // IF ... THEN 100 lands here with a bare line number.
     if (t.type === "num") { jump(t.value); return; }
+    if (t.type === "op" && t.value === "&" && dialect !== "int") { ampersand(tokens, at); return; }
     const word = (t.type === "word" || t.word) && isKeyword(t.value) ? t.value : null;
     if (word) p.i = at + 1;
     switch (word) {
@@ -1745,9 +1762,161 @@ export function createBasic({
   }
   // The end of a ROM routine: back to whoever called it.
   function returnFromRom() { const lo = cpu.pull(); cpu.pc = (((cpu.pull() << 8) | lo) + 1) & 0xffff; }
+  // --- The & statement ------------------------------------------------------------
+  // Applesoft's & runs a program's own routine through the page 3 vector at
+  // $3F5 (a JMP there): A holds the character after the &, TXTPTR ($B8) points
+  // at it in the tokenized program in RAM, and the routine reads on from there
+  // with CHRGET, GETBYT and the rest (below), then returns; the line goes on
+  // from wherever it left TXTPTR. So the program has to be the one in RAM, as
+  // a disk's LOAD or RUN puts it there (Music Games' & TY,X); in one typed in,
+  // or typed at the prompt, & is ?SYNTAX ERROR.
+  function ramLine(n) {
+    let at = word16(0x67);
+    for (let guard = 0; guard < 4096 && at >= 0x800 && at < 0xc000; guard++) {
+      const link = word16(at);
+      if (!link) return null;
+      if (word16(at + 2) === n) return at;
+      if (link <= at) return null;
+      at = link;
+    }
+    return null;
+  }
+  function ampersand(tokens, at) {
+    const { code: lines, li, si } = statementAt;
+    const line = lines[li];
+    const start = lines === programCode && line ? ramLine(line.n) : null;
+    if (start === null) fail("SYNTAX");
+    // Which of the line's &s this is (in RAM the statement's & is token $AF;
+    // one in a string, REM or DATA is the character).
+    let nth = tokens.slice(0, at).filter((t) => t.type === "op" && t.value === "&").length;
+    for (let k = 0; k < si; k++) {
+      if (!/^(REM|DATA)\b/.test(line.statements[k])) nth += (line.statements[k].replace(/"[^"]*"?/g, "").match(/&/g) ?? []).length;
+    }
+    let amp = -1, quoted = false;
+    for (let a = start + 4; a < 0xc000 && ram[a] !== 0; a++) {
+      if (ram[a] === 0x22) quoted = !quoted;
+      else if (ram[a] === 0xaf && !quoted && nth-- === 0) { amp = a; break; }
+    }
+    if (amp < 0) fail("SYNTAX");
+    setWord(0xb8, amp);
+    romChrget(true);                        // the character after it, in A
+    startMachineCode(0x3f5, "basic");
+    machine.amp = { li, n: line.n };
+  }
+  // Back from the routine: on from TXTPTR, at a ":" (the statement after it)
+  // or the line's 0 (the next line), as NEWSTT went on; anything else there is
+  // ?SYNTAX ERROR. The line is looked for again: the routine may have moved
+  // the program (Ten Little Robots' & LOMEM: moves it up to $6000).
+  function ampersandDone({ li, n }) {
+    const at = word16(0xb8), start = ramLine(n);
+    if (ram[at] === 0) { pc = { li: li + 1, si: 0 }; return; }
+    if (ram[at] !== 0x3a || start === null || at < start + 4) fail("SYNTAX");
+    let si = 0, quoted = false;
+    for (let a = start + 4; a <= at; a++) {
+      if (ram[a] === 0x22) quoted = !quoted;
+      else if (ram[a] === 0x3a && !quoted) si++;
+    }
+    pc = { li, si };
+  }
+  // CHRGET ($B1) and CHRGOT ($B7), which Applesoft copies into page zero:
+  // the character at TXTPTR, CHRGET stepping on to it first, blanks skipped;
+  // carry clear for a digit, Z set for ":" or the line's 0.
+  function romChrget(advance) {
+    let at = word16(0xb8);
+    for (;;) {
+      if (advance) setWord(0xb8, at = (at + 1) & 0xffff);
+      const c = readMemory(at);
+      if (c === 0x20) { advance = true; continue; }
+      cpu.a = c;
+      if (c >= 0x3a) setNZC((c - 0x3a) & 0xff, 1);          // CMP #':' ; BCS
+      else setNZC(c, ((c - 0x30) & 0xff) >= 0xd0 ? 1 : 0);  // SEC ; SBC #'0' ; SEC ; SBC #$D0
+      return;
+    }
+  }
+  // GETBYT ($E6F8): the expression at TXTPTR, by this BASIC's rules and
+  // variables, a number 0-255 into X; TXTPTR after it, then CHRGOT.
+  function romGetbyt() {
+    const v = expressionAtTxtptr();
+    if (typeof v !== "number") fail("TYPE MISMATCH");
+    if (v < 0 || v >= 256) fail("ILLEGAL QUANTITY");
+    cpu.x = Math.floor(v);
+    romChrget(false);
+  }
+  // The expression at TXTPTR, by this BASIC's rules and variables; TXTPTR after it.
+  function expressionAtTxtptr() {
+    const from = word16(0xb8);
+    let text = "", quoted = false;
+    const after = [];                       // each character's address after it
+    for (let a = from; a < 0xc000 && ram[a] !== 0 && (quoted || ram[a] !== 0x3a); a++) {
+      if (ram[a] === 0x22) quoted = !quoted;
+      const piece = ram[a] >= 0x80 ? ` ${APPLESOFT_TOKENS[ram[a] - 0x80] ?? ""} ` : String.fromCharCode(ram[a]);
+      for (let k = 0; k < piece.length; k++) after.push(a + 1);
+      text += piece;
+    }
+    // Only as much as reads as BASIC: what follows the expression may not.
+    let tokens = null;
+    for (let n = text.length; tokens === null; n--) {
+      try { tokens = tokenize(text.slice(0, n)); } catch (e) { if (!(e instanceof BasicError) || n <= 1) throw e; }
+    }
+    const p = parser(tokens, 0);
+    const v = p.expression();
+    setWord(0xb8, p.i ? after[tokens[p.i - 1].end - 1] : from);
+    return v;
+  }
+  // FRMNUM ($DD67): the numeric expression at TXTPTR into FAC, as GETBYT reads it.
+  function romFrmnum() {
+    const v = expressionAtTxtptr();
+    if (typeof v !== "number") fail("TYPE MISMATCH");
+    const fac = facBytes(v) ?? fail("OVERFLOW");
+    fac.forEach((b, k) => { ram[0x9d + k] = b; });
+    ram[0xac] = 0;
+    romChrget(false);
+  }
+  // GETADR ($E752): FAC to a 16-bit number in LINNUM ($50, $51), through QINT.
+  function romGetadr() {
+    if (ram[0x9d] >= 0x91) fail("ILLEGAL QUANTITY");
+    ROUTINES.get(0xebf2)();
+    cpu.a = ram[0xa0]; cpu.y = ram[0xa1];
+    ram[0x50] = cpu.y; ram[0x51] = cpu.a;
+    setNZC(cpu.y, cpu.p & 1);
+  }
+  // BLTU's copying loop, from $D3C3: (HIGHTR $96),Y to (HIGHDS $94),Y, Y bytes
+  // down to 0, then a page down, X pages in all.
+  function romBltu() {
+    let x = cpu.x, y = cpu.y;
+    const copy = () => writeMemory((word16(0x94) + y) & 0xffff, readMemory((word16(0x96) + y) & 0xffff));
+    for (;;) {
+      copy(); y = (y - 1) & 255;
+      if (y) continue;
+      copy(); ram[0x97] = (ram[0x97] - 1) & 255; ram[0x95] = (ram[0x95] - 1) & 255;
+      x = (x - 1) & 255;
+      if (!x) break;
+      y = 255;
+    }
+    cpu.a = readMemory(word16(0x96)); cpu.x = 0; cpu.y = 0; setNZC(0, cpu.p & 1);
+  }
+  // CLEARC ($D66C), CLEAR's work: no variables, strings from HIMEM, DATA from
+  // the start, the stack (FOR and GOSUB with it) back to $F8.
+  function romClear() {
+    setWord(0x6f, word16(0x73));
+    setWord(0x6b, word16(0x69)); setWord(0x6d, word16(0x69));
+    setWord(0x7d, (word16(0x67) - 1) & 0xffff);
+    ram[0x52] = 0x55; ram[0x7a] = 0; ram[0x14] = 0;
+    variables = new Map(); loops = []; calls = []; dataNext = 0;
+    const lo = cpu.pull(), hi = cpu.pull();
+    cpu.s = 0xf8; cpu.push(hi); cpu.push(lo);
+    cpu.a = 0; setNZC(0, cpu.p & 1);
+  }
+  // SYNCHR ($DEC0): the character at TXTPTR must be A, then CHRGET.
+  function romSynchr(c) {
+    cpu.a = c; cpu.y = 0;
+    if (readMemory(word16(0xb8)) !== c) fail("SYNTAX");
+    romChrget(true);
+  }
   function leaveMachineCode() {
-    const from = machine?.from;
+    const from = machine?.from, amp = machine?.amp;
     machine = null;
+    if (amp) ampersandDone(amp);
     if (from === "monitor" || from === "dos") { mode = "ready"; freshLine(); execSoon(); }
   }
   // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
@@ -1880,6 +2049,13 @@ export function createBasic({
       while (n < 255 && readMemory((at + n) & 0xffff)) { output(readMemory((at + n) & 0xffff) | 0x80); n++; }
       cpu.a = n ? readMemory((at + n - 1) & 0xffff) & 0x7f : 0; cpu.x = 0; cpu.y = n; cpu.p = (cpu.p & ~0x82) | 0x02;
     },
+    // The & statement's helpers (see ampersand): CHRGET, CHRGOT, GETBYT;
+    // SYNCHR and CHKCLS, CHKOPN, CHKCOM for ")", "(" and ","; SYNERR.
+    B1: () => romChrget(true), B7: () => romChrget(false), E6F8: romGetbyt,
+    DEC0: () => romSynchr(cpu.a), DEB8: () => romSynchr(0x29), DEBB: () => romSynchr(0x28), DEBE: () => romSynchr(0x2c),
+    DEC9: () => fail("SYNTAX"), E199: () => fail("ILLEGAL QUANTITY"),
+    // FRMNUM, GETADR, BLTU's loop and CLEAR, for Ten Little Robots' & LOMEM:.
+    DD67: romFrmnum, E752: romGetadr, D3C3: romBltu, D66C: romClear,
     // Applesoft's error handler: X is the message's offset in its table.
     D412: () => fail(Object.keys(ERROR_CODES).find((k) => ERROR_CODES[k] === cpu.x && cpu.x >= 16 || k === "NEXT WITHOUT FOR" && cpu.x === 0) ?? "SYNTAX"),
     // DRAW: the shape at (X,Y), turned A, from the last point, SCALE at $E7.
@@ -1909,6 +2085,9 @@ export function createBasic({
     // The Disk II's boot ROM in slot 6 (below): boot, and read a sector.
     C600: () => { bootSlot6(); return "jump"; }, C65C: () => { readSector(); return "jump"; },
     FB2F: textMode, FB39: textMode, FB40: grMode,                           // INIT, SETTXT, SETGR
+    // SETTXT past its $C051: the full window, the cursor to the bottom, the
+    // display left as it is (Ten Little Robots calls it under its graphics).
+    FB3C: () => { ram[32] = 0; ram[33] = WIDTH; ram[34] = 0; ram[35] = ROWS; cy = 23; cx = 0; cpu.a = 0; },
     FB6F: () => { cpu.a = ram[0x3f3] ^ 0xa5; ram[0x3f4] = cpu.a; },        // SETPWRC: the reset vector's check byte
     // RESET, as code reaches it with JMP ($FFFC) (Montezuma's Revenge, to start
     // the code it has put at $0000): SETNORM, INIT, the keyboard's strobe
@@ -2199,7 +2378,9 @@ export function createBasic({
       // there, or DOS's own JMP into $9Dxx; a program may have put its own
       // code there (Space Raiders has LDA #$0B at $3CE), and that runs.
       const ownPage3 = (at === 0x3d0 || at === 0x3d3) && ram[at] !== 0 && !(ram[at] === 0x4c && ram[at + 2] === 0x9d);
-      const routine = own || ownPage3 ? null : ROUTINES.get(at);
+      // CHRGET and CHRGOT are Applesoft's own in page zero unless a program put code there.
+      const ownZero = (at === 0xb1 || at === 0xb7) && ram[at] !== 0;
+      const routine = own || ownPage3 || ownZero ? null : ROUTINES.get(at);
       if (routine) {
         const how = routine();
         vtime += 20 / CYCLES_PER_MS;

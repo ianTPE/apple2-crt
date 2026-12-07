@@ -59,6 +59,21 @@ export function packFloat(v) {
   if (n !== m * 2 ** 32) throw new Error(`${v} isn't five bytes exactly`);
   return [e + 128, ((n >>> 24) & 0x7f) | (v < 0 ? 0x80 : 0), (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
 }
+// A number as FAC holds it ($9D-$A2): the exponent, the four mantissa bytes
+// (top bit 1), the sign byte; rounded to 32 bits of mantissa. null if it's
+// too big for Applesoft (OVERFLOW).
+export function facBytes(v) {
+  if (!Number.isFinite(v)) return null;
+  if (v === 0) return [0, 0, 0, 0, 0, 0];
+  let e = Math.floor(Math.log2(Math.abs(v))) + 1;
+  let m = Math.abs(v) / 2 ** e;
+  if (m >= 1) { m /= 2; e++; } else if (m < 0.5) { m *= 2; e--; }
+  let n = Math.round(m * 2 ** 32);
+  if (n === 2 ** 32) { n = 2 ** 31; e++; }
+  if (e + 128 > 255) return null;
+  if (e + 128 < 1) return [0, 0, 0, 0, 0, 0];
+  return [e + 128, n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255, v < 0 ? 0xff : 0];
+}
 export const ROM_NUMBERS = new Map();
 for (const [at, v] of CONSTANTS) packFloat(v).forEach((b, i) => ROM_NUMBERS.set(at + i, b));
 for (const [at, terms] of POLYNOMIALS) {

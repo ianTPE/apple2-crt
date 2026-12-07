@@ -238,6 +238,63 @@ test("BSAVE over a B file on the disk replaces it while the disk is in; HELLO is
   assert.match(text, /\]BSAVE HELLO,A\$300,L3\n\nWRITE PROTECTED\n\]BSAVE PICTURE,A\$300\n\?SYNTAX ERROR$/);
 });
 
+// & T a,b, as Music Games' & TY,X: at $300, CMP #'T' ; BNE SYNERR ; JSR CHRGET ;
+// JSR GETBYT ; STX $00 ; JSR CHKCOM ; JSR GETBYT ; STX $01 ; RTS.
+const AMP = [0xc9, 0x54, 0xd0, 0x11, 0x20, 0xb1, 0x00, 0x20, 0xf8, 0xe6, 0x86, 0x00, 0x20, 0xbe, 0xde,
+  0x20, 0xf8, 0xe6, 0x86, 0x01, 0x60, 0x4c, 0xc9, 0xde];
+test("& runs the program's routine through $3F5: CHRGET, GETBYT and CHKCOM read on in its line", async () => {
+  const disk = () => buildDisk([
+    { name: "AMP", type: "B", bytes: [0, 3, AMP.length, 0, ...AMP] },
+    { name: "PROG", type: "A", bytes: applesoftFile([
+      [10, 'POKE 1013,76:POKE 1014,0:POKE 1015,3:PRINT CHR$(4)"BLOAD AMP"'],
+      [20, 'Y=7:X=2*3:& T Y+1,X:PRINT "BACK";PEEK(0);" ";PEEK(1)'],
+      [30, "IF Y THEN & T 2,3:PRINT PEEK(0);PEEK(1)"],
+      [40, "& T 300,1"],
+    ]) },
+  ]);
+  const { text } = await drive(disk(), ["RUN PROG", "& T1,2"]);
+  assert.match(text, /BACK8 6\n23\n\?ILLEGAL QUANTITY ERROR IN 40\n/);
+  assert.match(text, /\]& T1,2\n\?SYNTAX ERROR$/);       // typed: no line in RAM for it
+});
+
+// & L n and & B, as Ten Little Robots' & LOMEM: n: L is SYNCHR, FRMNUM, GETADR
+// (n to $00, $01), then JMP CLEARC; B copies $4000-$4003 to $5000 with BLTU's loop.
+const AMP2 = [0xc9, 0x42, 0xf0, 0x18, 0xa9, 0x4c, 0x20, 0xc0, 0xde, 0x20, 0x67, 0xdd, 0x20, 0x52, 0xe7,
+  0xa5, 0x50, 0x85, 0x00, 0xa5, 0x51, 0x85, 0x01, 0x4c, 0x6c, 0xd6, 0xea, 0xea,
+  0x20, 0xb1, 0x00, 0xa9, 0x00, 0x85, 0x96, 0xa9, 0x40, 0x85, 0x97, 0xa9, 0x00, 0x85, 0x94, 0xa9, 0x50, 0x85, 0x95,
+  0xa2, 0x01, 0xa0, 0x03, 0x20, 0xc3, 0xd3, 0x60];
+test("& with FRMNUM, GETADR and CLEAR (variables gone), and BLTU's copying loop", async () => {
+  const { text } = await drive(buildDisk([
+    { name: "AMP2", type: "B", bytes: [0, 3, AMP2.length, 0, ...AMP2] },
+    { name: "PROG", type: "A", bytes: applesoftFile([
+      [10, 'POKE 1013,76:POKE 1014,0:POKE 1015,3:PRINT CHR$(4)"BLOAD AMP2"'],
+      [20, 'A=5:& L 4660:PRINT A;" ";PEEK(0);" ";PEEK(1)'],
+      [30, "FOR I=0 TO 3:POKE 16384+I,I+1:NEXT:& B:PRINT PEEK(20480);PEEK(20483)"],
+    ]) },
+  ]), ["RUN PROG"]);
+  assert.match(text, /\n0 52 18\n14$/);
+});
+
+test("a program saved from elsewhere ($6001) has its links fixed when loaded, as DOS's LOAD did", async () => {
+  const file = applesoftFile([
+    [10, 'POKE 1013,76:POKE 1014,0:POKE 1015,3:PRINT CHR$(4)"BLOAD AMP"'],
+    [20, "& T 4,5:PRINT PEEK(0);PEEK(1)"],
+  ]);
+  // Its links as they were at $6001.
+  for (let at = 2; file[at] | file[at + 1]; ) {
+    const next = (file[at] | (file[at + 1] << 8)) - 0x801 + 2;
+    const link = next - 2 + 0x6001;
+    file[at] = link & 255; file[at + 1] = link >> 8;
+    at = next;
+  }
+  const { text } = await drive(buildDisk([
+    { name: "AMP", type: "B", bytes: [0, 3, AMP.length, 0, ...AMP] },
+    { name: "PROG", type: "A", bytes: file },
+  ]), ["RUN PROG", "PRINT PEEK(2049) + PEEK(2050) * 256"]);
+  assert.match(text, /\n45\n/);
+  assert.match(text, /\]PRINT PEEK\(2049\) \+ PEEK\(2050\) \* 256\n20\d\d$/);
+});
+
 test("BLOAD at $D000 goes to the language card when it takes writes, and nowhere when it doesn't", async () => {
   const { text } = await drive(codeDisk(), [
     // two reads of $C083: read and write the card's RAM, bank 2
