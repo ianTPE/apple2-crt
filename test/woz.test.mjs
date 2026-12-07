@@ -16,7 +16,7 @@ const NIBBLES = `96 97 9a 9b 9d 9e 9f a6 a7 ab ac ad ae af b2 b3 b4 b5 b6 b7 b9 
 // then the data field: 86 nibbles of the bytes' low two bits (swapped, three
 // bytes to a nibble), 256 of their top six, each XORed with the one before,
 // and a checksum.
-function sectorNibbles(track, sector, data, volume = 254) {
+function sectorNibbles(track, sector, data, volume = 254, epilogue = [0xde, 0xaa, 0xeb]) {
   const sync = (n) => Array(n).fill("sync");
   const fourAndFour = (v) => [(v >> 1) | 0xaa, v | 0xaa];
   const low = (v) => ((v & 1) << 1) | ((v >> 1) & 1);
@@ -28,7 +28,7 @@ function sectorNibbles(track, sector, data, volume = 254) {
   for (const v of values) { field.push(NIBBLES[v ^ last]); last = v; }
   field.push(NIBBLES[last]);
   return [...sync(12), 0xd5, 0xaa, 0x96, ...fourAndFour(volume), ...fourAndFour(track), ...fourAndFour(sector),
-    ...fourAndFour(volume ^ track ^ sector), 0xde, 0xaa, 0xeb, ...sync(6), 0xd5, 0xaa, 0xad, ...field, 0xde, 0xaa, 0xeb];
+    ...fourAndFour(volume ^ track ^ sector), 0xde, 0xaa, 0xeb, ...sync(6), 0xd5, 0xaa, 0xad, ...field, ...epilogue];
 }
 // The bits: each nibble's 8, a sync byte's FF and two 0s.
 function trackBits(nibbles) {
@@ -41,9 +41,9 @@ function trackBits(nibbles) {
   return bits;
 }
 // A WOZ2 file: INFO, TMAP (track 0 under quarter tracks 0 and 1), TRKS.
-function buildWoz(sectors) {
+function buildWoz(sectors, epilogue) {
   let nibbles = [];
-  for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(0, s, sectors[s] ?? new Uint8Array(256)));
+  for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(0, s, sectors[s] ?? new Uint8Array(256), 254, epilogue));
   const bits = trackBits(nibbles.concat(Array(40).fill("sync")));
   const trackBytes = new Uint8Array(Math.ceil(bits.length / 512 / 8) * 512);
   bits.forEach((b, i) => { if (b) trackBytes[i >> 3] |= 0x80 >> (i & 7); });
@@ -149,4 +149,17 @@ test("RESET boots a WOZ disk: the slot's ROM reads its sectors to $800 and runs 
   assert.equal(shown.slice(0, 3), "HZI");
   b.eject();
   assert.equal(b.bootDisk(), false);                   // the drive is empty again
+});
+
+test("the boot ROM takes a sector on its checksum, without the $DE $AA after it (as Math Man's has $FF $FF)", async () => {
+  const b = createBasic();
+  b.insertDisk(buildWoz([BOOT, SECOND], [0xff, 0xff, 0xeb]), "odd.woz");
+  b.bootDisk();
+  const until = Date.now() + 5000;
+  const shown = () => b.screen().text || b.screen().row;
+  while (Date.now() < until && !shown().startsWith("HZI")) await new Promise((r) => setTimeout(r, 5));
+  const seen = shown();
+  b.interrupt();
+  assert.equal(seen.slice(0, 3), "HZI");
+  b.eject();
 });

@@ -1764,6 +1764,13 @@ export function createBasic({
     // The Disk II's boot ROM in slot 6 (below): boot, and read a sector.
     C600: () => { bootSlot6(); return "jump"; }, C65C: () => { readSector(); return "jump"; },
     FB2F: textMode, FB39: textMode, FB40: grMode,                           // INIT, SETTXT, SETGR
+    FB6F: () => { cpu.a = ram[0x3f3] ^ 0xa5; ram[0x3f4] = cpu.a; },        // SETPWRC: the reset vector's check byte
+    FB1E: () => {                                                           // PREAD: paddle X's count in Y
+      io(0xc070);                                                           // start the timers, then 11 cycles a step
+      const v = Math.max(0, Math.min(255, Math.round(paddles().paddle[cpu.x & 3] ?? 0)));
+      cpu.y = v; cpu.a = v === 255 ? 0x80 : 0;
+      vtime += (12 + 11 * v) / CYCLES_PER_MS;
+    },
     FF3A: bell, FBDD: bell,                                                 // BELL, BELL1
     FCA8: () => {                                                           // WAIT: A decides how long
       const a = cpu.a || 256;
@@ -1811,8 +1818,8 @@ export function createBasic({
   // $2D6 + nibble), puts the slot times 16 in $2B and X, starts the motor,
   // brings the head to track 0, and reads track 0, sector 0 to $800. $C65C
   // reads sector $3D of track $41 into ($26): the 86 nibbles of 2-bit pieces
-  // into $355 down to $300, the 256 others into the buffer, a checksum and the
-  // $DE that follows, then puts the pieces back on. Then, as the ROM's end
+  // into $355 down to $300, the 256 others into the buffer and a checksum (not
+  // the $DE $AA after it), then puts the pieces back on. Then, as the ROM's end
   // did, it adds one to $27 and to $3D, reads again while $3D is below the
   // byte at $800, and jumps to $801.
   // The bytes at $C601-$C607 and $C6FF are the ones that told ProDOS this
@@ -1854,7 +1861,9 @@ export function createBasic({
       for (let i = 0x55; i >= 0; i--) { x ^= ram[0x2d6 + next()]; ram[0x300 + i] = x; }
       const buffer = ram[0x26] | (ram[0x27] << 8);
       for (let i = 0; i < 256; i++) { x ^= ram[0x2d6 + next()]; writeMemory((buffer + i) & 0xffff, x); }
-      if ((x ^ ram[0x2d6 + next()]) !== 0 || next() !== 0xde) continue;
+      // The checksum, and nothing after it: the ROM never looked for the
+      // $DE $AA that DOS ended a sector with (Math Man's has $FF $FF there).
+      if ((x ^ ram[0x2d6 + next()]) !== 0) continue;
       for (let i = 0, k = 0x56; i < 256; i++) {
         if (--k < 0) k = 0x55;
         const at = (buffer + i) & 0xffff;

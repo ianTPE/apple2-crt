@@ -189,3 +189,18 @@ test("SETGR and HGR from code set the text window to rows 20-24 too", async () =
     assert.match(b.printed, /\n20 24\n$/, at.toString(16));
   }
 });
+
+test("SETPWRC from code makes $3F4 the reset vector's check byte, $3F3 EOR $A5", async () => {
+  const b = machine();
+  await b.load(0x300, [0x20, 0x6f, 0xfb, 0x60]);                     // JSR SETPWRC; RTS
+  await b.run('POKE 1011,3: POKE 1012,0: CALL 768: PRINT PEEK(1012)');
+  assert.match(b.printed, /\n166\n$/);
+});
+
+test("PREAD from code gives the paddle's count in Y", async () => {
+  const b = machine({ paddles: () => ({ paddle: [100, 300, 0, 0], buttons: [false, false, false] }) });
+  // LDX #0; JSR PREAD; STY $320; LDX #1; JSR PREAD; STY $321; RTS
+  await b.load(0x300, [0xa2, 0, 0x20, 0x1e, 0xfb, 0x8c, 0x20, 3, 0xa2, 1, 0x20, 0x1e, 0xfb, 0x8c, 0x21, 3, 0x60]);
+  await b.run('CALL 768: PRINT PEEK(800); " "; PEEK(801)');
+  assert.match(b.printed, /\n100 255\n$/);
+});
