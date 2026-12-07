@@ -228,6 +228,17 @@ test("BLOAD puts a B file's bytes where it says, or at ,A for ,L bytes", async (
   assert.match(text, /\]BLOAD HELLO\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BLOAD PICTURE,X1\n\?SYNTAX ERROR\n\]BSAVE PICTURE,A\$2000,L4\n\nWRITE PROTECTED$/);
 });
 
+test("BLOAD at $D000 goes to the language card when it takes writes, and nowhere when it doesn't", async () => {
+  const { text } = await drive(codeDisk(), [
+    // two reads of $C083: read and write the card's RAM, bank 2
+    "X = PEEK(-16253) + PEEK(-16253)", "BLOAD PICTURE,A$D000", "PRINT PEEK(53248); PEEK(53251)",
+    // $C08A: read ROM, writes off
+    "X = PEEK(-16246)", "BLOAD PICTURE,A$D100", "X = PEEK(-16253) + PEEK(-16253)", "PRINT PEEK(53504)",
+  ]);
+  assert.match(text, /\]PRINT PEEK\(53248\); PEEK\(53251\)\n14\n/);
+  assert.match(text, /\]PRINT PEEK\(53504\)\n0$/);
+});
+
 test("BRUN runs the code it loads: typed, back to the prompt; from a program, on with the program", async () => {
   const typed = await drive(codeDisk(), ["BRUN CODE", "PRINT 7"]);
   assert.match(typed.text, /\]BRUN CODE\nHI\n\]PRINT 7\n7$/);

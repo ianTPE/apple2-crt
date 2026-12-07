@@ -629,8 +629,11 @@ export function createBasic({
     const length = Math.min(given.L ?? (data[2] | (data[3] << 8)), Math.max(0, data.length - 4), 0x10000 - at);
     for (let k = 0; k < length; k++) {
       const a = at + k, v = data[4 + k];
-      if (a >= 0xc000) break;                                // I/O and ROM: not RAM
-      if (a === 36 || a === 37) writeMemory(a, v); else ram[a] = v;
+      // $D000 up goes where the language card's switches send a write, as
+      // DOS's own copy loop did (Xevious BLOADs XEV/S at $D000); I/O stops it.
+      if (a >= 0xd000) writeMemory(a, v);
+      else if (a >= 0xc000) break;
+      else if (a === 36 || a === 37) writeMemory(a, v); else ram[a] = v;
     }
     gfxVersion++;
     // DOS kept the last BLOAD's length at $AA60 and address at $AA72.
