@@ -164,6 +164,30 @@ test("JMP ($FFFC) resets: on through $3F2 when $3F4 checks out, else a cold star
   assert.doesNotMatch(b.printed.split("LIST").at(-1), /10 PRINT 1/);  // a cold start: the program is gone
 });
 
+test("SCRN ($F871) sets the flags as the ROM's ending did (Snake Byte branches on them)", async () => {
+  const b = machine();
+  // COLOR=0 at 5,5; LDY #5; LDA #5; LDX #1 (Z clear); JSR SCRN; BEQ +2; LDX #9; STX $300 ... then RTS
+  await b.load(0x310, [0xa0, 0x05, 0xa9, 0x05, 0xa2, 0x01, 0x20, 0x71, 0xf8, 0xf0, 0x02, 0xa2, 0x09, 0x8e, 0x00, 0x03, 0x60]);
+  await b.run("GR: COLOR=0: PLOT 5,5: CALL 784: PRINT PEEK(768)");
+  assert.match(b.printed, /\n1\n$/);
+});
+
+test("CR, LF and $FC68 move the cursor as the Monitor's did", async () => {
+  const b = machine();
+  // VTAB 3: HTAB 9; JSR $FC66 (LF: column stays); LDA #'A'; JSR COUT; JSR $FC62 (CR); LDA #'B'; JSR COUT
+  await b.load(0x300, [0x20, 0x66, 0xfc, 0xa9, 0xc1, 0x20, 0xed, 0xfd, 0x20, 0x62, 0xfc, 0xa9, 0xc2, 0x20, 0xed, 0xfd, 0x60]);
+  await b.run("HOME: VTAB 3: HTAB 9: CALL 768");
+  const rows = b.screen().text.split("\n");
+  assert.equal(rows[3], "        A");
+  assert.equal(rows[4].trimEnd(), "B");
+});
+
+test("slot 6's ROM adds up past 255, as Apple Pascal looks for a card", async () => {
+  const b = machine();
+  await b.run("S = 0: FOR I = 0 TO 255: S = S + PEEK(50688 + I): NEXT: PRINT S > 255; PEEK(50689); PEEK(50943)");
+  assert.match(b.printed, /\n1320\n$/);
+});
+
 test("$3D0 is DOS's way back only while page 3 holds no other code there (Space Raiders puts its own)", async () => {
   const b = machine();
   await b.load(0x3d0, [0xa9, 0xd1, 0x20, 0xed, 0xfd, 0x60]);      // at $3D0: LDA #'Q'; JSR COUT; RTS

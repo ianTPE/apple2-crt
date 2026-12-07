@@ -268,6 +268,19 @@ export function createBasic({
     cy--;
     scrollWindow();
   }
+  // The Monitor's CH and CV as its own code had them: the cursor, or a booted
+  // disk's RAM there, the cursor following it.
+  function setCh(v) {
+    if (machine?.from === "boot") ram[0x24] = v;
+    cx = Math.min(v, WIDTH - 1);
+  }
+  function monitorLF(v) {
+    const bottom = Math.min(ram[35] || ROWS, ROWS);
+    if (v >= bottom) { v = bottom - 1; scrollWindow(); }
+    if (machine?.from === "boot") { ram[0x25] = v; cx = Math.min(ram[0x24], WIDTH - 1); }
+    cy = v;
+    setBase(cy);
+  }
   function lineFeed() {
     cx = 0;
     lineDown();
@@ -1793,6 +1806,14 @@ export function createBasic({
     F948: () => { write("   ", coutAttr()); cpu.x = 0; cpu.a = 0xa0; },  // PRBLNK: 3 blanks
     F94A: () => { write(" ".repeat(cpu.x || 256), coutAttr()); cpu.x = 0; cpu.a = 0xa0; }, // PRBL2: X blanks
     FC58: () => { clearScreen(); clear(); }, FC42: clearToEnd, FC9C: clearToEol, // HOME, CLREOP, CLREOL
+    // CR ($FC62: CH = 0, then LF), LF ($FC66: CV + 1, then $FC68) and $FC68:
+    // CV below WNDBTM is VTAB'd to, else CV goes back a row and the window
+    // scrolls. CH and CV are read as the program left them (plain RAM to a
+    // booted disk's own code: Snake Byte's prints call $FC68).
+    FC62: () => { setCh(0); monitorLF(readMemory(37) + 1); },
+    FC66: () => monitorLF(readMemory(37) + 1),
+    FC68: () => monitorLF(readMemory(37)),
+    F818: () => {},                                                         // PLOT1's RTS (Conan calls it)
     FC22: () => setBase(cy), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); setBase(cy); }, // VTAB, TABV
     FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
     FE80: () => { ram[0x32] = 0x3f; }, FE84: () => { ram[0x32] = 0xff; },   // SETINV, SETNORM
@@ -1855,8 +1876,9 @@ export function createBasic({
       cpu.y = 0;
     },
     F871: () => {                                                           // SCRN: the colour in A
-      const a = textRow((cpu.a >> 1) % ROWS) + (cpu.y % 40);
-      cpu.a = cpu.a & 1 ? ram[a] >> 4 : ram[a] & 15;
+      const a = textRow((cpu.a >> 1) % ROWS) + (cpu.y % 40), odd = cpu.a & 1;
+      cpu.a = ram[a];
+      if (odd) ROUTINES.get(0xf87b)(); else { setNZC(cpu.a, 0); ROUTINES.get(0xf87f)(); } // LSR x4, or AND #$0F, with their flags
     },
     // Applesoft: hi-res graphics, HCOLOR='s byte at $E4, the page at $E6
     F3E2: () => { setHpage(1); hgrMode(1); }, F3D8: () => { setHpage(2); hgrMode(2); }, // HGR, HGR2
@@ -1903,8 +1925,11 @@ export function createBasic({
   // did, it adds one to $27 and to $3D, reads again while $3D is below the
   // byte at $800, and jumps to $801.
   // The bytes at $C601-$C607 and $C6FF are the ones that told ProDOS this
-  // was a 16-sector Disk II.
-  const SLOT6_ID = { 0x01: 0x20, 0x03: 0x00, 0x05: 0x03, 0x07: 0x3c, 0xff: 0x00 };
+  // was a 16-sector Disk II; $C600-$C607 is the ROM's first instructions,
+  // LDX #$20, LDY #$00, LDX #$03, STX $3C. Apple Pascal also adds up the 256
+  // bytes and takes a sum under 256 for an empty slot (Apple Stellar
+  // Invaders); the opcodes put this one over.
+  const SLOT6_ID = { 0x00: 0xa2, 0x01: 0x20, 0x02: 0xa0, 0x03: 0x00, 0x04: 0xa2, 0x05: 0x03, 0x06: 0x86, 0x07: 0x3c, 0xff: 0x00 };
   const DISK_NIBBLES = [];       // the 64 nibbles: a top bit, no two 0s in a row
   for (let v = 0x96; v < 0x100; v++) {   // but once, two 1s together below it
     const b = v.toString(2);
