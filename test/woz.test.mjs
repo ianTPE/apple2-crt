@@ -42,12 +42,13 @@ function trackBits(nibbles) {
   return bits;
 }
 // A WOZ2 file: INFO, TMAP (track 0 under quarter tracks 0 and 1, any more
-// tracks under their whole tracks' quarter), TRKS. more: { track: sectors }.
+// tracks under their whole tracks' quarter), TRKS. more: { track: sectors },
+// or { track: { nibbles } } for a track given as its nibbles.
 function buildWoz(sectors, epilogue, bare, more = {}) {
   const all = [[0, sectors], ...Object.entries(more).map(([t, s]) => [Number(t), s])];
   const tracks = all.map(([t, list]) => {
-    let nibbles = [];
-    for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(t, s, list[s] ?? new Uint8Array(256), 254, epilogue, bare));
+    let nibbles = list.nibbles ?? [];
+    if (!list.nibbles) for (let s = 0; s < 16; s++) nibbles = nibbles.concat(sectorNibbles(t, s, list[s] ?? new Uint8Array(256), 254, epilogue, bare));
     const bits = trackBits(nibbles.concat(Array(40).fill("sync")));
     const bytes = new Uint8Array(Math.ceil(bits.length / 512 / 8) * 512);
     bits.forEach((b, i) => { if (b) bytes[i >> 3] |= 0x80 >> (i & 7); });
@@ -271,6 +272,72 @@ function dosBoot(command, name, names = DOS_NAMES) {
   bytes[0] = count; bytes.set(code, 1);
   return Array.from({ length: count }, (_, k) => bytes.subarray(k * 256, k * 256 + 256));
 }
+// 13 sectors: 5-and-3, the inverse of woz.js's reading, written out from
+// the layout (DOS 3.2's): the 32 nibbles, then a sector's 411.
+const FIVE_NIBBLES = [];
+for (let v = 0x80; v <= 0xff; v++) if (v !== 0xaa && v !== 0xd5 && !v.toString(2).includes("00")) FIVE_NIBBLES.push(v);
+function sector53(data) {
+  const values = new Uint8Array(410);
+  for (let i = 0; i < 51; i++) {
+    const low = [0, 1, 2, 3, 4].map((k) => data[i * 5 + k] & 7);
+    for (let k = 0; k < 5; k++) values[154 + (50 - i) + k * 51] = data[i * 5 + k] >> 3;
+    const bit = (v, b) => (v >> b) & 1;
+    values[103 + i] = (low[0] << 2) | (bit(low[3], 2) << 1) | bit(low[4], 2);
+    values[52 + i] = (low[1] << 2) | (bit(low[3], 1) << 1) | bit(low[4], 1);
+    values[1 + i] = (low[2] << 2) | (bit(low[3], 0) << 1) | bit(low[4], 0);
+  }
+  values[0] = data[255] & 7; values[409] = data[255] >> 3;
+  const field = [];
+  let last = 0;
+  for (const v of values) { field.push(FIVE_NIBBLES[v ^ last]); last = v; }
+  field.push(FIVE_NIBBLES[last]);
+  return field;
+}
+// A 13-sector track: { number: data } under $D5 $AA $B5 address fields.
+function track53(track, sectors, volume = 254) {
+  const fourAndFour = (v) => [(v >> 1) | 0xaa, v | 0xaa];
+  let nibbles = [];
+  for (const [n, data] of Object.entries(sectors)) {
+    nibbles = nibbles.concat(Array(12).fill("sync"), 0xd5, 0xaa, 0xb5, ...fourAndFour(volume), ...fourAndFour(track),
+      ...fourAndFour(Number(n)), ...fourAndFour(volume ^ track ^ Number(n)), 0xde, 0xaa, 0xeb, Array(6).fill("sync"),
+      0xd5, 0xaa, 0xad, ...sector53(data), 0xde, 0xaa, 0xeb);
+  }
+  return { nibbles: nibbles.concat(Array(40).fill("sync")) };
+}
+// A DOS 3.2 disk's tracks 17 and 18: the VTOC (13 sectors), a catalog in
+// sector 12 of HELLO (10 PRINT "HI"), its track/sector list at 18/0, its
+// program at 18/1, and every byte value at 18/5. scale: what the sector
+// numbers on the disk are, times the logical one, from track 3 (Robotwar: 2).
+const EVERY = new Uint8Array(256).map((_, i) => (i * 7 + 3) & 255);
+function dos32Tracks(scale = 1) {
+  const t17 = {}, t18 = {};
+  for (let s = 0; s < 13; s++) { t17[s] = new Uint8Array(256); t18[s] = new Uint8Array(256); }
+  t17[0].set([0x02, 17, 12, 2], 0); t17[0][6] = 254; t17[0][0x27] = 122; t17[0][0x34] = 35; t17[0][0x35] = 13; t17[0][0x37] = 1;
+  t17[12].set([18, 0, 0x02], 0x0b);
+  for (let k = 0; k < 30; k++) t17[12][0x0b + 3 + k] = ("HELLO".charCodeAt(k) || 32) | 0x80;
+  t17[12][0x0b + 33] = 2;
+  t18[0].set([18, 1], 0x0c);
+  t18[1].set([12, 0, 0x0b, 0x08, 10, 0, 0xba, 0x22, 0x48, 0x49, 0x22, 0, 0, 0]);
+  t18[5] = EVERY;
+  const label = (list) => Object.fromEntries(Object.entries(list).map(([s, d]) => [Number(s) * scale, d]));
+  return { 17: track53(17, label(t17)), 18: track53(18, label(t18)) };
+}
+// DOS 3.2.1 in RAM as dosGreeting reads it: $9E0D LDA $9E33,X and $9E22 JMP
+// $A476 (its RUN), the name at $A9B8, page 3's image at $9E33, MAXFILES at
+// $A9F4, the buffer builder at $A730, the command names at $A7E0.
+function dos32Boot(name) {
+  const stores = [[0x9e0d, 0xbd], [0x9e0e, 0x33], [0x9e0f, 0x9e], [0x9e22, 0x4c], [0x9e23, 0x76], [0x9e24, 0xa4],
+    [0x9e33, 0x4c], [0x9e34, 0x11], [0x9e35, 0x22], [0xa9f4, 3]];
+  BUILD_BUFFERS.forEach((v, k) => stores.push([0xa730 + k, v]));
+  for (let k = 0; k < 30; k++) stores.push([0xa9b8 + k, (name.charCodeAt(k) || 32) | 0x80]);
+  let at = 0xa7e0;
+  for (const n of DOS_NAMES) [...n].forEach((c, k) => stores.push([at++, c.charCodeAt(0) | (k === n.length - 1 ? 0x80 : 0)]));
+  const code = stores.flatMap(([a, v]) => [0xa9, v, 0x8d, a & 0xff, a >> 8]).concat([0x4c, 0x00, 0xe0]);
+  const count = Math.ceil((code.length + 1) / 256);
+  const bytes = new Uint8Array(count * 256);
+  bytes[0] = count; bytes.set(code, 1);
+  return Array.from({ length: count }, (_, k) => bytes.subarray(k * 256, k * 256 + 256));
+}
 async function bootUntil(b, done) {
   const until = Date.now() + 10000;
   while (Date.now() < until && !done()) await new Promise((r) => setTimeout(r, 5));
@@ -283,6 +350,31 @@ test("wozToDsk reads a WOZ's standard sectors back into DOS's order", () => {
   const disk = readDisk(dsk.bytes);
   assert.deepEqual(disk.files.map((f) => f.type + f.name), ["AHELLO", "TEXEC"]);
   assert.deepEqual([...disk.files[0].data().subarray(0, 4)], [12, 0, 0x0b, 0x08]);
+});
+
+test("wozToDsk reads a 13-sector disk (5-and-3) as one, every byte value through, its sector numbers doubled too (Robotwar)", () => {
+  assert.equal(FIVE_NIBBLES.length, 32);
+  for (const scale of [1, 2]) {
+    const dsk = wozToDsk(readWoz(buildWoz(dos32Boot("HELLO"), undefined, false, dos32Tracks(scale))));
+    assert.equal(dsk.bytes.length, 35 * 13 * 256);
+    assert.deepEqual([...dsk.bytes.subarray((18 * 13 + 5) * 256, (18 * 13 + 6) * 256)], [...EVERY]);
+    const disk = readDisk(dsk.bytes);
+    assert.deepEqual(disk.files.map((f) => f.type + f.name), ["AHELLO"]);
+    assert.deepEqual([...disk.files[0].data().subarray(0, 4)], [12, 0, 0x0b, 0x08]);
+  }
+});
+
+test("DOS 3.2.1 booted from a WOZ: its greeting runs here, from its own layout in RAM", async () => {
+  const b = createBasic();
+  b.insertDisk(buildWoz(dos32Boot("HELLO"), undefined, false, dos32Tracks()), "dos32.woz");
+  b.bootDisk();
+  const shown = await bootUntil(b, () => b.mode === "ready" && /HI/.test(b.screen().text));
+  assert.match(shown, /^HI$/m);
+  b.submit('PRINT PEEK(976)" "PEEK(977)" "PEEK(40179)" "PEEK(43418)');
+  assert.match(b.screen().text, /^76 17 90 3$/m);       // page 3 from $9E33; $A730 built the buffers; MAXFILES at $A99A
+  b.submit("CATALOG");
+  assert.match(b.screen().text, / A 002 HELLO$/m);
+  b.eject();
 });
 
 test("DOS booted from a WOZ starts Applesoft at $E000: its greeting runs here, with its page 3 vectors and file buffers", async () => {

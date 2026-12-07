@@ -2015,11 +2015,20 @@ export function createBasic({
   // as INIT left them in its RAM - $9E42, twice the command's number in DOS's
   // table (RUN, BRUN or EXEC), and the 30 characters at $AA75. False, and the
   // jump goes on to nowhere, if the disk's DOS isn't one to read like that.
+  // DOS 3.2.1 (13 sectors, Robotwar) keeps its own layout: with $A9A2 zero it
+  // RUNs the name at $A9B8 (its code at $9E16-$9E22 checks that, then JMP
+  // $A476), copies 40 bytes of page 3 from $9E33 ($9E0D: LDA $9E33,X), takes
+  // MAXFILES from $A9F4 to $A99A, builds its buffers at $A730, and has its
+  // command names at $A7E0, as AppleWin ran it.
   function dosGreeting() {
-    const verb = DOS_COMMANDS[ram[0x9e42] >> 1];
+    const dos32 = ram[0x9e22] === 0x4c && word16(0x9e23) === 0xa476 &&
+      ram[0x9e0d] === 0xbd && word16(0x9e0e) === 0x9e33;
+    if (dos32 && ram[0xa9a2] !== 0) return false;
+    const verb = dos32 ? "RUN" : DOS_COMMANDS[ram[0x9e42] >> 1];
     const type = { RUN: "A", BRUN: "B", EXEC: "T" }[verb];
-    if ((ram[0x9e42] & 1) || !type) return false;
-    const name = Array.from(ram.subarray(0xaa75, 0xaa93), (c) => String.fromCharCode(c & 0x7f)).join("").replace(/ +$/, "");
+    if ((!dos32 && (ram[0x9e42] & 1)) || !type) return false;
+    const fileName = dos32 ? 0xa9b8 : 0xaa75;
+    const name = Array.from(ram.subarray(fileName, fileName + 30), (c) => String.fromCharCode(c & 0x7f)).join("").replace(/ +$/, "");
     let disk;
     try { disk = readDisk(wozToDsk(drive.disk).bytes); } catch { return false; }
     const file = disk.files.find((f) => f.name === name);
@@ -2028,10 +2037,15 @@ export function createBasic({
     // What DOS does when Applesoft first asks for a line: its vectors on page
     // 3 from the image at $9E51, RESET to its warm start, $9DBF, and its file
     // buffers (below).
-    ram.copyWithin(0x3d0, 0x9e51, 0x9e81);
-    ram[0x3f2] = 0xbf; ram[0x3f3] = 0x9d; ram[0x3f4] = 0x9d ^ 0xa5;
+    if (dos32) {
+      ram.copyWithin(0x3d0, 0x9e33, 0x9e5b);
+      ram[0xa99a] = ram[0xa9f4];
+    } else {
+      ram.copyWithin(0x3d0, 0x9e51, 0x9e81);
+      ram[0x3f2] = 0xbf; ram[0x3f3] = 0x9d; ram[0x3f4] = 0x9d ^ 0xa5;
+    }
     const names = [];
-    for (let a = 0xa884, name = ""; a < 0xa984 && names.length < DOS_COMMANDS.length; a++) {
+    for (let a = dos32 ? 0xa7e0 : 0xa884, name = ""; a < 0xa984 && names.length < DOS_COMMANDS.length; a++) {
       name += String.fromCharCode(ram[a] & 0x7f);
       if (ram[a] & 0x80) { names.push(name); name = ""; }
     }
@@ -2042,9 +2056,10 @@ export function createBasic({
     // pointers where the file manager looks. Montezuma's Revenge opens PBGAME
     // through DOS and needs them. Run as a subroutine, back to GREETING_TRAP.
     const build = [0x38, 0xad, 0x00, 0x9d, 0x85, 0x40];
-    if (build.every((v, k) => ram[0xa7d4 + k] === v)) {
+    const builder = dos32 ? 0xa730 : 0xa7d4;
+    if (build.every((v, k) => ram[builder + k] === v)) {
       cpu.push((GREETING_TRAP - 1) >> 8); cpu.push((GREETING_TRAP - 1) & 0xff);
-      cpu.pc = 0xa7d4;
+      cpu.pc = builder;
     } else runGreeting();
     return true;
   }

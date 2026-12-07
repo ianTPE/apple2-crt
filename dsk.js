@@ -30,15 +30,17 @@ export class DiskError extends Error {}
 // (track 0, sector 0) reads as zeros.
 export function readDisk(bytes, { prodosOrder = false } = {}) {
   if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes);
-  if (bytes.length !== DISK_BYTES) throw new DiskError("NOT A 140K DOS 3.3 DISK IMAGE");
+  const spt = bytes.length === 35*13*256 ? 13 : 16;
+  if (bytes.length !== 35*spt*256) throw new DiskError("NOT A 140K DOS 3.3 DISK IMAGE");
   const sectorAt = (order) => (t, s) => {
-    if (t > 34 || s > 15) throw new DiskError("DAMAGED DISK");
-    const at = (t * 16 + order(s)) * 256;
+    if (t > 34 || s >= spt) throw new DiskError("DAMAGED DISK");
+    const at = (t * spt + order(s)) * 256;
     return bytes.subarray(at, at + 256);
   };
-  const looksLikeVtoc = (v) => v[0x27] === 122 && v[0x35] === 16 && v[0x34] > 0 && v[0x34] <= 50 && v[1] <= 34 && v[2] <= 15;
-  const sector = sectorAt(prodosOrder ? (s) => PRODOS_ORDER[s] : (s) => s);
+  const looksLikeVtoc = (v) => v[0x27] === 122 && v[0x35] === spt && v[0x34] > 0 && v[0x34] <= 50 && v[1] <= 34 && v[2] < spt;
+  const sector = sectorAt(prodosOrder && spt === 16 ? (s) => PRODOS_ORDER[s] : (s) => s);
   if (!looksLikeVtoc(sector(17, 0))) {
+    if (spt === 13) throw new DiskError("NOT A DOS 3.2 DISK");
     // Not DOS 3.3: a ProDOS disk, in either sector order, its files shown as DOS's.
     for (const order of prodosOrder ? [true, false] : [false, true]) {
       const disk = readProdos(bytes, order);
