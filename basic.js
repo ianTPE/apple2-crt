@@ -282,16 +282,20 @@ export function createBasic({
     cy--;
     scrollWindow();
   }
+  // A booted disk's own code, run from its boot or by its DOS's greeting
+  // BRUN, has plain RAM at CH and CV ($24, $25): Lode Runner keeps a JMP at
+  // $23-$25, and Jungle Hunt's title tune counts its notes' length in $25.
+  const diskOwnsRam = () => machine?.from === "boot" || machine?.disk === true;
   // The Monitor's CH and CV as its own code had them: the cursor, or a booted
   // disk's RAM there, the cursor following it.
   function setCh(v) {
-    if (machine?.from === "boot") ram[0x24] = v;
+    if (diskOwnsRam()) ram[0x24] = v;
     cx = Math.min(v, WIDTH - 1);
   }
   function monitorLF(v) {
     const bottom = Math.min(ram[35] || ROWS, ROWS);
     if (v >= bottom) { v = bottom - 1; scrollWindow(); }
-    if (machine?.from === "boot") { ram[0x25] = v; cx = Math.min(ram[0x24], WIDTH - 1); }
+    if (diskOwnsRam()) { ram[0x25] = v; cx = Math.min(ram[0x24], WIDTH - 1); }
     cy = v;
     setBase(cy);
   }
@@ -2138,7 +2142,8 @@ export function createBasic({
     screenOp(() => { cx = Math.min(ram[36], WIDTH - 1); cy = Math.min(ram[37], ROWS - 1); });
     machine = null; machineWait = null;
     if (verb === "RUN") { loadInserted(name); start(); }
-    else if (verb === "BRUN") startMachineCode(bload(name), "dos");
+    // A booted disk's own program, though DOS ran it: CH and CV are its RAM.
+    else if (verb === "BRUN") { startMachineCode(bload(name), "dos"); machine.disk = true; }
     else { mode = "ready"; execText(name); }
   }
 
@@ -2276,7 +2281,7 @@ export function createBasic({
     if (v !== undefined) return v;
     // CH and CV are the cursor, but only to the ROM and BASIC: a booted
     // disk's own program (Lode Runner keeps a JMP at $23-$25) has plain RAM there.
-    const booted = machine?.from === "boot";
+    const booted = diskOwnsRam();
     if (a === 36 && !booted) return cx;
     if (a === 37 && !booted) return cy;
     if (a >= 0xd000 && lc.read) return lcRam[lcOffset(a)];        // the language card's RAM
@@ -2286,7 +2291,7 @@ export function createBasic({
   }
   function writeMemory(a, v) {
     if (io(a, true) !== undefined) return;
-    const booted = machine?.from === "boot";
+    const booted = diskOwnsRam();
     if (a === 36 && !booted) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
     if (a === 37 && !booted) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
     if (inDisplayMemory(a)) { screenOp(() => { ram[a] = v; gfxVersion++; }); return; }

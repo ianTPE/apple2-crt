@@ -244,7 +244,8 @@ test("the boot ROM jumps to $801 with the carry set and Z clear, as CMP $800 and
 // each sector where DOS's skew puts its logical number.
 const PHYSICAL = [0, 13, 11, 9, 7, 5, 3, 1, 14, 12, 10, 8, 6, 4, 2, 15];
 const EXEC_LINES = "HIMEM: 16384\rPRINT PEEK(116)\rCG\r";
-function dosTrack() {
+// PROG, a B file at $6000 for BRUN (with `prog`): its code in sector 9.
+function dosTrack(prog = null) {
   const logical = Array.from({ length: 16 }, () => new Uint8Array(256));
   logical[0].set([0x04, 17, 15, 3], 0); logical[0][6] = 254; logical[0][0x27] = 122;
   logical[0][0x34] = 35; logical[0][0x35] = 16; logical[0][0x37] = 1;
@@ -259,6 +260,11 @@ function dosTrack() {
   logical[13].set([12, 0, 0x0b, 0x08, 10, 0, 0xba, 0x22, 0x48, 0x49, 0x22, 0, 0, 0]);
   logical[12].set([17, 11], 0x0c);
   logical[11].set([...EXEC_LINES].map((c) => c.charCodeAt(0) | 0x80));
+  if (prog) {
+    entry(0x0b + 70, 10, 0x04, "PROG", 2);
+    logical[10].set([17, 9], 0x0c);
+    logical[9].set([0x00, 0x60, prog.length, 0, ...prog]);
+  }
   const physical = [];
   logical.forEach((data, l) => { physical[PHYSICAL[l]] = data; });
   return physical;
@@ -403,6 +409,20 @@ test("DOS booted from a WOZ starts Applesoft at $E000: its greeting runs here, w
   assert.match(b.screen().text, /^90$/m);              // DOS's own $A7D4 built its file buffers first
   b.submit("CATALOG");
   assert.match(b.screen().text, / A 002 HELLO$/m);
+  b.eject();
+});
+
+test("a greeting's BRUN runs the disk's own program, CH and CV ($24, $25) its RAM", async () => {
+  // Jungle Hunt's title tune counts in $25 past 255: LDA #$C1 STA $24, LDA #$FE
+  // STA $25, INC $25 twice; then $24 and $25 + $C2 to the screen: "AB"; RTS.
+  const prog = [0xa9, 0xc1, 0x85, 0x24, 0xa9, 0xfe, 0x85, 0x25, 0xe6, 0x25, 0xe6, 0x25,
+    0xa5, 0x24, 0x8d, 0x00, 0x04, 0xa5, 0x25, 0x18, 0x69, 0xc2, 0x8d, 0x01, 0x04, 0x60];
+  const b = createBasic();
+  b.insertDisk(buildWoz(dosBoot("BRUN", "PROG"), undefined, false, { 17: dosTrack(prog) }), "brun.woz");
+  b.bootDisk();
+  // The cursor is still on that top row, so "AB" is the line being typed on.
+  await bootUntil(b, () => b.mode === "ready" && b.screen().row.startsWith("AB"));
+  assert.match(b.screen().row, /^AB/);
   b.eject();
 });
 
