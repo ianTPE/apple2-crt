@@ -19,7 +19,7 @@ import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } fr
 import { createCpu, disassemble, opcode } from "./cpu6502.js";
 import { isWoz, readWoz, wozToDsk } from "./woz.js";
 import { createDiskII } from "./diskii.js";
-import { floatingPoint, facBytes } from "./floating-point.js";
+import { floatingPoint, facBytes, packFloat } from "./floating-point.js";
 
 const WIDTH = 40, SLICE = 2000;
 // The page loads this file as basic.js?v=<hash of basic.js and disk.js>
@@ -347,6 +347,11 @@ export function createBasic({
   const newline = () => write("\n", "0");
   // Back to the left edge of a fresh row, as the prompt and error messages are.
   const freshLine = () => { if (cx > 0) { log("\n"); lineFeed(); } };
+  // Back to the prompt: Applesoft's RESTART ($D43C) and its error and BREAK
+  // messages ($D419) began with CRDO, a return wherever the cursor was, so a
+  // line that ended with one is followed by an empty line before ]. Integer
+  // BASIC and the Monitor only started a fresh line.
+  const crdo = () => { if (dialect === "fp" && !monitor) newline(); else freshLine(); };
   // HOME: clear the text window and go to its top.
   function clearScreen() {
     const left = windowLeft(), right = left + windowWidth();
@@ -450,13 +455,26 @@ export function createBasic({
     return value;
   }
   ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+  seedRnd();
   clearScreen();
   if (initial) { write(initial, "0"); newline(); }
 
   // --- Program, variables and the pretend disk ------------------------------------
   const program = new Map();
   let variables = new Map();
-  let random = makeRandom(Date.now()), lastRandom = random();
+  let random = makeRandom(Date.now());           // Integer BASIC's RND
+  // Applesoft's cold start puts RND's first seed at $C9-$CC; $CD keeps what
+  // the RAM held (0 here). Its first RND(0) is then .811635137, every time.
+  function seedRnd() { packFloat(0xcfc75200 / 2 ** 32).slice(0, 4).forEach((b, k) => { ram[0xc9 + k] = b; }); }
+  // KEYIN counted $4E/$4F up while it waited for a key, about 12,856 a second
+  // on the IIe (79 cycles a turn, the cursor's blinking with it), so a program
+  // could seed RND from how long its user took: RND(-PEEK(78)).
+  let keyWaitFrom = performance.now();
+  function keyArrived() {
+    const at = performance.now(), v = (ram[0x4e] | (ram[0x4f] << 8)) + Math.floor((at - keyWaitFrom) * 12.856);
+    ram[0x4e] = v & 255; ram[0x4f] = (v >> 8) & 255;
+    keyWaitFrom = at;
+  }
   const tokenCache = new Map();
   const tokensOf = (statement) => {
     let tokens = tokenCache.get(statement);
@@ -899,6 +917,7 @@ export function createBasic({
   let tracing = false, dspVars = new Set(), contState = null;
   function start(fromLine) {
     openFiles = new Map(); reading = null;     // RUN closes DOS's files
+    restartCrdo = true;                        // a program ends through RESTART
     programCode = compile();
     code = programCode;
     variables = new Map();
@@ -915,16 +934,27 @@ export function createBasic({
   // Back to the prompt, which always starts a fresh line. INVERSE, FLASH and
   // SPEED= stay as they were, as they did on the machine, until NORMAL, a
   // reset or a cold start.
-  function stop(message) {
+  // DOS 3.3's commands went back to the prompt without RESTART's CRDO
+  // (AppleWin: "]SAVE TT" then "]LOAD TT" on the next row); its errors went
+  // through RESTART: "\nFILE NOT FOUND\n\n]".
+  let restartCrdo = true;
+  let stops = 0;                 // how many times stop() has run, so submit doesn't CRDO twice
+  function stop(message, toPrompt = true) {
     mode = "ready";
+    stops++;
+    const crdoHere = toPrompt && restartCrdo;
+    restartCrdo = true;
     execSoon();
     reading = null;
     dosPending = null;
     machine = null; machineWait = null;
     pendingOut = [];
     clearTimeout(timer);
-    freshLine();
+    // DOS's messages ("\nFILE NOT FOUND") print their own return first.
+    const dosMessage = message?.startsWith("\n");
+    if (toPrompt && !dosMessage && crdoHere) crdo(); else freshLine();
     if (message) write(message + "\n", "0");
+    if (toPrompt && dosMessage) crdo();
   }
   function schedule(delay = 0) {
     clearTimeout(timer);
@@ -999,10 +1029,7 @@ export function createBasic({
     } catch (caught) {
       const e = asBasicError(caught);
       if (!(e instanceof BasicError)) throw e;
-      if (!trapMessage(e.message)) {
-        freshLine();
-        stop(errorLine(e.message, current));
-      }
+      if (!trapMessage(e.message)) stop(errorLine(e.message, current));
     }
     if (fast) { clicks = []; paceAnchor = performance.now() - vtime; }   // on from here, not racing to catch up
     let wait = flushClicks();
@@ -1047,8 +1074,10 @@ export function createBasic({
           if (n === 0) fail(">32767");
           return checkNum(Math.trunc(random() * n));
         }
-        if (n < 0) { random = makeRandom(Math.round(-n * 1000)); lastRandom = random(); return lastRandom; }
-        return n === 0 ? lastRandom : (lastRandom = random());
+        // Applesoft's own RND ($EFAE), bit for bit: the seed at $C9-$CD, as
+        // the cold start left it ($80 $4F $C7 $52), so a machine just turned
+        // on gives the same numbers every time (.811635137 for RND(0) first).
+        return romFunction(0xefae, n);
       },
       LEN: (s) => str(s).length, VAL: (s) => parseFloat(str(s)) || 0,
       ASC: (s) => {
@@ -2111,6 +2140,19 @@ export function createBasic({
     ram[0xac] = 0;
     romChrget(false);
   }
+  // An Applesoft function done by the ROM's own routine (floating-point.js):
+  // the number into FAC, the routine, and what it left. RND's answer is its
+  // new seed ($C9-$CD), as stored and rounded.
+  function romFunction(at, v) {
+    const saved = [cpu.a, cpu.x, cpu.y, cpu.p];
+    (facBytes(v) ?? fail("OVERFLOW")).forEach((b, k) => { ram[0x9d + k] = b; });
+    ram[0xac] = 0;
+    ROUTINES.get(at)();
+    [cpu.a, cpu.x, cpu.y, cpu.p] = saved;
+    if (!ram[0xc9]) return 0;
+    const mantissa = (((ram[0xca] | 0x80) << 24) | (ram[0xcb] << 16) | (ram[0xcc] << 8) | ram[0xcd]) >>> 0;
+    return mantissa * 2 ** (ram[0xc9] - 160);
+  }
   // GETADR ($E752): FAC to a 16-bit number in LINNUM ($50, $51), through QINT.
   function romGetadr() {
     if (ram[0x9d] >= 0x91) fail("ILLEGAL QUANTITY");
@@ -2156,15 +2198,17 @@ export function createBasic({
     const from = machine?.from, amp = machine?.amp;
     machine = null;
     if (amp) ampersandDone();
-    if (from === "monitor" || from === "dos") { mode = "ready"; freshLine(); execSoon(); }
+    if (from === "monitor" || from === "dos") { mode = "ready"; restartCrdo = true; freshLine(); execSoon(); }
   }
   // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
-  function toMonitor() { stop(); monitor = true; }
+  function toMonitor() { monitor = true; stop(); }   // the Monitor's own return, not RESTART's
   // $E000 and $E003 are Applesoft's cold and warm starts; $3D0 and $3D3 are
   // DOS's, back to whichever BASIC was in use.
   function toBasic(cold, applesoft = true) {
-    stop(); monitor = false;
+    monitor = false;
     if (applesoft) dialect = "fp";
+    if (cold && applesoft) newline();                // AppleWin: E000G gives two empty rows
+    stop();                                          // RESTART's CRDO, at the new prompt
     if (cold) { scratch(); setVideo("0"); speed = 255; }   // a cold start, unlike NEW, starts NORMAL at full speed
   }
   // A stop in machine code, as the ROM's BRK showed it: the address BRK
@@ -2969,6 +3013,7 @@ export function createBasic({
   }
   // LIST 10, LIST 10-30 or LIST 10,30 (Applesoft took a comma as a dash), LIST -30.
   function listLines(first, dash, last) {
+    if (dialect === "fp") emitPrint("\n", false);    // Applesoft's LIST began with CRDO
     const from = first !== undefined ? Number(first) : 0;
     const to = last !== undefined ? Number(last) : dash || first === undefined ? Infinity : from;
     for (const [n, text] of [...program].sort(([a], [b]) => a - b)) {
@@ -2982,6 +3027,8 @@ export function createBasic({
   const DOS_COMMANDS = ["INIT", "LOAD", "SAVE", "RUN", "CHAIN", "DELETE", "LOCK", "UNLOCK", "CLOSE", "READ", "EXEC",
     "WRITE", "POSITION", "OPEN", "APPEND", "RENAME", "CATALOG", "MON", "NOMON", "PR#", "IN#", "MAXFILES", "FP", "INT",
     "BSAVE", "BLOAD", "BRUN", "VERIFY"];
+  // The commands that are BASIC's (or start it), which end through RESTART.
+  const BASIC_COMMANDS = new Set(["CLR", "CON", "DEL", "LIST", "RUN", "INT", "FP"]);
   // A booted disk's DOS may have its own names for them (Centipede's BRUN is
   // BN): dosGreeting reads them from its table, in the same order, at $A884.
   let dosNames = null;
@@ -3164,6 +3211,7 @@ export function createBasic({
   }
 
   function submit(typed) {
+    keyArrived();
     const line = typed.toUpperCase().replace(/\s+$/, "");
     if (mode === "running") return;
     if (mode === "input") return answer(line);
@@ -3176,10 +3224,12 @@ export function createBasic({
     }
     if (mode === "terminal") return;
     if (monitor) return monitorLine(line);
+    const stopsBefore = stops;
+    restartCrdo = true;
     write(promptChar() + line + "\n", false);       // the echo is normal; INVFLG is left alone
     ram[0xd8] >>= 1;                                 // RESTART: LSR ERRFLG, ONERR off
     const trimmed = line.trim();
-    if (!trimmed) return update();
+    if (!trimmed) { crdo(); return update(); }
     const edit = /^(\d+)\s*(.*)$/.exec(trimmed);
     try {
       if (edit) {
@@ -3187,7 +3237,12 @@ export function createBasic({
         if (n > (dialect === "int" ? 32767 : 63999)) fail(dialect === "int" ? ">32767" : "SYNTAX");
         if (edit[2] && dialect === "int") for (const st of splitStatements(edit[2])) checkSyntax(st, false);
         if (edit[2]) program.set(n, edit[2]); else program.delete(n);
-      } else if (!command(trimmed)) {
+      } else if (command(trimmed)) {
+        // BASIC's own commands go back through RESTART; DOS's don't (one that
+        // started a program, PR#6 and its HELLO, ends as the program does).
+        if (mode === "ready" && !BASIC_COMMANDS.has(trimmed.split(/\s+/)[0])) restartCrdo = false;
+        if (pendingOut.length) { mode = "running"; slice(); return; }
+      } else {
         if (dialect === "int") for (const st of splitStatements(trimmed)) checkSyntax(st, true);
         // A statement typed without a line number runs at once.
         programCode = compile();
@@ -3199,16 +3254,20 @@ export function createBasic({
         mode = "running";
         slice();
         return;
-      } else if (pendingOut.length) {
-        mode = "running";
-        slice();
-        return;
       }
     } catch (caught) {
       const e = asBasicError(caught);
       if (!(e instanceof BasicError)) throw e;
+      restartCrdo = true;
+      // Applesoft's errors: CRDO, the message, CRDO. DOS's print their own
+      // return first ("\nFILE NOT FOUND"), then RESTART's.
+      const dos = isDosError(e.message);
+      if (!dos) crdo();
       write(errorLine(e.message) + "\n", false);
+      if (dos) crdo();
+      return update();
     }
+    if (mode === "ready" && !monitor && stops === stopsBefore && restartCrdo) crdo();
     update();
   }
 
@@ -3442,6 +3501,7 @@ export function createBasic({
   // GET: one key, without Enter and without echo.
   function key(ch) {
     if (mode !== "get") return;
+    keyArrived();
     ch = ch.toUpperCase();
     kbd = ch.charCodeAt(0) & 0x7f;
     mode = "running";
@@ -3460,7 +3520,7 @@ export function createBasic({
 
   function interrupt() {
     if (monitor && mode !== "ready") { stop(); update(); return; }        // stops code run with G
-    if (monitor) { write("*\n", "0"); monitor = false; update(); return; } // Ctrl-C, Return: back to BASIC
+    if (monitor) { write("*\n", "0"); monitor = false; crdo(); update(); return; } // Ctrl-C, Return: back to BASIC, $E003 to RESTART
     if (mode === "ready") return;
     if (mode === "running" && trapError(255)) { update(); return; }   // ISCNTC: Ctrl-C is error 255 under ONERR
     if (dialect === "int" && mode === "running" && code === programCode) contState = { code, pc, current };
@@ -3471,11 +3531,12 @@ export function createBasic({
 
   function reset(screenText = "") {
     execLines = []; dosNames = null; greeting = null;
-    stop();
+    stop(null, false);
     kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
     cpu.p = 0x24; cpu.s = 0xff; cpu.a = cpu.x = cpu.y = 0;   // RESET: the ROM's handler does CLD first
     ram.fill(0); lcRam.fill(0); resetLanguageCard(); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0x36] = 0xf0; ram[0x37] = 0xfd; ram[0x38] = 0x1b; ram[0x39] = 0xfd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+    seedRnd();
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
     placeProgram("fp");
@@ -3493,7 +3554,8 @@ export function createBasic({
   // The power switch and reset boot the System Master again: out with any disk.
   function bootHello() {
     inserted = null; drive.eject(); execLines = []; dosNames = null; greeting = null;
-    stop();
+    stop(null, false);
+    restartCrdo = true;                        // its greeting program ends through RESTART
     monitor = false;
     dialect = "fp";
     speed = 255;
@@ -3513,7 +3575,8 @@ export function createBasic({
   // program, HELLO. False, at the prompt, if the disk has none.
   function bootDisk() {
     execLines = []; dosNames = null; greeting = null;
-    stop();
+    stop(null, false);
+    restartCrdo = true;                        // its greeting program ends through RESTART
     monitor = false;
     speed = 255;
     setVideo("0");

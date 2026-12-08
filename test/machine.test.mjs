@@ -24,7 +24,7 @@ test("CALL runs 6502 code; COUT prints and RTS comes back to BASIC", async () =>
   await b.load(0x300, [0xa2, 0, 0xbd, 0x10, 3, 0xf0, 6, 0x20, 0xed, 0xfd, 0xe8, 0xd0, 0xf5, 0x60]);
   await b.load(0x310, [0xc8, 0xc9, 0xa1, 0x8d, 0]);                 // "HI!" and a return
   await b.run('CALL 768: PRINT "BACK"');
-  assert.match(b.printed, /CALL 768: PRINT "BACK"\nHI!\nBACK\n$/);
+  assert.match(b.printed, /CALL 768: PRINT "BACK"\nHI!\nBACK\n\n$/);
 });
 
 test("the Monitor: G runs code, L lists it, a BRK stops with the registers", async () => {
@@ -82,7 +82,7 @@ test("the keyboard reads anywhere in $C000-$C00F (Frogger's $C006), the speaker 
   const b = machine({ speaker: (c) => { times.push(...c); return 0; } });
   b.press("A");
   await b.run("PRINT PEEK(-16384); \" \"; PEEK(-16378); \" \"; PEEK(-16369)");
-  assert.match(b.printed, /\n193 193 193\n$/);
+  assert.match(b.printed, /\n193 193 193\n\n$/);
   // LDA $C034; LDA $C03F; RTS
   await b.load(0x300, [0xad, 0x34, 0xc0, 0xad, 0x3f, 0xc0, 0x60]);
   await b.run("CALL 768");
@@ -95,7 +95,7 @@ test("WAIT, PLOT and HPLOT in the ROM; the ROM can't be POKEd", async () => {
   // LDA #6; JSR SETCOL; LDY #3; LDA #4; JSR PLOT; RTS
   await b.load(0x300, [0xa9, 6, 0x20, 0x64, 0xf8, 0xa0, 3, 0xa9, 4, 0x20, 0x00, 0xf8, 0x60]);
   await b.run("CALL 768: PRINT SCRN(3,4)");
-  assert.match(b.printed, /\n6\n$/);
+  assert.match(b.printed, /\n6\n\n$/);
   await b.run("HGR");
   // LDX #10; LDY #0; LDA #20; JSR HPLOT; LDA #12; LDX #0; LDY #20; JSR HLIN; RTS
   await b.load(0x300, [0xa2, 10, 0xa0, 0, 0xa9, 20, 0x20, 0x57, 0xf4, 0xa9, 12, 0xa2, 0, 0xa0, 20, 0x20, 0x3a, 0xf5, 0x60]);
@@ -103,7 +103,7 @@ test("WAIT, PLOT and HPLOT in the ROM; the ROM can't be POKEd", async () => {
   const row = b.screen().graphics.pixels.slice(20 * 280, 20 * 280 + 14);
   assert.deepEqual([...row], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0]);
   await b.run("POKE 64435,0: PRINT PEEK(64435)");                     // $FBB3 stays $06: an Apple IIe
-  assert.match(b.printed, /\n6\n$/);
+  assert.match(b.printed, /\n6\n\n$/);
 });
 
 test("Ctrl-C stops a machine-code loop; with pace, code keeps the machine's time", async () => {
@@ -140,7 +140,7 @@ test("a cold RESET clears decimal mode, as the ROM's CLD did", async () => {
   b.reset();
   await b.load(0x300, sum);
   await b.run("CALL 768: PRINT PEEK(784)");
-  assert.match(b.printed, /\n10\n$/);
+  assert.match(b.printed, /\n10\n\n$/);
 });
 
 test("COLOR= and HCOLOR= are the same in BASIC and in the ROM routines", async () => {
@@ -148,19 +148,19 @@ test("COLOR= and HCOLOR= are the same in BASIC and in the ROM routines", async (
   // LDA #4; LDY #3; JSR PLOT; LDX #6; JSR HCOLOR; RTS
   await b.load(0x300, [0xa9, 0x04, 0xa0, 0x03, 0x20, 0x00, 0xf8, 0xa2, 0x06, 0x20, 0xec, 0xf6, 0x60]);
   await b.run("GR: COLOR= 6: CALL 768: PRINT SCRN(3,4)");
-  assert.match(b.printed, /\n6\n$/);
+  assert.match(b.printed, /\n6\n\n$/);
   await b.load(0x310, [0xa9, 0x0b, 0x20, 0x64, 0xf8, 0x60]);       // LDA #11; JSR SETCOL; RTS
   await b.run("CALL 784: PLOT 5,5: PRINT SCRN(5,5)");
-  assert.match(b.printed, /\n11\n$/);
+  assert.match(b.printed, /\n11\n\n$/);
   await b.run("HGR: HPLOT 0,0: PRINT PEEK(8192)");                  // HCOLOR= 6 set from code: blue lights even X, bit 7 set
-  assert.match(b.printed, /\n129\n$/);
+  assert.match(b.printed, /\n129\n\n$/);
 });
 
 test("$F6F0, inside HCOLOR=, takes the colour from X unchecked (Math Man calls it there)", async () => {
   const b = machine();
   await b.load(0x300, [0xa2, 0x05, 0x20, 0xf0, 0xf6, 0x85, 0x06, 0x60]);  // LDX #5; JSR $F6F0; STA 6; RTS
   await b.run("CALL 768: PRINT PEEK(228); PEEK(6)");
-  assert.match(b.printed, /\n170170\n$/);
+  assert.match(b.printed, /\n170170\n\n$/);
 });
 
 test("JMP ($FFFC) resets: on through $3F2 when $3F4 checks out, else a cold start", async () => {
@@ -182,7 +182,7 @@ test("WAIT ($FCA8) returns A = 0 with Z and C set, as the ROM did", async () => 
   // LDX #1 (Z clear); CLC; LDA #$28; JSR WAIT; PHP; PLA; STA $300; RTS
   await b.load(0x310, [0xa2, 0x01, 0x18, 0xa9, 0x28, 0x20, 0xa8, 0xfc, 0x08, 0x68, 0x8d, 0x00, 0x03, 0x60]);
   await b.run("CALL 784: PRINT PEEK(768)");
-  assert.match(b.printed, /\n55\n$/);                             // $37 as PHP pushed it: Z and C set, N clear, as the ROM's $27
+  assert.match(b.printed, /\n55\n\n$/);                             // $37 as PHP pushed it: Z and C set, N clear, as the ROM's $27
 });
 
 test("HPLOT and HLIN leave A, X, Y and the zero page as the ROM did (Math Man's MOVE takes HLIN's Y)", async () => {
@@ -195,7 +195,7 @@ test("HPLOT and HLIN leave A, X, Y and the zero page as the ROM did (Math Man's 
     0xa9, 0x64, 0xa2, 0x00, 0xa0, 0x96, 0x20, 0x3a, 0xf5, 0x8d, 0x03, 0x03, 0x8e, 0x04, 0x03, 0x8c, 0x05, 0x03, 0x60,
   ]);
   await b.run("HGR: HCOLOR=3: CALL 784: FOR I = 0 TO 5: PRINT PEEK(768 + I);\" \";: NEXT: PRINT PEEK(48); \" \"; PEEK(229); \" \"; PEEK(38) + PEEK(39) * 256");
-  assert.match(b.printed, /\n64 [0-9]+ 39 4 0 14 132 14 14672\n$/);   // as the ROM left them; $3950 is row 150
+  assert.match(b.printed, /\n64 [0-9]+ 39 4 0 14 132 14 14672\n\n$/);   // as the ROM left them; $3950 is row 150
 });
 
 test("SCRN ($F871) sets the flags as the ROM's ending did (Snake Byte branches on them)", async () => {
@@ -203,7 +203,7 @@ test("SCRN ($F871) sets the flags as the ROM's ending did (Snake Byte branches o
   // COLOR=0 at 5,5; LDY #5; LDA #5; LDX #1 (Z clear); JSR SCRN; BEQ +2; LDX #9; STX $300 ... then RTS
   await b.load(0x310, [0xa0, 0x05, 0xa9, 0x05, 0xa2, 0x01, 0x20, 0x71, 0xf8, 0xf0, 0x02, 0xa2, 0x09, 0x8e, 0x00, 0x03, 0x60]);
   await b.run("GR: COLOR=0: PLOT 5,5: CALL 784: PRINT PEEK(768)");
-  assert.match(b.printed, /\n1\n$/);
+  assert.match(b.printed, /\n1\n\n$/);
 });
 
 test("CR, LF and $FC68 move the cursor as the Monitor's did", async () => {
@@ -219,7 +219,7 @@ test("CR, LF and $FC68 move the cursor as the Monitor's did", async () => {
 test("slot 6's ROM adds up past 255, as Apple Pascal looks for a card", async () => {
   const b = machine();
   await b.run("S = 0: FOR I = 0 TO 255: S = S + PEEK(50688 + I): NEXT: PRINT S > 255; PEEK(50689); PEEK(50943)");
-  assert.match(b.printed, /\n1320\n$/);
+  assert.match(b.printed, /\n1320\n\n$/);
 });
 
 test("$3D0 is DOS's way back only while page 3 holds no other code there (Space Raiders puts its own)", async () => {
@@ -227,7 +227,7 @@ test("$3D0 is DOS's way back only while page 3 holds no other code there (Space 
   await b.load(0x3d0, [0xa9, 0xd1, 0x20, 0xed, 0xfd, 0x60]);      // at $3D0: LDA #'Q'; JSR COUT; RTS
   await b.load(0x300, [0x20, 0xd0, 0x03, 0x60]);                  // JSR $3D0; RTS
   await b.run('CALL 768: PRINT "ON"');
-  assert.match(b.printed, /\nQON\n$/);
+  assert.match(b.printed, /\nQON\n\n$/);
 });
 
 test("SETPTRS then NEWSTT from code runs the Applesoft program in RAM from its start (DOS's RUN, as Dig Dug's RUNNER uses it)", async () => {
@@ -236,19 +236,19 @@ test("SETPTRS then NEWSTT from code runs the Applesoft program in RAM from its s
   await b.load(0x801, [0x0b, 0x08, 0x0a, 0x00, 0xba, 0x22, 0x4f, 0x4b, 0x22, 0x00, 0x00, 0x00]);
   await b.load(0x300, [0x20, 0x65, 0xd6, 0x4c, 0xd2, 0xd7]);
   await b.run("POKE 103,1: POKE 104,8: X = 5: CALL 768");
-  assert.match(b.printed, /\nOK\n$/);
+  assert.match(b.printed, /\nOK\n\n$/);
   await b.run("PRINT X");
-  assert.match(b.printed, /\n0\n$/);                             // CLEARed
+  assert.match(b.printed, /\n0\n\n$/);                             // CLEARed
   await b.run("LIST");
-  assert.match(b.printed, /\n10 PRINT "OK"\n$/);
+  assert.match(b.printed, /\n10 PRINT "OK"\n\n$/);
 });
 
 test("HIMEM: and LOMEM: move the pointers, the colon no statement's end", async () => {
   const b = machine();
   await b.run("A = 1: HIMEM: 16384: PRINT PEEK(115) + PEEK(116) * 256; A");
-  assert.match(b.printed, /\n163841\n$/);
+  assert.match(b.printed, /\n163841\n\n$/);
   await b.run("LOMEM: 8192: PRINT PEEK(105) + PEEK(106) * 256; A");   // and the variables are gone
-  assert.match(b.printed, /\n81920\n$/);
+  assert.match(b.printed, /\n81920\n\n$/);
   await b.run("LOMEM: 30000");
   assert.match(b.printed, /\?OUT OF MEMORY ERROR\n$/);                   // past HIMEM
   await b.run("HIMEM: 100");
@@ -281,7 +281,7 @@ test("SETINV from code changes what PRINT writes; the Monitor's printers follow 
   await b.load(0x300, [0xa9, 0xab, 0x20, 0xda, 0xfd, 0xa2, 0x05, 0x20, 0x48, 0xf9, 0x8e, 0x20, 0x03, 0x20, 0x84, 0xfe, 0x60]);
   await b.run("INVERSE: CALL 768: NORMAL: PRINT: PRINT PEEK(800)");
   assert.match(b.screen().html, /<span class="inverse">AB {3}<\/span>/);
-  assert.match(b.printed, /\n0\n$/);                                 // PRBLNK leaves X = 0
+  assert.match(b.printed, /\n0\n\n$/);                                 // PRBLNK leaves X = 0
 });
 
 test("HLIN from code to the point it starts at plots it", async () => {
@@ -290,7 +290,7 @@ test("HLIN from code to the point it starts at plots it", async () => {
   await b.load(0x300, [0xa2, 0x05, 0xa0, 0x00, 0xa9, 0x00, 0x20, 0x11, 0xf4,
     0xa9, 0x05, 0xa2, 0x00, 0xa0, 0x00, 0x20, 0x3a, 0xf5, 0x60]);
   await b.run("HGR: HCOLOR= 3: CALL 768: PRINT PEEK(8192)");
-  assert.match(b.printed, /\n32\n$/);
+  assert.match(b.printed, /\n32\n\n$/);
 });
 
 test("SETGR from code sets the text window to rows 20-24; HGR leaves it", async () => {
@@ -298,7 +298,7 @@ test("SETGR from code sets the text window to rows 20-24; HGR leaves it", async 
     const b = machine();
     await b.load(0x300, [0x20, at & 0xff, at >> 8, 0x60]);           // JSR SETGR / HGR; RTS
     await b.run("POKE 35,10: CALL 768: PRINT PEEK(34); \" \"; PEEK(35)");
-    assert.match(b.printed, new RegExp(`\\n${window}\\n$`), at.toString(16));
+    assert.match(b.printed, new RegExp(`\\n${window}\\n\\n$`), at.toString(16));
   }
 });
 
@@ -306,7 +306,7 @@ test("SETPWRC from code makes $3F4 the reset vector's check byte, $3F3 EOR $A5",
   const b = machine();
   await b.load(0x300, [0x20, 0x6f, 0xfb, 0x60]);                     // JSR SETPWRC; RTS
   await b.run('POKE 1011,3: POKE 1012,0: CALL 768: PRINT PEEK(1012)');
-  assert.match(b.printed, /\n166\n$/);
+  assert.match(b.printed, /\n166\n\n$/);
 });
 
 test("PREAD from code gives the paddle's count in Y", async () => {
@@ -314,7 +314,7 @@ test("PREAD from code gives the paddle's count in Y", async () => {
   // LDX #0; JSR PREAD; STY $320; LDX #1; JSR PREAD; STY $321; RTS
   await b.load(0x300, [0xa2, 0, 0x20, 0x1e, 0xfb, 0x8c, 0x20, 3, 0xa2, 1, 0x20, 0x1e, 0xfb, 0x8c, 0x21, 3, 0x60]);
   await b.run('CALL 768: PRINT PEEK(800); " "; PEEK(801)');
-  assert.match(b.printed, /\n100 255\n$/);
+  assert.match(b.printed, /\n100 255\n\n$/);
 });
 
 test("INSDS2 from code gives an opcode's format and length less one, as the II+ ROM did", async () => {
@@ -324,7 +324,7 @@ test("INSDS2 from code gives an opcode's format and length less one, as the II+ 
   for (const [op, format, length] of [[0x20, 0x82, 2], [0xa9, 0x21, 1], [0x6c, 0x4a, 2], [0xb1, 0x4d, 1], [0xd0, 0x9d, 1], [0xea, 0, 0], [0x02, 0, 0]]) {
     b.printed = "";
     await b.run(`POKE 769,${op}: CALL 768: PRINT PEEK(46); " "; PEEK(47)`);
-    assert.match(b.printed, new RegExp(`\\n${format} ${length}\\n$`), op.toString(16));
+    assert.match(b.printed, new RegExp(`\\n${format} ${length}\\n\\n$`), op.toString(16));
   }
 });
 
@@ -332,12 +332,12 @@ test("SCRN's end from code ($F87B) gives A's top nibble", async () => {
   const b = machine();
   await b.load(0x300, [0xa9, 0x6c, 0x20, 0x7b, 0xf8, 0x8d, 0x20, 0x03, 0x60]); // LDA #$6C; JSR $F87B; STA $320; RTS
   await b.run("CALL 768: PRINT PEEK(800)");
-  assert.match(b.printed, /\n6\n$/);
+  assert.match(b.printed, /\n6\n\n$/);
 });
 
 test("the language card: $C083 read twice gives RAM at $D000 to read and write, two banks of it; $C082 the ROM", async () => {
   const b = machine();
-  const run = async (line) => { b.printed = ""; await b.run(line); return b.printed.split("\n").at(-2); };
+  const run = async (line) => { b.printed = ""; await b.run(line); return b.printed.split("\n").at(-3); };
   // RESET left the RAM written: an even address ($C080) stops that, and $C083 once doesn't start it.
   assert.equal(await run("X = PEEK(49280): X = PEEK(49283): POKE 53248,42: PRINT PEEK(53248); \" \"; PEEK(49170) > 127"), "0 1");
   assert.equal(await run("X = PEEK(49283): X = PEEK(49283): POKE 53248,42: POKE 57344,9: PRINT PEEK(53248)"), "42");
@@ -385,7 +385,7 @@ test("FIN reads a number at TXTPTR into FAC; MUL10 and DIV10", async () => {
   assert.match(b.printed, /\n12340 85\n/);                               // TXTPTR at the ":"
   await b.load(0x300, fin([0x20, 0x55, 0xea, 0x20, 0x39, 0xea, 0x20, 0x55, 0xea, 0x20, 0x55, 0xea])); // /10 *10 /10 /10
   await b.run("CALL 768: PRINT PEEK(80) + PEEK(81) * 256");
-  assert.match(b.printed, /\n12\n$/);
+  assert.match(b.printed, /\n12\n\n$/);
 });
 
 // As the ROM: BLTU's loop leaves in A the last byte it copied, before the
@@ -422,13 +422,13 @@ test("MUL10 and FIN overflow; FIN's E; SETVID clears $3E; GETLN returns $8D in A
   assert.match(b.printed, /\?OVERFLOW ERROR\n$/);
   await at("1E37", [0x20, 0x39, 0xea, 0x20, 0x39, 0xea, 0x20, 0x39, 0xea]);
   await b.run("CALL 768");
-  assert.match(b.printed, /CALL 768\n\?OVERFLOW ERROR\n$/);
+  assert.match(b.printed, /CALL 768\n\n\?OVERFLOW ERROR\n$/);   // $D412's CRDO first
   // POKE 62,7: JSR SETVID; JSR GETLN; STA $340; RTS
   await b.load(0x300, [0x20, 0x93, 0xfe, 0x20, 0x6a, 0xfd, 0x8d, 0x40, 0x03, 0x60]);
   await b.run("POKE 62,7: CALL 768");
   b.submit("HI"); await settle(b);
   await b.run('PRINT PEEK(62);" ";PEEK(832)');
-  assert.match(b.printed, /\n0 141\n$/);
+  assert.match(b.printed, /\n0 141\n\n$/);
 });
 
 // The Monitor's line as the ROM read it (Codex checked each against the ROM).

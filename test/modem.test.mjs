@@ -118,7 +118,7 @@ test("RUN BBS: the card's commands from PRINT, the call, and back after CTRL-A Q
   assert.equal(b.mode, "ready");
   assert.equal(modem.state, "command");
   assert.ok(socket.closed);
-  assert.match(b.screen().text, /BYE\.$/);
+  assert.match(b.screen().text, /BYE\.\n$/);
 });
 
 test("IN#2 and CTRL-A at the prompt: APPLE SSC:, and T is Terminal Mode", () => {
@@ -155,7 +155,7 @@ test("RUN BBS: the BBS hanging up brings the caller back to ] without CTRL-A Q",
   socket.hangUp();                               // H at the BBS menu: it says goodbye and hangs up
   for (let i = 0; i < 60 && b.mode !== "ready"; i++) await wait(100);
   assert.equal(b.mode, "ready");
-  assert.match(b.screen().text, /NO CARRIER\n\nBYE\.$/);
+  assert.match(b.screen().text, /NO CARRIER\n\nBYE\.\n$/);
 });
 
 test("Terminal Mode begun by hand stays after NO CARRIER, to dial again", async () => {

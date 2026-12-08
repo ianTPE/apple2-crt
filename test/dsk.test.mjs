@@ -132,7 +132,7 @@ test("a disk in the drive: CATALOG, RUN and LOAD, LIST", async () => {
   const { inserted, text } = await drive(sampleDisk(), ["CATALOG", "RUN HELLO", "LOAD MY GAME,S6,D1", "LIST"]);
   assert.deepEqual(inserted, { volume: 17, files: 4 });
   assert.match(text, /\]CATALOG\n\nDISK VOLUME 017\n\n A 002 HELLO\n\*A 002 MY GAME\n B 002 PICTURE\n T 002 NOTES\n\n/);
-  assert.match(text, /HELLO FROM THE DISK\n123\n\]LOAD MY GAME,S6,D1\n\]LIST\n10 PRINT "GAME"\n20 END$/);
+  assert.match(text, /HELLO FROM THE DISK\n123\n\n\]LOAD MY GAME,S6,D1\n\]LIST\n\n10 PRINT "GAME"\n20 END$/);
 });
 
 test("the disk is write-protected, and binary and text files don't LOAD", async () => {
@@ -142,7 +142,7 @@ test("the disk is write-protected, and binary and text files don't LOAD", async 
   ]);
   assert.equal(text.match(/WRITE PROTECTED/g).length, 5);
   assert.equal(text.match(/FILE TYPE MISMATCH/g).length, 2);
-  assert.match(text, /\]LOAD NOPE\n\nFILE NOT FOUND\n\]VERIFY HELLO$/);
+  assert.match(text, /\]LOAD NOPE\n\nFILE NOT FOUND\n\n\]VERIFY HELLO$/);
 });
 
 test("PR#6 runs the disk's HELLO; the power switch brings back the System Master", async () => {
@@ -226,7 +226,7 @@ test("BLOAD puts a B file's bytes where it says, or at ,A for ,L bytes", async (
   ]);
   // DOS's last BLOAD: length at $AA60, address at $AA72
   assert.match(dos.text, /PEEK\(43635\)\n40032\n.*PEEK\(43635\)\n2003$/s);
-  assert.match(text, /\]BLOAD HELLO\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BLOAD PICTURE,X1\n\?SYNTAX ERROR\n\]BSAVE NEWPIC,A\$2000,L4\n\nWRITE PROTECTED$/);
+  assert.match(text, /\]BLOAD HELLO\n\nFILE TYPE MISMATCH\n\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\n\]BLOAD PICTURE,X1\n\n\?SYNTAX ERROR\n\]BSAVE NEWPIC,A\$2000,L4\n\nWRITE PROTECTED$/);
 });
 
 test("BSAVE over a B file on the disk replaces it while the disk is in; HELLO isn't B", async () => {
@@ -236,7 +236,7 @@ test("BSAVE over a B file on the disk replaces it while the disk is in; HELLO is
     "BSAVE HELLO,A$300,L3", "BSAVE PICTURE,A$300",
   ]);
   assert.match(text, /PEEK\(43616\)\n9873\n/);
-  assert.match(text, /\]BSAVE HELLO,A\$300,L3\n\nWRITE PROTECTED\n\]BSAVE PICTURE,A\$300\n\?SYNTAX ERROR$/);
+  assert.match(text, /\]BSAVE HELLO,A\$300,L3\n\nWRITE PROTECTED\n\n\]BSAVE PICTURE,A\$300\n\n\?SYNTAX ERROR$/);
 });
 
 // & T a,b, as Music Games' & TY,X: at $300, CMP #'T' ; BNE SYNERR ; JSR CHRGET ;
@@ -254,8 +254,8 @@ test("& runs the program's routine through $3F5: CHRGET, GETBYT and CHKCOM read 
     ]) },
   ]);
   const { text } = await drive(disk(), ["RUN PROG", "& T1,2"]);
-  assert.match(text, /BACK8 6\n23\n\?ILLEGAL QUANTITY ERROR IN 40\n/);
-  assert.match(text, /\]& T1,2\n\?SYNTAX ERROR$/);       // typed: no line in RAM for it
+  assert.match(text, /BACK8 6\n23\n\n\?ILLEGAL QUANTITY ERROR IN 40\n/);
+  assert.match(text, /\]& T1,2\n\n\?SYNTAX ERROR$/);       // typed: no line in RAM for it
 });
 
 // & L n and & B, as Ten Little Robots' & LOMEM: n: L is SYNCHR, FRMNUM, GETADR
@@ -395,7 +395,7 @@ test("the built-in disk has no B files to BLOAD", async () => {
   let text = "";
   const b = createBasic({ log: (ch) => { text += ch; } });
   for (const line of ["BLOAD GUESS", "BLOAD NOPE", "BRUN GUESS"]) b.submit(line);
-  assert.match(text, /\]BLOAD GUESS\n\nFILE TYPE MISMATCH\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\]BRUN GUESS\n\nFILE TYPE MISMATCH/);
+  assert.match(text, /\]BLOAD GUESS\n\nFILE TYPE MISMATCH\n\n\]BLOAD NOPE\n\nFILE NOT FOUND\n\n\]BRUN GUESS\n\nFILE TYPE MISMATCH/);
 });
 
 test("a loaded Integer program sits below HIMEM ($9600) with PP pointing at it, as Journey needs", async () => {
@@ -432,7 +432,7 @@ test("a loaded Applesoft program sits at $801, with TXTTAB, its end and HIMEM se
 
 test("INT and FP set HIMEM to $9600, below DOS", async () => {
   const { text } = await drive(sampleDisk(), ["INT", "PRINT PEEK(77)", "FP", "PRINT PEEK(116)"]);
-  assert.match(text, />PRINT PEEK\(77\)\n150\n>FP\n\]PRINT PEEK\(116\)\n150$/);
+  assert.match(text, />PRINT PEEK\(77\)\n150\n>FP\n\n\]PRINT PEEK\(116\)\n150$/);
 });
 
 // A ProDOS disk, 280 blocks of 512 bytes in ProDOS order: the volume
@@ -498,7 +498,7 @@ test("a ProDOS disk, .po or .dsk, reads as if DOS 3.3 had it: BAS is A, BIN is B
 test("a ProDOS disk in the drive: CATALOG, RUN its BAS file, BRUN its BIN file", async () => {
   const { text } = await drive(fromProdosOrder(buildProdos()), ["CATALOG", "RUN HELLO", "BRUN CODE", "PRINT 5"]);
   assert.match(text, /DISK VOLUME 254\n\n A 002 HELLO\n\*B 006 CODE\n T 002 SUB\/NOTES\n/);
-  assert.match(text, /HELLO FROM THE DISK\n123\n\]BRUN CODE\nHI\n\]PRINT 5\n5$/);
+  assert.match(text, /HELLO FROM THE DISK\n123\n\n\]BRUN CODE\nHI\n\]PRINT 5\n5$/);
 });
 
 // Text files as DOS kept them: high-bit characters, a return after each line.
@@ -615,7 +615,7 @@ test("booting the disk in the drive runs its HELLO on a cleared screen; eject br
   b.submit('PRINT "OLD"');
   assert.equal(b.bootDisk(), true);
   await settle(b);
-  assert.match(b.screen().text, /^HELLO FROM THE DISK\n123$/);
+  assert.match(b.screen().text, /^HELLO FROM THE DISK\n123\n$/);
   b.eject();
   b.submit("CATALOG");
   await settle(b);

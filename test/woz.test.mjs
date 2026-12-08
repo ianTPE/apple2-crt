@@ -432,7 +432,7 @@ test("an EXEC greeting types its file's lines, under the disk DOS's own command 
   b.insertDisk(buildWoz(dosBoot("EXEC", "EXEC", names), undefined, false, { 17: dosTrack() }), "exec.woz");
   b.bootDisk();
   const shown = await bootUntil(b, () => / T 002 EXEC$/m.test(b.screen().text));
-  assert.match(shown, /^\]HIMEM: 16384\n\]PRINT PEEK\(116\)\n64\n\]CG\n/m);
+  assert.match(shown, /^\]HIMEM: 16384\n\n\]PRINT PEEK\(116\)\n64\n\n\]CG\n/m);
   assert.match(shown, / T 002 EXEC$/m);
   b.eject();
 });
