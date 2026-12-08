@@ -2695,6 +2695,14 @@ export function createBasic({
       return;
     }
     log(String.fromCharCode(c));
+    const bash = ram[0x29];
+    if (machine && bash >= 0x08 && bash <= 0x0b) {
+      const ch = ram[0x24];
+      ram[(word16(0x28) + ch) & 0xffff] = a < 0x80 ? a : encode(String.fromCharCode(c), coutAttr());
+      ram[0x24] = (ch + 1) & 0xff;
+      gfxVersion++;
+      return;
+    }
     if (a < 0x80) { putChar(a); return; }
     putChar(encode(String.fromCharCode(c), coutAttr()));
   }
@@ -2754,6 +2762,7 @@ export function createBasic({
     // COUT: JMP (CSW), to a program's own routine if it put one there.
     FDED: () => { const csw = userCsw(); if (csw) { cpu.pc = csw; return "jump"; } return cout(cpu.a); },
     FDF0: () => cout(cpu.a),                                                 // COUT1
+    FE1F: () => {},                                                          // IIgs IDROUTINE (RTS with C unchanged on IIe)
     // MOVE: (A1),Y to (A4),Y, byte by byte, until A1 passes A2; NXTA4 and NXTA1
     // step them, carry set once A1 had reached A2.
     FE2C: () => { do writeMemory((word16(0x42) + cpu.y) & 0xffff, readMemory((word16(0x3c) + cpu.y) & 0xffff)); while (!nxtA4()); },
@@ -3037,7 +3046,7 @@ export function createBasic({
       if (ram[a] & 0x80) { names.push(name); name = ""; }
     }
     dosNames = names.length === DOS_COMMANDS.length && names.every((n) => /^[ -_]+$/.test(n)) ? names : null;
-    greeting = { verb, name };
+    greeting = { verb, name, dos32 };
     // The buffers are the disk DOS's own code to build, at $A7D4 (SEC; LDA
     // $9D00; STA $40 ...): MAXFILES of them down from $9D00's address, their
     // pointers where the file manager looks. Montezuma's Revenge opens PBGAME
@@ -3052,6 +3061,14 @@ export function createBasic({
   }
   let greeting = null;
   function runGreeting() {
+    if (!greeting.hooked && !greeting.dos32 && greeting.verb === "RUN" && ram[0xa42d] === 0x20 && word16(0xa42e) !== 0xa47a) {
+      // A disk's DOS patched CMDRUN's JSR $A47A (Reader Rabbit sets TXTTAB=$5D01
+      // at $B620 before jumping to $A47A); run its hook up to $A47A first.
+      greeting.hooked = true;
+      cpu.push((GREETING_TRAP - 1) >> 8); cpu.push((GREETING_TRAP - 1) & 0xff);
+      cpu.pc = word16(0xa42e);
+      return;
+    }
     const { verb, name } = greeting;
     greeting = null;
     screenOp(() => { cx = Math.min(ram[36], WIDTH - 1); cy = Math.min(ram[37], ROWS - 1); });
@@ -3100,7 +3117,7 @@ export function createBasic({
       if (vtime >= paceUntil || (clicks.length && vtime - sliceStart >= 50) || budget <= 0) return false;
       const at = cpu.pc;
       if (at === RETURN_TRAP) { leaveMachineCode(); break; }
-      if (at === GREETING_TRAP && greeting) { runGreeting(); continue; }
+      if ((at === GREETING_TRAP || (greeting?.hooked && at === 0xa47a)) && greeting) { runGreeting(); continue; }
       if (at === BRK_TRAP) { const p = cpu.pull() | 0x30, lo = cpu.pull(); brk(((cpu.pull() << 8) | lo) & 0xffff, p); break; }
       // Code in the language card's RAM runs as it is, unless it is a copy
       // of a ROM routine (copied from our empty ROM: a 0 there) - that runs
@@ -3152,8 +3169,10 @@ export function createBasic({
   // to the RAM, an even one stops them. RESET leaves bank 2, ROM read, RAM written.
   const lcRam = new Uint8Array(0x4000);       // bank 1, bank 2, then $E000-$FFFF
   const lc = { bank2: true, read: false, write: true, armed: false };
+  const aux1k = new Uint8Array(0x400);        // 64K IIe 1K 80-col aux mirror (ProDOS $0800/$0C00 test sees 64K)
+  const aux = { read: false, write: false };
   const lcOffset = (a) => (a >= 0xe000 ? a - 0xc000 : a - 0xd000 + (lc.bank2 ? 0x1000 : 0));
-  function resetLanguageCard() { Object.assign(lc, { bank2: true, read: false, write: true, armed: false }); }
+  function resetLanguageCard() { Object.assign(lc, { bank2: true, read: false, write: true, armed: false }); aux.read = aux.write = false; }
   function languageCard(a, write) {
     lc.bank2 = !(a & 8);
     lc.read = ((a >> 1) & 1) === (a & 1);
@@ -3166,6 +3185,12 @@ export function createBasic({
     // -16384 keyboard: reads anywhere in $C000-$C00F give it, as on the IIe
     // (writes there are its memory switches). Frogger reads it at $C006.
     if (a >= 0xc000 && a <= 0xc00f && !write) return kbd;
+    if (write && a === 0xc002) { aux.read = false; return 0; }
+    if (write && a === 0xc003) { aux.read = true; return 0; }
+    if (write && a === 0xc004) { aux.write = false; return 0; }
+    if (write && a === 0xc005) { aux.write = true; return 0; }
+    if (a === 0xc013) return (aux.read ? 0x80 : 0) | (kbd & 0x7f);
+    if (a === 0xc014) return (aux.write ? 0x80 : 0) | (kbd & 0x7f);
     if (a === 0xc010) { kbd &= 0x7f; return kbd; }            // -16368 clear strobe
     if (a >= 0xc030 && a <= 0xc03f) { clicks.push(machine ? vtime : (vtime += 0.02)); return 0; } // -16336 speaker, all 16
     if (a >= 0xc050 && a <= 0xc057) {
@@ -3204,6 +3229,7 @@ export function createBasic({
     if (a >= 0xd000 && lc.read) return lcRam[lcOffset(a)];        // the language card's RAM
     if (a >= 0xd000) return ROM[a] ?? 0;
     if (a >= 0xc100) return a >> 8 === 0xc6 ? SLOT6_ID[a & 0xff] ?? 0 : 0; // the cards' ROMs
+    if (aux.read && a >= 0x0200) return aux1k[a & 0x3ff];
     return ram[a];
   }
   function writeMemory(a, v) {
@@ -3211,6 +3237,7 @@ export function createBasic({
     const booted = diskOwnsRam();
     if (a === 36 && !booted) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
     if (a === 37 && !booted) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
+    if (aux.write && a >= 0x0200 && a < 0xc000) { aux1k[a & 0x3ff] = v; return; }
     if (inDisplayMemory(a)) { screenOp(() => { ram[a] = v; gfxVersion++; }); return; }
     if (a >= 0xd000 && lc.write) { lcRam[lcOffset(a)] = v; return; }  // the language card's RAM
     if (a >= 0xc100) return;                                 // ROM

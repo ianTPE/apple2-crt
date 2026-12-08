@@ -39,7 +39,8 @@ export function readDisk(bytes, { prodosOrder = false } = {}) {
   };
   const looksLikeVtoc = (v) => v[0x27] === 122 && v[0x35] === spt && v[0x34] > 0 && v[0x34] <= 50 && v[1] <= 34 && v[2] < spt;
   const sector = sectorAt(prodosOrder && spt === 16 ? (s) => PRODOS_ORDER[s] : (s) => s);
-  if (!looksLikeVtoc(sector(17, 0))) {
+  const vtocTrack = looksLikeVtoc(sector(17, 0)) ? 17 : (spt === 13 && looksLikeVtoc(sector(16, 0)) ? 16 : -1);
+  if (vtocTrack < 0) {
     if (spt === 13) throw new DiskError("NOT A DOS 3.2 DISK");
     // Not DOS 3.3: a ProDOS disk, in either sector order, its files shown as DOS's.
     for (const order of prodosOrder ? [true, false] : [false, true]) {
@@ -48,7 +49,7 @@ export function readDisk(bytes, { prodosOrder = false } = {}) {
     }
     throw new DiskError("NOT A DOS 3.3 DISK");
   }
-  const vtoc = sector(17, 0);
+  const vtoc = sector(vtocTrack, 0);
   const files = [];
   const seen = new Set();
   let t = vtoc[1], s = vtoc[2];

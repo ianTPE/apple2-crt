@@ -173,9 +173,11 @@ export function wozToDsk(disk) {
       if (sector) d13.set(sector, (13 * t + s) * 256);
     }
   }
-  const vtoc = 17 * 13 * 256;
-  if (d13[vtoc + 0x35] === 13 && d13[vtoc + 0x27] === 122) {
-    return { bytes: d13, sectors: count13, sectors16: sectors };
+  for (const vt of [17, 16]) {
+    const vtoc = vt * 13 * 256;
+    if (d13[vtoc + 0x35] === 13 && d13[vtoc + 0x27] === 122) {
+      return { bytes: d13, sectors: count13, sectors16: sectors };
+    }
   }
   return { bytes: out, sectors };
 }
