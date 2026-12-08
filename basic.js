@@ -326,11 +326,17 @@ export function createBasic({
     }
   }
   const LF = "\u240a";           // a printed CHR$(10), told apart from the "\n" ending a line
-  // One screen code at the cursor, wrapping at 40 columns.
+  // One screen code at the cursor, wrapping at 40 columns. A row filled by
+  // the last character wraps when the next comes; a cursor put past the
+  // window (HTAB in a narrow one) writes there first and then wraps, as
+  // COUT's STORADV did.
+  let filledAt = -1;
   function putChar(code) {
-    if (cx >= windowWidth()) lineFeed();
+    if (cx >= windowWidth() && filledAt === cy * 256 + cx) lineFeed();
     putCode(cy, windowLeft() + cx, code);
     cx++;
+    if (cx > windowWidth()) lineFeed();
+    filledAt = cx >= windowWidth() ? cy * 256 + cx : -1;
   }
   const newline = () => write("\n", "0");
   // Back to the left edge of a fresh row, as the prompt and error messages are.
@@ -1273,15 +1279,16 @@ export function createBasic({
     const s = /[$%]$/.test(n) ? n.at(-1) : "";
     return (s ? n.slice(0, -1) : n).slice(0, 2) + s;
   };
-  // A number as the variable named keeps it: an integer one (A%) cut toward 0,
-  // -32768 to 32767 (AYINT, $E10C), else ?ILLEGAL QUANTITY ERROR.
+  // A number as the variable named keeps it: an integer one (A%) as INT does
+  // it, down (-2.7 is -3), -32768 to 32767 (AYINT, $E10C), else ?ILLEGAL
+  // QUANTITY ERROR.
   function numberFor(name, value) {
     if (typeof value !== "number") return value;
     if (dialect === "int") {
       value = Math.trunc(value);
       if (Math.abs(value) > 32767) fail(">32767");
     } else if (name.endsWith("%")) {
-      value = Math.trunc(value) || 0;
+      value = Math.floor(value) || 0;
       if (value < -32768 || value > 32767) fail("ILLEGAL QUANTITY");
     }
     return value;
@@ -1658,6 +1665,8 @@ export function createBasic({
         p.need(")");
         p.need("=");
         if (p.done()) fail("SYNTAX");
+        // Applesoft's functions and their parameter are real numbers only.
+        if (dialect === "fp" && (/[$%]$/.test(fnName) || /[$%]$/.test(param))) fail("TYPE MISMATCH");
         variables.set("FN " + fnName, { param, body: tokens.slice(p.i) });
         return;
       }
@@ -1942,20 +1951,23 @@ export function createBasic({
       if (c === 0x20) { at = (at + 1) & 0xffff; continue; }
       if (c >= 0x30 && c <= 0x39) { s += String.fromCharCode(c); digits = true; at = (at + 1) & 0xffff; continue; }
       if (c === 0x2e && !dot) { s += "."; dot = true; at = (at + 1) & 0xffff; continue; }
-      if (digits && (c === 0x45 || c === 0x65)) {
+      // E only in capitals, as the ROM; an E with no digits after it is E0.
+      if (digits && c === 0x45) {
         s += "E"; at = (at + 1) & 0xffff; skip();
         const sg = readMemory(at);
         if (sg === 0x2b || sg === 0x2d) { s += String.fromCharCode(sg); at = (at + 1) & 0xffff; skip(); }
+        let exp = "";
         while (readMemory(at) === 0x20 || (readMemory(at) >= 0x30 && readMemory(at) <= 0x39)) {
-          if (readMemory(at) !== 0x20) s += String.fromCharCode(readMemory(at));
+          if (readMemory(at) !== 0x20) exp += String.fromCharCode(readMemory(at));
           at = (at + 1) & 0xffff;
         }
+        s += exp || "0";
       }
       break;
     }
     setWord(0xb8, at);
     const v = digits ? Number(s) : 0;
-    const fac = facBytes(Number.isFinite(v) ? v : 0) ?? fail("OVERFLOW");
+    const fac = facBytes(v) ?? fail("OVERFLOW");
     fac.forEach((b, k) => { ram[0x9d + k] = b; });
     ram[0xac] = 0;
     cpu.a = ram[0xa2];
@@ -2112,7 +2124,7 @@ export function createBasic({
       const text = fileLine().slice(0, 255 - lineStart);
       for (let k = 0; k < text.length; k++) ram[0x200 + lineStart + k] = text.charCodeAt(k) | 0x80;
       ram[0x200 + lineStart + text.length] = 0x8d;
-      cpu.x = lineStart + text.length;
+      cpu.x = lineStart + text.length; cpu.a = 0x8d;         // and the return in A, as GETLN left it
       returnFromRom();
       return;
     }
@@ -2196,8 +2208,8 @@ export function createBasic({
     FC22: () => { const r = readMemory(37); cy = Math.min(r, ROWS - 1); vtabz(r); }, FC24: () => vtabz(cpu.a), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); vtabz(cpu.a); }, // VTAB, VTABZ, TABV
     FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
     FE80: () => { ram[0x32] = 0x3f; }, FE84: () => { ram[0x32] = 0xff; },   // SETINV, SETNORM
-    FE89: () => { ram[0x38] = 0x1b; ram[0x39] = 0xfd; cpu.a = 0xfd; cpu.x = 0x38; cpu.y = 0x1b; }, // SETKBD
-    FE93: () => { ram[0x36] = 0xf0; ram[0x37] = 0xfd; cpu.a = 0xfd; cpu.x = 0x36; cpu.y = 0xf0; }, // SETVID
+    FE89: () => { ram[0x38] = 0x1b; ram[0x39] = 0xfd; ram[0x3e] = 0; cpu.a = 0xfd; cpu.x = 0x38; cpu.y = 0x1b; }, // SETKBD
+    FE93: () => { ram[0x36] = 0xf0; ram[0x37] = 0xfd; ram[0x3e] = 0; cpu.a = 0xfd; cpu.x = 0x36; cpu.y = 0xf0; }, // SETVID
     FF58: () => {},                                                         // IORTS: a bare RTS, called to find the slot
     // The Disk II's boot ROM in slot 6 (below): boot, and read a sector.
     C600: () => { bootSlot6(); return "jump"; }, C65C: () => { readSector(); return "jump"; },
@@ -2658,21 +2670,25 @@ export function createBasic({
     // DOS 3.3 CHR$(4) (Ctrl-D) hook at the start of a printed line.
     if (dosPending !== null || (atLineStart && buf.startsWith("\x04"))) {
       let part = dosPending !== null ? dosPending + buf : buf.slice(1);
-      // DOS took the command at its return, a CHR$(13) in the text too: what
-      // follows it prints as it would after any line.
-      const cr = part.indexOf("\r");
-      let after = null;
-      if (cr >= 0) { after = part.slice(cr + 1); part = part.slice(0, cr); }
-      else if (!newlineAfter) { dosPending = part; return; }
-      dosPending = null;
-      const dosCmd = part.trim().toUpperCase();
-      // Any DOS command ends READ (PRINT D$ alone is the usual way, and prints
-      // nothing). DOS took the line whatever it was: one it didn't know is its
-      // SYNTAX ERROR.
-      reading = null;
-      if (dosCmd && !command(dosCmd, true)) fail("SYNTAX ERROR");
-      if (after) emitPrint(after + (newlineAfter ? "\n" : ""));
-      return;
+      // DOS took the command at its return, a CHR$(13) in the text too; a
+      // Ctrl-D starting what follows is the next command, anything else
+      // prints as it would after any line.
+      for (;;) {
+        const cr = part.indexOf("\r");
+        let after = null;
+        if (cr >= 0) { after = part.slice(cr + 1); part = part.slice(0, cr); }
+        else if (!newlineAfter) { dosPending = part; return; }
+        dosPending = null;
+        const dosCmd = part.trim().toUpperCase();
+        // Any DOS command ends READ (PRINT D$ alone is the usual way, and prints
+        // nothing). DOS took the line whatever it was: one it didn't know is its
+        // SYNTAX ERROR.
+        reading = null;
+        if (dosCmd && !command(dosCmd, true)) fail("SYNTAX ERROR");
+        if (after?.startsWith("\x04")) { part = after.slice(1); continue; }
+        if (after) emitPrint(after + (newlineAfter ? "\n" : ""));
+        return;
+      }
     }
     if (ssc.out) { for (const ch of buf + (newlineAfter ? "\r" : "")) cardOut(ch === LF ? "\n" : ch); return; }
     const csw = userCsw();
@@ -3137,7 +3153,7 @@ export function createBasic({
       const text = line.slice(0, 255 - lineStart);
       for (let k = 0; k < text.length; k++) ram[0x200 + lineStart + k] = text.charCodeAt(k) | 0x80;
       ram[0x200 + lineStart + text.length] = 0x8d;
-      cpu.x = lineStart + text.length;
+      cpu.x = lineStart + text.length; cpu.a = 0x8d;         // and the return in A, as GETLN left it
       lineStart = 0;
       machineWait = null;
       mode = "running";

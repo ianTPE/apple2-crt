@@ -401,3 +401,31 @@ test("BLTU's loop leaves A the last byte copied; CLEARC leaves X and Y as the RO
   await b.run('A = 1: CALL 784: PRINT PEEK(832);" ";PEEK(833);" ";A');
   assert.match(b.printed, /\n248 20 0\n/);
 });
+
+// From the ROM: MUL10's exponent past $FF is ?OVERFLOW ERROR; FIN takes E in
+// capitals only, an E with no digits as E0, and one too big is ?OVERFLOW
+// ERROR; SETVID and SETKBD leave $3E 0; GETLN leaves the return in A.
+test("MUL10 and FIN overflow; FIN's E; SETVID clears $3E; GETLN returns $8D in A", async () => {
+  const b = machine();
+  const fin = (text, ops) => [...Buffer.from(text + ":")].concat([0]).length && [
+    0xa9, 0x50, 0x85, 0xb8, 0xa9, 3, 0x85, 0xb9, 0x20, 0x4a, 0xec, ...ops, 0x20, 0x52, 0xe7, 0x60];
+  const at = async (text, ops) => { await b.load(0x350, [...Buffer.from(text + ":")]); await b.load(0x300, fin(text, ops)); };
+  await at("1E", []);
+  await b.run("CALL 768: PRINT PEEK(80) + PEEK(81) * 256;\" \";PEEK(184)");
+  assert.match(b.printed, /\n1 82\n/);
+  await at("3e2", []);
+  await b.run("CALL 768: PRINT PEEK(80) + PEEK(81) * 256;\" \";PEEK(184)");
+  assert.match(b.printed, /\n3 81\n/);                                  // stops at the small e
+  await at("1E39", []);
+  await b.run("CALL 768");
+  assert.match(b.printed, /\?OVERFLOW ERROR\n$/);
+  await at("1E37", [0x20, 0x39, 0xea, 0x20, 0x39, 0xea, 0x20, 0x39, 0xea]);
+  await b.run("CALL 768");
+  assert.match(b.printed, /CALL 768\n\?OVERFLOW ERROR\n$/);
+  // POKE 62,7: JSR SETVID; JSR GETLN; STA $340; RTS
+  await b.load(0x300, [0x20, 0x93, 0xfe, 0x20, 0x6a, 0xfd, 0x8d, 0x40, 0x03, 0x60]);
+  await b.run("POKE 62,7: CALL 768");
+  b.submit("HI"); await settle(b);
+  await b.run('PRINT PEEK(62);" ";PEEK(832)');
+  assert.match(b.printed, /\n0 141\n$/);
+});

@@ -827,16 +827,18 @@ test("WNDLFT and WNDWDTH: text starts at the left edge and wraps at the width; T
 
 // Ten Little Robots' story, Robot Drawing and Letter Match, and Music Games'
 // Rhythm games use integer variables (V%, JX% = PDL(0)).
-test("integer variables: A% cut toward 0, -32768 to 32767, apart from A; FOR takes none", async () => {
+test("integer variables: A% rounded down as INT does, -32768 to 32767, apart from A; FOR and DEF FN take none", async () => {
   const { text } = await session([
     "A% = -2.7: A = 5: B%(3) = 9.9: PRINT A%;\" \";A;\" \";B%(3)", "C% = 32768", "C% = -32768: PRINT C%",
-    "FOR I% = 1 TO 2: NEXT", 'D% = "X"',
+    "FOR I% = 1 TO 2: NEXT", 'D% = "X"', "E% = -32768.5", "DEF FNF(X%) = X% + 1",
   ]);
-  assert.match(text, /\n-2 5 9\n/);
+  assert.match(text, /\n-3 5 9\n/);
+  assert.match(text, /E% = -32768.5\n\?ILLEGAL QUANTITY ERROR\n/);
+  assert.match(text, /X% \+ 1\n\?TYPE MISMATCH ERROR$/);
   assert.match(text, /C% = 32768\n\?ILLEGAL QUANTITY ERROR\n/);
   assert.match(text, /\n-32768\n/);
   assert.match(text, /NEXT\n\?SYNTAX ERROR\n/);
-  assert.match(text, /\n\?TYPE MISMATCH ERROR$/);
+  assert.match(text, /D% = "X"\n\?TYPE MISMATCH ERROR\n/);
 });
 
 // As the ROM ($F7E7): the byte less one, a return for each 40 past the 40th
@@ -865,4 +867,13 @@ test("FOR and NEXT don't reach past a GOSUB; RETURN drops the subroutine's loops
   ]);
   assert.match(text, /RUN\n41 42 \n\?NEXT WITHOUT FOR ERROR IN 200\n/);
   assert.match(text, /\?NEXT WITHOUT FOR ERROR IN 10$/);
+});
+
+// COUT's STORADV wrote at CH and then wrapped: an HTAB past a narrow window
+// puts its character on that row, and the cursor goes to the next.
+test("HTAB past a narrow window writes on that row first, then wraps", async () => {
+  const { text } = await session([
+    'HOME: POKE 32,10: POKE 33,20: HTAB 25: PRINT "X";: A = PEEK(36): B = PEEK(37): TEXT: PRINT PEEK(1058);" ";PEEK(1162);" ";A;" ";B',
+  ]);
+  assert.match(text, /X216 160 0 1$/);                      // the log has no wrap; the screen and RAM do
 });

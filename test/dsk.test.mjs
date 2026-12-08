@@ -361,8 +361,12 @@ test("& goes on from wherever the routine leaves TXTPTR, another line's end too"
 });
 
 // DOS took its command at the return, one in the text as well as the line's.
-test("a DOS command runs at a CHR$(13) in what's printed", async () => {
-  const { text } = await drive(sampleDisk(), ['10 PRINT CHR$(4);"CATALOG";CHR$(13);"AFTER"', "RUN"]);
+test("a DOS command runs at a CHR$(13) in what's printed, and the next after a Ctrl-D", async () => {
+  const { text } = await drive(sampleDisk(), [
+    '10 PRINT CHR$(4);"CATALOG";CHR$(13);"AFTER"', "RUN",
+    '10 PRINT CHR$(4);"BLOAD PICTURE,A$3000";CHR$(13);CHR$(4);"BLOAD PICTURE,A$3100";CHR$(13);', "20 PRINT PEEK(12288);PEEK(12544)", "RUN",
+  ]);
+  assert.match(text, /\]RUN\n11\n/);                       // both BLOADs: PICTURE starts with a 1
   assert.match(text, /RUN\n\nDISK VOLUME 017\n[\s\S]*MY GAME[\s\S]*\nAFTER\n/);
 });
 

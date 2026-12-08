@@ -403,7 +403,8 @@ export function floatingPoint(c, m, read = (a) => m[a], write = (a, v) => { m[a]
   // --- printing ---
   function tenTimes() {
     facToArg(); if (!m[f]) return;
-    const exp = add(m[f], 2, 0); m[0xab] = 0; sum(false, false, exp); m[f] = nz(m[f] + 1);
+    const exp = add(m[f], 2, 0); if (c.p & 1) fault(0x45);     // ADC #2: BCS OVERFLOW
+    m[0xab] = 0; sum(false, false, exp); m[f] = nz(m[f] + 1); if (!m[f]) fault(0x45); // INC FAC: BEQ OVERFLOW
   }
   // FOUT: FAC as text at $100, ended by a 0; then on to STROUT, as the ROM goes.
   function decimalText() {
