@@ -761,7 +761,7 @@ test("PRINT CHR$(4);\"FP\" or \"INT\" in a program starts that BASIC afresh: the
 
 test("a DOS command DOS doesn't know is SYNTAX ERROR and stops the program; MAXFILES, CLOSE, PR#0 pass", async () => {
   const { text } = await session(["NEW", '10 PRINT CHR$(4);"FOOBAR"', "20 PRINT 99", "RUN"]);
-  assert.match(text, /\]RUN\n\nSYNTAX ERROR$/);
+  assert.match(text, /\]RUN\n\n\nSYNTAX ERROR\n\nBREAK IN 10$/);
   const ok = await session(["NEW", '10 D$ = CHR$(4): PRINT D$;"MAXFILES 3": PRINT D$;"CLOSE": PRINT D$;"PR#0"', "20 PRINT 5", "RUN"]);
   assert.match(ok.text, /\]RUN\n5$/);
 });

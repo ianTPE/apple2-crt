@@ -519,7 +519,7 @@ test("OPEN and READ a text file: INPUT and GET take from it, until PRINT D$; the
     "RUN",
   ]);
   // the GETs took 4 and 2; the next GET, the return after them; then nothing is left
-  assert.match(text, /\]RUN\nHELLO\|WORLD\|SECOND\|42\n13\n\nEND OF DATA$/);
+  assert.match(text, /\]RUN\nHELLO\|WORLD\|SECOND\|42\n13\n\n\nEND OF DATA\n\nBREAK IN 40$/);
 });
 
 test("a random-access text file: OPEN with ,L and READ with ,R", async () => {
@@ -540,8 +540,9 @@ test("text file errors as DOS gave them", async () => {
     ['10 D$ = CHR$(4): PRINT D$;"OPEN NOTES": PRINT D$;"WRITE NOTES"', "WRITE PROTECTED"],
   ];
   for (const [line, message] of cases) {
-    const { text } = await drive(textDisk(), line.startsWith("10") ? ["NEW", line, "RUN"] : [line]);
-    assert.match(text, new RegExp(`\\n\\n${message}$`), line);
+    const inProg = line.startsWith("10");
+    const { text } = await drive(textDisk(), inProg ? ["NEW", line, "RUN"] : [line]);
+    assert.match(text, inProg ? new RegExp(`\\n\\n\\n${message}\\n\\nBREAK IN 10$`) : new RegExp(`\\n\\n${message}$`), line);
   }
 });
 

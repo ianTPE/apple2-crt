@@ -222,7 +222,7 @@ export function createBasic({
   let dialect = "fp";            // "fp" = Applesoft ("]"), "int" = Integer BASIC (">")
   let speed = 255;               // SPEED= 0..255 (255 = full speed)
   let volume = 254;              // DOS 3.3 disk volume number (1..254)
-  let monCommands = false;       // MON C,I,O echo flag
+  let monC = false, monI = false, monO = false; // MON C,I,O echo flags
   let monitor = false;           // in the Monitor, after CALL -151: "*"
   const promptChar = () => (monitor ? "*" : dialect === "int" ? ">" : "]");
   // The text window (32-35): scrolling and HOME stay inside rows top to bottom - 1.
@@ -684,6 +684,7 @@ export function createBasic({
     const got = [];
     while (got.length < targets.length) {
       const line = fileLine();
+      if (monI) write("?" + line + "\n", false);
       if (dialect === "int" && targets[got.length].name.endsWith("$")) { got.push(line); continue; }
       const { items, extra } = splitAnswer(line);
       let used = 0, bad = false;
@@ -844,12 +845,12 @@ export function createBasic({
     writeSavedFiles({});                  // INIT formats the disk: every saved file goes
     if (!DISK[m[1]] && program.size > 0) saveFile(m[1]);
   }
-  function catalog() {
+  function catalog(fromProgram = false) {
     newline();
     if (inserted) {
       write(`DISK VOLUME ${pad3(inserted.volume)}\n\n`);
       for (const f of inserted.files) write(`${f.locked ? "*" : " "}${f.type} ${pad3(f.sectors % 1000)} ${f.name}\n`);
-      newline();
+      if (!fromProgram) newline();
       return;
     }
     write(`DISK VOLUME ${pad3(volume)}\n\n`);
@@ -994,7 +995,7 @@ export function createBasic({
     const dosMessage = message?.startsWith("\n");
     if (toPrompt && !dosMessage && crdoHere && !(dialect === "int" && message)) crdo(); else freshLine();
     if (message) write(message + "\n", "0");
-    if (toPrompt && dosMessage) crdo();
+    if (toPrompt && dosMessage && crdoHere) crdo();
   }
   function schedule(delay = 0) {
     clearTimeout(timer);
@@ -1069,7 +1070,17 @@ export function createBasic({
     } catch (caught) {
       const e = asBasicError(caught);
       if (!(e instanceof BasicError)) throw e;
-      if (!trapMessage(e.message)) stop(errorLine(e.message, current));
+      if (!trapMessage(e.message)) {
+        if (isDosError(e.message) && current != null && dialect !== "int") {
+          // In a running Applesoft program without ONERR, DOS 3.3's ERRHNDLR
+          // prints CR+CR+msg+CR (2 blank rows when MON C is off, 1 after the
+          // echoed command when MON C is on), then jumps to BREAK IN <line>.
+          restartCrdo = false;
+          stop(`${monC ? "\n" : "\n\n"}${e.message}\n\nBREAK IN ${current}`);
+        } else {
+          stop(errorLine(e.message, current));
+        }
+      }
     }
     if (fast) { clicks = []; paceAnchor = performance.now() - vtime; }   // on from here, not racing to catch up
     let wait = flushClicks();
@@ -3104,24 +3115,33 @@ export function createBasic({
     execTimer = null;
     if (mode !== "ready" || monitor || !execLines.length) return;
     const line = execLines.shift().toUpperCase();
-    if (!dosCommand(line.trim())) { submit(line); execSoon(); return; }
-    write(promptChar() + line + "\n", false);
-    try { command(line.trim(), true); } catch (caught) {
+    const found = dosCommand(line.trim());
+    if (!found) { submit(line, monI); execSoon(); return; }
+    write(promptChar() + (monI ? line : "") + "\n", false);
+    const monCBefore = monC;
+    try {
+      command(line.trim(), true, false);
+      if (mode === "ready" && !monitor && (BASIC_COMMANDS.has(found[0]) || monCBefore || monC)) crdo();
+    } catch (caught) {
       const e = asBasicError(caught);
       if (!(e instanceof BasicError)) throw e;
-      execLines = [];
+      const dos = isDosError(e.message);
+      // As typed: Applesoft's CRDO, message (its return is RESTART's); DOS's
+      // return, message, return, then RESTART's (agy, on AppleWin). EXEC goes on.
+      if (!dos && dialect !== "int") crdo();
       write(errorLine(e.message) + "\n", false);
+      if (dos) crdo();
     }
     update();
     execSoon();
   }
-  function command(line, fromCtrlD = false) {
+  function command(line, fromCtrlD = false, echoCmd = fromCtrlD) {
     const trimmed = line.trim();
     let [verb, ...rest] = trimmed.split(/\s+/);
     let arg = rest.join(" ");
     const found = fromCtrlD ? dosCommand(trimmed) : null;
     if (found && found[0] !== "PR#" && found[0] !== "IN#") [verb, arg] = found;
-    const echoDos = () => { if (monCommands && fromCtrlD) write(trimmed + "\n", false); };
+    const echoDos = () => { if (monC && echoCmd) write(trimmed + "\n", false); };
     switch (verb) {
       // Integer BASIC's CLR (the variables go, the program stays) and CON
       // (on from where Ctrl-C stopped it): commands, not statements.
@@ -3180,7 +3200,7 @@ export function createBasic({
       case "LOAD": if (!arg) fail("SYNTAX"); echoDos(); loadFile(arg); return true;
       case "BLOAD": if (!arg) fail("SYNTAX"); echoDos(); bload(arg); return true;
       case "OPEN": case "READ": case "WRITE": case "APPEND": case "POSITION":
-        if (!fromCtrlD) fail("NOT DIRECT COMMAND");
+        if (!echoCmd) fail("NOT DIRECT COMMAND");
         if (!arg) fail("SYNTAX ERROR");
         echoDos();
         if (verb === "OPEN") openText(arg);
@@ -3208,9 +3228,27 @@ export function createBasic({
       case "RENAME": if (!arg) fail("SYNTAX"); echoDos(); renameFile(arg); return true;
       case "VERIFY": if (!arg) fail("SYNTAX"); echoDos(); verifyFile(arg); return true;
       case "INIT": if (!arg) fail("SYNTAX"); echoDos(); initDisk(arg); return true;
-      case "MON": monCommands = true; return true;
-      case "NOMON": monCommands = false; return true;
-      case "CATALOG": echoDos(); catalog(); return true;
+      case "MON": {
+        const f = arg.toUpperCase();
+        if (!f) { monC = monI = monO = true; }
+        else {
+          if (f.includes("C")) monC = true;
+          if (f.includes("I")) monI = true;
+          if (f.includes("O")) monO = true;
+        }
+        return true;
+      }
+      case "NOMON": {
+        const f = arg.toUpperCase();
+        if (!f) { monC = monI = monO = false; }
+        else {
+          if (f.includes("C")) monC = false;
+          if (f.includes("I")) monI = false;
+          if (f.includes("O")) monO = false;
+        }
+        return true;
+      }
+      case "CATALOG": echoDos(); catalog(echoCmd && mode === "running"); return true;
       case "VERSION":
         if (fromCtrlD || arg) return false;
         write(`APPLE ][ CRT  VERSION ${VERSION}\n`, "0");
@@ -3255,7 +3293,7 @@ export function createBasic({
     return false;
   }
 
-  function submit(typed) {
+  function submit(typed, echo = true) {
     keyArrived();
     const line = typed.toUpperCase().replace(/\s+$/, "");
     if (mode === "running") return;
@@ -3271,11 +3309,12 @@ export function createBasic({
     if (monitor) return monitorLine(line);
     const stopsBefore = stops;
     restartCrdo = true;
-    write(promptChar() + line + "\n", false);       // the echo is normal; INVFLG is left alone
+    write(promptChar() + (echo ? line : "") + "\n", false); // the echo is normal; INVFLG is left alone
     ram[0xd8] >>= 1;                                 // RESTART: LSR ERRFLG, ONERR off
     const trimmed = line.trim();
     if (!trimmed) { crdo(); return update(); }
     const edit = /^(\d+)\s*(.*)$/.exec(trimmed);
+    const monCBefore = monC;
     try {
       if (edit) {
         const n = Number(edit[1]);
@@ -3284,9 +3323,10 @@ export function createBasic({
         if (edit[2]) program.set(n, edit[2]); else program.delete(n);
         if (dialect === "int") restartCrdo = false;     // storing a line jumps to $E2B6, skipping $E2B3's CROUT
       } else if (command(trimmed)) {
-        // BASIC's own commands go back through RESTART; DOS's don't (one that
-        // started a program, PR#6 and its HELLO, ends as the program does).
-        if (mode === "ready" && !BASIC_COMMANDS.has(trimmed.split(/\s+/)[0])) restartCrdo = false;
+        // BASIC's own commands go back through RESTART; DOS's don't unless MON C
+        // was on before or after the command (one that started a program, PR#6
+        // and its HELLO, ends as the program does).
+        if (mode === "ready" && !BASIC_COMMANDS.has(trimmed.split(/\s+/)[0]) && !(monCBefore || monC)) restartCrdo = false;
         if (pendingOut.length) { mode = "running"; slice(); return; }
       } else {
         if (dialect === "int") for (const st of splitStatements(trimmed)) checkSyntax(st, true);
@@ -3592,7 +3632,7 @@ export function createBasic({
     placeProgram("fp");
     speed = 255;
     volume = 254;
-    monCommands = false;
+    monC = monI = monO = false;
     Object.assign(ssc, { in: false, out: false, echo: false, typing: null, printing: null, resume: false });
     clearScreen();
     if (screenText) { write(screenText, "0"); newline(); }

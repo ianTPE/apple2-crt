@@ -164,7 +164,7 @@ Applesoft 程式裡的 `&` 會像真機一樣，經 page 3 的向量（`$3F5`，
 ]INIT HELLO,V12                     抹除已存檔案、設定磁片編號（1–254）並存下目前程式
 ]INT                                切換至 Integer BASIC（> 提示字元，16 位元整數）
 >FP                                 切回 Applesoft（] 提示字元）
-]MON C  ]NOMON                      切換是否回顯程式送出的 DOS 指令
+]MON C,I  ]NOMON C,I                回顯 DOS 指令（C）與從檔案讀入的內容（I）
 ]10 PRINT CHR$(4);"CATALOG"         在程式裡用 Ctrl-D 送出 DOS 指令
 ```
 

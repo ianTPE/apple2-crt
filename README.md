@@ -164,7 +164,7 @@ Executing `BRK` or jumping to any unmapped `$C000–$FFFF` address prints the PC
 ]INIT HELLO,V12                     erases saved files, sets volume (1–254), saves program
 ]INT                                switch to Integer BASIC (> prompt, 16-bit ints)
 >FP                                 switch back to Applesoft (] prompt)
-]MON C  ]NOMON                      echo DOS commands issued by a program
+]MON C,I  ]NOMON C,I                echo DOS commands (C) and lines read from a file (I)
 ]10 PRINT CHR$(4);"CATALOG"         issue a DOS command from BASIC via Ctrl-D
 ```
 
