@@ -354,3 +354,50 @@ test("code in the language card runs, and a ROM routine's address left 0 there i
   await b.run("CALL 53248");
   assert.match(b.printed, /\nA\n?$/);
 });
+
+// Robotwar's editor: SETVID and SETKBD point CSW and KSW back at the Monitor
+// (DOS 3.2.1 then goes through them), SETWND sets the window's top, NXTCHAR
+// ($FD75) reads on into $200 from X.
+test("SETVID, SETKBD, SETWND; NXTCHAR goes on with the line from X", async () => {
+  const b = machine();
+  // LDA #0: STA $36: STA $37: JSR SETVID: JSR SETKBD: LDA #5: JSR SETWND: RTS
+  await b.load(0x300, [0xa9, 0, 0x85, 0x36, 0x85, 0x37, 0x20, 0x93, 0xfe, 0x20, 0x89, 0xfe, 0xa9, 5, 0x20, 0x4b, 0xfb, 0x60]);
+  await b.run("CALL 768: PRINT PEEK(54);\" \";PEEK(55);\" \";PEEK(56);\" \";PEEK(57);\" \";PEEK(34);\" \";PEEK(35);\" \";PEEK(37)");
+  assert.match(b.printed, /\n240 253 27 253 5 24 23\n/);
+  // LDA #$C1: STA $200: LDX #1: JSR NXTCHAR: STX $340: RTS
+  await b.run("TEXT");
+  await b.load(0x300, [0xa9, 0xc1, 0x8d, 0x00, 0x02, 0xa2, 1, 0x20, 0x75, 0xfd, 0x8e, 0x40, 0x03, 0x60]);
+  await b.run("CALL 768");
+  b.submit("BC"); await settle(b);
+  await b.run('PRINT PEEK(832);" ";PEEK(512);PEEK(513);PEEK(514);PEEK(515)');
+  assert.match(b.printed, /\n3 193194195141\n/);
+});
+
+// Robotwar's scheduler reads a typed number with FIN ($EC4A), its test bench
+// steps with MUL10 ($EA39) and DIV10 ($EA55); GETADR puts FAC in $50, $51.
+test("FIN reads a number at TXTPTR into FAC; MUL10 and DIV10", async () => {
+  const b = machine();
+  const fin = (ops) => [0xa9, 0x50, 0x85, 0xb8, 0xa9, 3, 0x85, 0xb9, 0x20, 0x4a, 0xec, ...ops, 0x20, 0x52, 0xe7, 0x60];
+  await b.load(0x350, [...Buffer.from(" 1234:")]);
+  await b.load(0x300, fin([0x20, 0x39, 0xea]));                           // FIN, MUL10, GETADR
+  await b.run('CALL 768: PRINT PEEK(80) + PEEK(81) * 256;" ";PEEK(184)');
+  assert.match(b.printed, /\n12340 85\n/);                               // TXTPTR at the ":"
+  await b.load(0x300, fin([0x20, 0x55, 0xea, 0x20, 0x39, 0xea, 0x20, 0x55, 0xea, 0x20, 0x55, 0xea])); // /10 *10 /10 /10
+  await b.run("CALL 768: PRINT PEEK(80) + PEEK(81) * 256");
+  assert.match(b.printed, /\n12\n$/);
+});
+
+// As the ROM: BLTU's loop leaves in A the last byte it copied, before the
+// page step; CLEARC leaves X $F8 and Y its return address's low byte.
+test("BLTU's loop leaves A the last byte copied; CLEARC leaves X and Y as the ROM did", async () => {
+  const b = machine();
+  await b.run("POKE 150,0: POKE 151,48: POKE 148,0: POKE 149,49: POKE 12288,165: POKE 12032,90: POKE 12289,7");
+  // LDX #1: LDY #1: JSR $D3C3: STA $340: RTS
+  await b.load(0x300, [0xa2, 1, 0xa0, 1, 0x20, 0xc3, 0xd3, 0x8d, 0x40, 0x03, 0x60]);
+  await b.run('CALL 768: PRINT PEEK(832);" ";PEEK(12544);" ";PEEK(12545)');
+  assert.match(b.printed, /\n165 165 7\n/);
+  // LDX #1: JSR CLEARC: STX $340: STY $341: JMP $C0FF (back to BASIC: CLEARC left only its own return)
+  await b.load(0x310, [0xa2, 1, 0x20, 0x6c, 0xd6, 0x8e, 0x40, 0x03, 0x8c, 0x41, 0x03, 0x4c, 0xff, 0xc0]);
+  await b.run('A = 1: CALL 784: PRINT PEEK(832);" ";PEEK(833);" ";A');
+  assert.match(b.printed, /\n248 20 0\n/);
+});

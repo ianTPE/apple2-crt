@@ -341,6 +341,31 @@ test("PRINT goes through the program's output hook that DOS 3.3 keeps at $AA53",
   assert.doesNotMatch(text, /ABC/);
 });
 
+// A routine may leave TXTPTR in another line: on from there, as NEWSTT went.
+// Here it moves TXTPTR to line 20's 0, so line 30 is next and 20 is skipped.
+test("& goes on from wherever the routine leaves TXTPTR, another line's end too", async () => {
+  // Along the links from TXTTAB to line 20 (the third), then TXTPTR to its 0.
+  const SKIP = [0xa0, 0, 0xb1, 0x67, 0x85, 0x06, 0xc8, 0xb1, 0x67, 0x85, 0x07,   // $06,$07 = line 10's address
+    0xa0, 0, 0xb1, 0x06, 0xaa, 0xc8, 0xb1, 0x06, 0x85, 0x07, 0x86, 0x06,          // line 20's
+    0xa0, 4, 0xb1, 0x06, 0xf0, 0x03, 0xc8, 0xd0, 0xf9,                             // Y to its 0
+    0x98, 0x18, 0x65, 0x06, 0x85, 0xb8, 0xa5, 0x07, 0x69, 0, 0x85, 0xb9, 0x60];
+  const { text } = await drive(buildDisk([
+    { name: "SKIP", type: "B", bytes: [0, 3, SKIP.length, 0, ...SKIP] },
+    { name: "PROG", type: "A", bytes: applesoftFile([
+      [5, 'POKE 1013,76:POKE 1014,0:POKE 1015,3:PRINT CHR$(4)"BLOAD SKIP"'],
+      [10, "IF 1 THEN &"], [20, 'PRINT "BAD"'], [30, 'PRINT "OK"'],
+    ]) },
+  ]), ["RUN PROG"]);
+  assert.match(text, /\nOK$/);
+  assert.doesNotMatch(text, /BAD/);
+});
+
+// DOS took its command at the return, one in the text as well as the line's.
+test("a DOS command runs at a CHR$(13) in what's printed", async () => {
+  const { text } = await drive(sampleDisk(), ['10 PRINT CHR$(4);"CATALOG";CHR$(13);"AFTER"', "RUN"]);
+  assert.match(text, /RUN\n\nDISK VOLUME 017\n[\s\S]*MY GAME[\s\S]*\nAFTER\n/);
+});
+
 test("BLOAD at $D000 goes to the language card when it takes writes, and nowhere when it doesn't", async () => {
   const { text } = await drive(codeDisk(), [
     // two reads of $C083: read and write the card's RAM, bank 2

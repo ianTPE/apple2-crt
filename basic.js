@@ -33,7 +33,7 @@ const asBasicError = (e) => (e instanceof RangeError ? new BasicError("OUT OF ME
 const fail = (message) => { throw new BasicError(message); };
 
 // --- Tokens -----------------------------------------------------------------
-const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E([+-]?\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*\$?)|(<=|>=|<>|[-+*/^=<>(),;:?#&]))/y;
+const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E([+-]?\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*[$%]?)|(<=|>=|<>|[-+*/^=<>(),;:?#&]))/y;
 
 function tokenize(source) {
   const tokens = [];
@@ -659,9 +659,12 @@ export function createBasic({
       else if (a === 36 || a === 37) writeMemory(a, v); else ram[a] = v;
     }
     gfxVersion++;
-    // DOS kept the last BLOAD's length at $AA60 and address at $AA72.
-    ram[0xaa60] = length & 255; ram[0xaa61] = length >> 8;
-    ram[0xaa72] = at & 255; ram[0xaa73] = at >> 8;
+    // DOS 3.3 kept the last BLOAD's length at $AA60 and address at $AA72
+    // (DOS 3.2.1 has executable code at $AA5E-$AA75, so don't overwrite it).
+    if (!(ram[0x9e22] === 0x4c && word16(0x9e23) === 0xa476)) {
+      ram[0xaa60] = length & 255; ram[0xaa61] = length >> 8;
+      ram[0xaa72] = at & 255; ram[0xaa73] = at >> 8;
+    }
     return at;
   }
   // BSAVE NAME,A$2000,L$100 to the disk in the drive: over a B file already
@@ -1262,20 +1265,31 @@ export function createBasic({
   }
 
   // Applesoft variable names are significant only in their first two characters
-  // (plus the "$" suffix): COLR$ and CO$, LARGE$ and LA$ are the same variable.
+  // (plus the "$" or "%" after them): COLR$ and CO$, LARGE$ and LA$ are the
+  // same variable. A name ending in % is an integer one (Applesoft's only;
+  // Integer BASIC has no %).
   const varKey = (n) => {
-    if (dialect !== "fp") return n;
-    const s = n.endsWith("$") ? "$" : "";
+    if (dialect !== "fp") { if (n.endsWith("%")) fail("SYNTAX"); return n; }
+    const s = /[$%]$/.test(n) ? n.at(-1) : "";
     return (s ? n.slice(0, -1) : n).slice(0, 2) + s;
   };
+  // A number as the variable named keeps it: an integer one (A%) cut toward 0,
+  // -32768 to 32767 (AYINT, $E10C), else ?ILLEGAL QUANTITY ERROR.
+  function numberFor(name, value) {
+    if (typeof value !== "number") return value;
+    if (dialect === "int") {
+      value = Math.trunc(value);
+      if (Math.abs(value) > 32767) fail(">32767");
+    } else if (name.endsWith("%")) {
+      value = Math.trunc(value) || 0;
+      if (value < -32768 || value > 32767) fail("ILLEGAL QUANTITY");
+    }
+    return value;
+  }
   function assign(name, value) {
     name = varKey(name);
     if (name.endsWith("$") !== (typeof value === "string")) fail("TYPE MISMATCH");
-    if (typeof value === "number" && dialect === "int") {
-      value = Math.trunc(value);
-      if (Math.abs(value) > 32767) fail(">32767");
-    }
-    variables.set(name, value);
+    variables.set(name, numberFor(name, value));
   }
 
   // Arrays live among the variables as "A(": { dims, cells }. A(10) holds
@@ -1305,8 +1319,7 @@ export function createBasic({
       get: () => array.cells[index],
       set: (v) => {
         if (name.endsWith("$") !== (typeof v === "string")) fail("TYPE MISMATCH");
-        if (typeof v === "number" && dialect === "int") { v = Math.trunc(v); if (Math.abs(v) > 32767) fail(">32767"); }
-        array.cells[index] = v;
+        array.cells[index] = numberFor(name, v);
       },
     };
   }
@@ -1315,6 +1328,16 @@ export function createBasic({
   // A function that calls itself ran Applesoft out of stack: ?OUT OF MEMORY.
   // Bounded here, so it is an error and not a frozen machine.
   let fnDepth = 0;
+  // The innermost loop of that variable (or any, for null) that NEXT and FOR
+  // see: in Applesoft only those since the last GOSUB, as FNDFOR stopped at
+  // its frame; Integer BASIC kept FOR and GOSUB on stacks of their own.
+  function loopIndex(name) {
+    for (let k = loops.length - 1; k >= 0; k--) {
+      if (dialect === "fp" && loops[k].depth !== calls.length) return -1;
+      if (name === null || loops[k].name === name) return k;
+    }
+    return -1;
+  }
   function callFn(fnName, arg) {
     const fn = variables.get("FN " + fnName) ?? fail("UNDEF'D FUNCTION");
     if (fnDepth >= 100) fail("OUT OF MEMORY");
@@ -1342,7 +1365,8 @@ export function createBasic({
         let item = "", quoted = false, wasQuoted = false;
         const push = () => { items.push({ value: wasQuoted ? item : item.trim(), quoted: wasQuoted, line: line.n }); item = ""; wasQuoted = false; };
         for (const ch of statement.slice(4)) {
-          if (ch === '"') { quoted = !quoted; wasQuoted = true; continue; }
+          // The spaces before an opening quote are skipped, as READ's CHRGET skipped them.
+          if (ch === '"') { if (!quoted && !wasQuoted && !item.trim()) item = ""; quoted = !quoted; wasQuoted = true; continue; }
           if (ch === "," && !quoted) { push(); continue; }
           if (wasQuoted && !quoted) continue; // text after a closing quote
           item += ch;
@@ -1528,10 +1552,14 @@ export function createBasic({
       case "PRINT": return print(p);
       case "INPUT": return input(p);
       case "HTAB": {
-        const col = Math.floor(p.expression());
-        if (col < 1 || col > WIDTH) fail("ILLEGAL QUANTITY");
+        // As the ROM ($F7E7): a byte, less one, wrapping; past the 40th
+        // column a return for each 40 (HTAB 0 is column 16, six lines down).
+        const n = Math.floor(p.expression());
+        if (n < 0 || n > 255) fail("ILLEGAL QUANTITY");
         end(p);
-        screenOp(() => { cx = col - 1; });
+        let col = (n - 1) & 255;
+        for (; col >= WIDTH; col -= WIDTH) newline();
+        screenOp(() => { cx = col; });
         return;
       }
       case "VTAB": {
@@ -1551,6 +1579,8 @@ export function createBasic({
       }
       case "RETURN": {
         const back = calls.pop() ?? fail("RETURN WITHOUT GOSUB");
+        // Applesoft's RETURN took the subroutine's FOR loops off the stack with it.
+        if (dialect === "fp") while (loops.length && loops.at(-1).depth > calls.length) loops.pop();
         code = back.code; pc = back.pc;
         return;
       }
@@ -1565,6 +1595,7 @@ export function createBasic({
       case "FOR": {
         const v = { value: p.name() };
         if (v.value.endsWith("$")) fail("TYPE MISMATCH");
+        if (v.value.endsWith("%")) fail("SYNTAX");              // Applesoft's FOR takes no integer variable
         p.need("=");
         const from = p.expression();
         p.need("TO");
@@ -1572,17 +1603,19 @@ export function createBasic({
         const step = p.take("STEP") ? p.expression() : 1;
         end(p);
         assign(v.value, from);
-        const existing = loops.findIndex((l) => l.name === v.value);
+        // A FOR of a variable already looping drops that loop and those inside
+        // it. Applesoft looked for it on its one stack only back to the last
+        // GOSUB (FNDFOR, $D365): one in a subroutine leaves the caller's be.
+        const existing = loopIndex(v.value);
         if (existing >= 0) loops.length = existing;
-        loops.push({ name: v.value, to, step, code, pc });
+        loops.push({ name: v.value, to, step, code, pc, depth: calls.length });
         return;
       }
       case "NEXT": {
         const names = [];
         if (!p.done()) do names.push(p.name()); while (p.take(","));
         for (const name of names.length ? names : [null]) {
-          let index = loops.length - 1;
-          if (name) while (index >= 0 && loops[index].name !== name) index--;
+          const index = name ? loopIndex(name) : loopIndex(null);
           if (index < 0) fail("NEXT WITHOUT FOR");
           loops.length = index + 1;
           const loop = loops[index];
@@ -1824,22 +1857,32 @@ export function createBasic({
     setWord(0xb8, amp);
     romChrget(true);                        // the character after it, in A
     startMachineCode(0x3f5, "basic");
-    machine.amp = { li, n: line.n };
+    machine.amp = true;
   }
   // Back from the routine: on from TXTPTR, at a ":" (the statement after it)
-  // or the line's 0 (the next line), as NEWSTT went on; anything else there is
-  // ?SYNTAX ERROR. The line is looked for again: the routine may have moved
+  // or a line's 0 (the line after that one), as NEWSTT went on; anything else
+  // there is ?SYNTAX ERROR. The line is the one TXTPTR is in, found along the
+  // links again: the routine may have moved TXTPTR to another line, or moved
   // the program (Ten Little Robots' & LOMEM: moves it up to $6000).
-  function ampersandDone({ li, n }) {
-    const at = word16(0xb8), start = ramLine(n);
+  function ampersandDone() {
+    const at = word16(0xb8);
+    let line = null;
+    for (let l = word16(0x67), guard = 0; guard < 4096 && l >= 0x800 && l < 0xc000; guard++) {
+      const link = word16(l);
+      if (!link || link <= l) break;
+      if (at >= l + 4 && at < link) { line = l; break; }
+      l = link;
+    }
+    const li = line === null ? -1 : programCode.findIndex((c) => c.n === word16(line + 2));
+    if (li < 0) fail("SYNTAX");
     if (ram[at] === 0) { pc = { li: li + 1, si: 0 }; return; }
-    if (ram[at] !== 0x3a || start === null || at < start + 4) fail("SYNTAX");
+    if (ram[at] !== 0x3a) fail("SYNTAX");
     let si = 0, quoted = false;
-    for (let a = start + 4; a <= at; a++) {
+    for (let a = line + 4; a <= at; a++) {
       if (ram[a] === 0x22) quoted = !quoted;
       else if (ram[a] === 0x3a && !quoted) si++;
     }
-    pc = { li, si };
+    code = programCode; pc = { li, si };
   }
   // CHRGET ($B1) and CHRGOT ($B7), which Applesoft copies into page zero:
   // the character at TXTPTR, CHRGET stepping on to it first, blanks skipped;
@@ -1886,6 +1929,38 @@ export function createBasic({
     setWord(0xb8, p.i ? after[tokens[p.i - 1].end - 1] : from);
     return v;
   }
+  // FIN ($EC4A): ASCII number at TXTPTR (spaces skipped, as CHRGET does) into FAC.
+  function romFin() {
+    let at = word16(0xb8), s = "";
+    const skip = () => { while (readMemory(at) === 0x20) at = (at + 1) & 0xffff; };
+    skip();
+    const first = readMemory(at);
+    if (first === 0x2b || first === 0x2d) { s += String.fromCharCode(first); at = (at + 1) & 0xffff; skip(); }
+    let digits = false, dot = false;
+    for (;;) {
+      const c = readMemory(at);
+      if (c === 0x20) { at = (at + 1) & 0xffff; continue; }
+      if (c >= 0x30 && c <= 0x39) { s += String.fromCharCode(c); digits = true; at = (at + 1) & 0xffff; continue; }
+      if (c === 0x2e && !dot) { s += "."; dot = true; at = (at + 1) & 0xffff; continue; }
+      if (digits && (c === 0x45 || c === 0x65)) {
+        s += "E"; at = (at + 1) & 0xffff; skip();
+        const sg = readMemory(at);
+        if (sg === 0x2b || sg === 0x2d) { s += String.fromCharCode(sg); at = (at + 1) & 0xffff; skip(); }
+        while (readMemory(at) === 0x20 || (readMemory(at) >= 0x30 && readMemory(at) <= 0x39)) {
+          if (readMemory(at) !== 0x20) s += String.fromCharCode(readMemory(at));
+          at = (at + 1) & 0xffff;
+        }
+      }
+      break;
+    }
+    setWord(0xb8, at);
+    const v = digits ? Number(s) : 0;
+    const fac = facBytes(Number.isFinite(v) ? v : 0) ?? fail("OVERFLOW");
+    fac.forEach((b, k) => { ram[0x9d + k] = b; });
+    ram[0xac] = 0;
+    cpu.a = ram[0xa2];
+    setNZC(cpu.a, cpu.a ? 0 : 1);
+  }
   // FRMNUM ($DD67): the numeric expression at TXTPTR into FAC, as GETBYT reads it.
   function romFrmnum() {
     const v = expressionAtTxtptr();
@@ -1906,8 +1981,8 @@ export function createBasic({
   // BLTU's copying loop, from $D3C3: (HIGHTR $96),Y to (HIGHDS $94),Y, Y bytes
   // down to 0, then a page down, X pages in all.
   function romBltu() {
-    let x = cpu.x, y = cpu.y;
-    const copy = () => writeMemory((word16(0x94) + y) & 0xffff, readMemory((word16(0x96) + y) & 0xffff));
+    let x = cpu.x, y = cpu.y, last = 0;
+    const copy = () => { last = readMemory((word16(0x96) + y) & 0xffff); writeMemory((word16(0x94) + y) & 0xffff, last); };
     for (;;) {
       copy(); y = (y - 1) & 255;
       if (y) continue;
@@ -1916,7 +1991,7 @@ export function createBasic({
       if (!x) break;
       y = 255;
     }
-    cpu.a = readMemory(word16(0x96)); cpu.x = 0; cpu.y = 0; setNZC(0, cpu.p & 1);
+    cpu.a = last; cpu.x = 0; cpu.y = 0; setNZC(0, cpu.p & 1);   // A the last byte copied
   }
   // CLEARC ($D66C), CLEAR's work: no variables, strings from HIMEM, DATA from
   // the start, the stack (FOR and GOSUB with it) back to $F8.
@@ -1926,9 +2001,9 @@ export function createBasic({
     setWord(0x7d, (word16(0x67) - 1) & 0xffff);
     ram[0x52] = 0x55; ram[0x7a] = 0; ram[0x14] = 0;
     variables = new Map(); loops = []; calls = []; dataNext = 0;
-    const lo = cpu.pull(), hi = cpu.pull();
+    const lo = cpu.pull(), hi = cpu.pull();               // PLA: TAY: PLA: LDX #$F8: TXS: PHA: TYA: PHA
     cpu.s = 0xf8; cpu.push(hi); cpu.push(lo);
-    cpu.a = 0; setNZC(0, cpu.p & 1);
+    cpu.x = 0xf8; cpu.y = lo; cpu.a = 0; setNZC(0, cpu.p & 1);
   }
   // SYNCHR ($DEC0): the character at TXTPTR must be A, then CHRGET.
   function romSynchr(c) {
@@ -1939,7 +2014,7 @@ export function createBasic({
   function leaveMachineCode() {
     const from = machine?.from, amp = machine?.amp;
     machine = null;
-    if (amp) ampersandDone(amp);
+    if (amp) ampersandDone();
     if (from === "monitor" || from === "dos") { mode = "ready"; freshLine(); execSoon(); }
   }
   // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
@@ -2030,12 +2105,14 @@ export function createBasic({
     if (kbd & 0x80) { cpu.a = kbd; kbd &= 0x7f; returnFromRom(); return; }
     machineWait = "key"; mode = "get";
   }
-  function getLine(prompt) {
+  let lineStart = 0;
+  function getLine(prompt, startX = 0) {
+    lineStart = startX;
     if (reading) {
-      const text = fileLine().slice(0, 255);
-      for (let k = 0; k < text.length; k++) ram[0x200 + k] = text.charCodeAt(k) | 0x80;
-      ram[0x200 + text.length] = 0x8d;
-      cpu.x = text.length;
+      const text = fileLine().slice(0, 255 - lineStart);
+      for (let k = 0; k < text.length; k++) ram[0x200 + lineStart + k] = text.charCodeAt(k) | 0x80;
+      ram[0x200 + lineStart + text.length] = 0x8d;
+      cpu.x = lineStart + text.length;
       returnFromRom();
       return;
     }
@@ -2094,7 +2171,7 @@ export function createBasic({
     DEC0: () => romSynchr(cpu.a), DEB8: () => romSynchr(0x29), DEBB: () => romSynchr(0x28), DEBE: () => romSynchr(0x2c),
     DEC9: () => fail("SYNTAX"), E199: () => fail("ILLEGAL QUANTITY"),
     // FRMNUM, GETADR, BLTU's loop and CLEAR, for Ten Little Robots' & LOMEM:.
-    DD67: romFrmnum, E752: romGetadr, D3C3: romBltu, D66C: romClear,
+    DD67: romFrmnum, E752: romGetadr, EC4A: romFin, D3C3: romBltu, D66C: romClear,
     // Applesoft's error handler: X is the message's offset in its table.
     D412: () => fail(Object.keys(ERROR_CODES).find((k) => ERROR_CODES[k] === cpu.x && cpu.x >= 16 || k === "NEXT WITHOUT FOR" && cpu.x === 0) ?? "SYNTAX"),
     // DRAW: the shape at (X,Y), turned A, from the last point, SCALE at $E7.
@@ -2119,7 +2196,8 @@ export function createBasic({
     FC22: () => { const r = readMemory(37); cy = Math.min(r, ROWS - 1); vtabz(r); }, FC24: () => vtabz(cpu.a), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); vtabz(cpu.a); }, // VTAB, VTABZ, TABV
     FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
     FE80: () => { ram[0x32] = 0x3f; }, FE84: () => { ram[0x32] = 0xff; },   // SETINV, SETNORM
-    FE89: () => {}, FE93: () => {},                                         // SETKBD, SETVID
+    FE89: () => { ram[0x38] = 0x1b; ram[0x39] = 0xfd; cpu.a = 0xfd; cpu.x = 0x38; cpu.y = 0x1b; }, // SETKBD
+    FE93: () => { ram[0x36] = 0xf0; ram[0x37] = 0xfd; cpu.a = 0xfd; cpu.x = 0x36; cpu.y = 0xf0; }, // SETVID
     FF58: () => {},                                                         // IORTS: a bare RTS, called to find the slot
     // The Disk II's boot ROM in slot 6 (below): boot, and read a sector.
     C600: () => { bootSlot6(); return "jump"; }, C65C: () => { readSector(); return "jump"; },
@@ -2127,6 +2205,7 @@ export function createBasic({
     // SETTXT past its $C051: the full window, the cursor to the bottom, the
     // display left as it is (Ten Little Robots calls it under its graphics).
     FB3C: () => { ram[32] = 0; ram[33] = WIDTH; ram[34] = 0; ram[35] = ROWS; ram[37] = 23; cy = 23; vtabz(23); cpu.a = 23; },
+    FB4B: () => { ram[32] = 0; ram[33] = WIDTH; ram[34] = cpu.a; ram[35] = ROWS; ram[37] = 23; cy = 23; vtabz(23); cpu.a = 23; }, // SETWND
     FB6F: () => { cpu.a = ram[0x3f3] ^ 0xa5; ram[0x3f4] = cpu.a; },        // SETPWRC: the reset vector's check byte
     // RESET, as code reaches it with JMP ($FFFC) (Montezuma's Revenge, to start
     // the code it has put at $0000): SETNORM, INIT, the keyboard's strobe
@@ -2161,6 +2240,7 @@ export function createBasic({
     FD0C: () => { waitForKey(); return "wait"; }, FD1B: () => { waitForKey(); return "wait"; }, // RDKEY, KEYIN
     FD35: () => { waitForKey(); return "wait"; },                           // RDCHAR
     FD6A: () => { getLine(true); return "wait"; }, FD6F: () => { getLine(false); return "wait"; }, // GETLN, GETLN1
+    FD75: () => { getLine(false, cpu.x); return "wait"; },                   // NXTCHAR (GETLN from X)
     FD67: () => { newline(); getLine(true); return "wait"; },               // GETLNZ
     // Monitor: lo-res graphics, the colour byte at $30
     F800: () => loresBlock(cpu.y, cpu.a, ram[0x30] & 15),                  // PLOT: Y across, A down
@@ -2577,16 +2657,21 @@ export function createBasic({
     }
     // DOS 3.3 CHR$(4) (Ctrl-D) hook at the start of a printed line.
     if (dosPending !== null || (atLineStart && buf.startsWith("\x04"))) {
-      const part = dosPending !== null ? dosPending + buf : buf.slice(1);
-      if (!newlineAfter) { dosPending = part; return; }
+      let part = dosPending !== null ? dosPending + buf : buf.slice(1);
+      // DOS took the command at its return, a CHR$(13) in the text too: what
+      // follows it prints as it would after any line.
+      const cr = part.indexOf("\r");
+      let after = null;
+      if (cr >= 0) { after = part.slice(cr + 1); part = part.slice(0, cr); }
+      else if (!newlineAfter) { dosPending = part; return; }
       dosPending = null;
       const dosCmd = part.trim().toUpperCase();
       // Any DOS command ends READ (PRINT D$ alone is the usual way, and prints
       // nothing). DOS took the line whatever it was: one it didn't know is its
       // SYNTAX ERROR.
       reading = null;
-      if (!dosCmd) return;
-      if (!command(dosCmd, true)) fail("SYNTAX ERROR");
+      if (dosCmd && !command(dosCmd, true)) fail("SYNTAX ERROR");
+      if (after) emitPrint(after + (newlineAfter ? "\n" : ""));
       return;
     }
     if (ssc.out) { for (const ch of buf + (newlineAfter ? "\r" : "")) cardOut(ch === LF ? "\n" : ch); return; }
@@ -3048,11 +3133,12 @@ export function createBasic({
   function answer(line) {
     write(inputPrompt + line + "\n", false);
     if (machineWait === "line") {
-      // GETLN: the line at $200 with the high bit set, then a return; X its length.
-      const text = line.slice(0, 255);
-      for (let k = 0; k < text.length; k++) ram[0x200 + k] = text.charCodeAt(k) | 0x80;
-      ram[0x200 + text.length] = 0x8d;
-      cpu.x = text.length;
+      // GETLN: the line at $200+lineStart with the high bit set, then a return; X its length.
+      const text = line.slice(0, 255 - lineStart);
+      for (let k = 0; k < text.length; k++) ram[0x200 + lineStart + k] = text.charCodeAt(k) | 0x80;
+      ram[0x200 + lineStart + text.length] = 0x8d;
+      cpu.x = lineStart + text.length;
+      lineStart = 0;
       machineWait = null;
       mode = "running";
       returnFromRom();
@@ -3135,7 +3221,7 @@ export function createBasic({
     kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
     cpu.p = 0x24; cpu.s = 0xff; cpu.a = cpu.x = cpu.y = 0;   // RESET: the ROM's handler does CLD first
-    ram.fill(0); lcRam.fill(0); resetLanguageCard(); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+    ram.fill(0); lcRam.fill(0); resetLanguageCard(); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0x36] = 0xf0; ram[0x37] = 0xfd; ram[0x38] = 0x1b; ram[0x39] = 0xfd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
     placeProgram("fp");

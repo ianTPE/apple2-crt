@@ -485,6 +485,7 @@ export function floatingPoint(c, m, read = (a) => m[a], write = (a, v) => { m[a]
     0xe301: () => { m[0x11] = 0; int16(0, c.y); },       // SNGFLT: Y
     0xe7a7: () => sum(true), 0xe7be: () => sum(),        // FSUB, FADD
     0xe97f: multiply, 0xe9e3: () => load(g),             // FMULT, CONUPK
+    0xea39: tenTimes, 0xea55: () => { facToArg(); m[0xab] = 0; withPtr(0xea50, () => load(f)); divide(false); }, // MUL10, DIV10
     0xea66: () => divide(true), 0xea69: () => divide(false), // FDIV, FDIVT
     0xeaf9: () => load(f), 0xeb2b: store,                // MOVFM, MOVMF
     0xeb53: argToFac, 0xeb63: facToArg, 0xeb72: rounding, // MOVFA, MOVAF, ROUND

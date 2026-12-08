@@ -824,3 +824,45 @@ test("WNDLFT and WNDWDTH: text starts at the left edge and wraps at the width; T
   const rows = b.screen().text.split("\n");
   assert.deepEqual(rows.slice(0, 3), ["     ABCDEFGHIJ", "     KL", "X"]);
 });
+
+// Ten Little Robots' story, Robot Drawing and Letter Match, and Music Games'
+// Rhythm games use integer variables (V%, JX% = PDL(0)).
+test("integer variables: A% cut toward 0, -32768 to 32767, apart from A; FOR takes none", async () => {
+  const { text } = await session([
+    "A% = -2.7: A = 5: B%(3) = 9.9: PRINT A%;\" \";A;\" \";B%(3)", "C% = 32768", "C% = -32768: PRINT C%",
+    "FOR I% = 1 TO 2: NEXT", 'D% = "X"',
+  ]);
+  assert.match(text, /\n-2 5 9\n/);
+  assert.match(text, /C% = 32768\n\?ILLEGAL QUANTITY ERROR\n/);
+  assert.match(text, /\n-32768\n/);
+  assert.match(text, /NEXT\n\?SYNTAX ERROR\n/);
+  assert.match(text, /\n\?TYPE MISMATCH ERROR$/);
+});
+
+// As the ROM ($F7E7): the byte less one, a return for each 40 past the 40th
+// column. Ten Little Robots' story does HTAB 0.
+test("HTAB 0 is column 16 six lines down, HTAB 41 the next line's first; 256 is too big", async () => {
+  const { b, text } = await session(["HOME: HTAB 0: PRINT \"X\";: PRINT PEEK(36);\" \";PEEK(37)", "HTAB 256"]);
+  assert.equal(b.screen().text.split("\n")[6], "               X16 6");
+  assert.match(text, /\?ILLEGAL QUANTITY ERROR$/);
+});
+
+// Ten Little Robots' story READs DATA "X9" written DATA  "X9" (a space first).
+test("DATA: the spaces before a quote aren't the string's, those in it are", async () => {
+  const { text } = await session(['10 DATA  " X ", Y ,  "Z"', '20 READ A$, B$, C$: PRINT "[";A$;"][";B$;"][";C$;"]"', "RUN"]);
+  assert.match(text, /RUN\n\[ X \]\[Y\]\[Z\]\n/);
+});
+
+// One stack in Applesoft: FOR looks for its variable's loop, NEXT for its
+// loop, only back to the last GOSUB, and RETURN takes the subroutine's loops
+// with it (Music Games' Rhythm 2: FOR PAUSE in a subroutine under FOR PA).
+test("FOR and NEXT don't reach past a GOSUB; RETURN drops the subroutine's loops", async () => {
+  const { text } = await session([
+    '10 FOR PA = 1 TO 2: FOR J = 1 TO 2: GOSUB 100: PRINT PA;J;" ";: NEXT J: NEXT PA: PRINT: GOTO 200',
+    "100 FOR PAUSE = 1 TO 3: NEXT PAUSE: RETURN",
+    "200 FOR I = 1 TO 2: FOR K = 1 TO 2: FOR I = 1 TO 1: NEXT I: NEXT K",
+    "RUN", "NEW", "10 GOSUB 20: NEXT I", "20 FOR I = 1 TO 2: RETURN", "RUN",
+  ]);
+  assert.match(text, /RUN\n41 42 \n\?NEXT WITHOUT FOR ERROR IN 200\n/);
+  assert.match(text, /\?NEXT WITHOUT FOR ERROR IN 10$/);
+});
