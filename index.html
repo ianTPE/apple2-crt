@@ -183,6 +183,23 @@
       border: 1px solid #97937e; border-radius: 50%; background: #d8ceb4;
       color: #24352c; font: 600 11px system-ui; cursor: pointer; }
     #view-dial:active { cursor: grabbing; }
+    /* Disks to play: links to the Internet Archive, downloaded by the visitor. */
+    #disks-open { position: fixed; top: 14px; left: 14px; z-index: 2; cursor: pointer; padding: 8px 12px;
+      background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
+      font: 600 14px system-ui, sans-serif; letter-spacing: 0.04em; box-shadow: 0 2px 5px #17201b40; }
+    #disks { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto;
+      padding: 16px 20px; border: 1px solid #97937e; border-radius: 10px; background: #f4f1e8; color: #1c2620;
+      font: 16px/1.5 system-ui, sans-serif; box-shadow: 0 8px 24px #0004; }
+    #disks::backdrop { background: #0003; }
+    #disks h2 { margin: 0 0 6px; font-size: 20px; }
+    #disks h3 { margin: 10px 0 4px; font-size: 16px; }
+    #disks p { margin: 0; }
+    #disks .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 24px; }
+    #disks ul { margin: 0; padding-left: 20px; }
+    #disks a { color: #145a46; }
+    #disks small { color: #5b625c; }
+    #disks > button { margin-top: 12px; cursor: pointer; padding: 6px 14px; font: inherit;
+      background: #343b34; color: #eae5d5; border: 1px solid #97937e; border-radius: 5px; }
   </style>
   <script type="importmap">
     { "imports": {
@@ -228,6 +245,47 @@
     title="The 1200 baud modem on the serial card in slot 2. HS: 1200 baud. AA: answers calls (off). CD: carrier, the call is through. OH: off hook, on the line. RD / SD: receiving / sending. TR: the computer is ready. MR: power.">
     <div class="lamps"><span class="lamp" data-lamp="HS">HS</span><span class="lamp" data-lamp="AA">AA</span><span class="lamp" data-lamp="CD">CD</span><span class="lamp" data-lamp="OH">OH</span><span class="lamp" data-lamp="RD">RD</span><span class="lamp" data-lamp="SD">SD</span><span class="lamp" data-lamp="TR">TR</span><span class="lamp" data-lamp="MR">MR</span></div>
     <div class="model">1200 MODEM</div>
+  </div>
+  <button type="button" id="disks-open" popovertarget="disks" title="Disks to play: where to download them">DISKS</button>
+  <div id="disks" popover aria-labelledby="disks-title">
+    <h2 id="disks-title">Disks to play</h2>
+    <p>Each link opens the disk's page at the Internet Archive. Download its <b>.woz</b> file there,
+      then drop it on this page (or click the Disk II) and it starts. These boot and run here.</p>
+    <div class="cols">
+      <div><h3>Learning</h3><ul>
+        <li><a href="https://archive.org/details/a2woz_Stickybear_ABC_1982_Optimum_Resource" target="_blank" rel="noopener">Stickybear ABC</a> <small>letters, 1982</small></li>
+        <li><a href="https://archive.org/details/a2woz_Stickybear_Numbers_1982_Optimum_Resource" target="_blank" rel="noopener">Stickybear Numbers</a> <small>counting, 1982</small></li>
+        <li><a href="https://archive.org/details/a2woz_Galaxy_Math_1982_Random_House" target="_blank" rel="noopener">Galaxy Math</a> <small>sums, 1982</small></li>
+        <li><a href="https://archive.org/details/a2woz_Math_Man_1984_Scholastic" target="_blank" rel="noopener">Math Man</a> <small>sums, 1984</small></li>
+        <li><a href="https://archive.org/details/a2woz_Music_Games_1982_Sams_Software" target="_blank" rel="noopener">Music Games</a> <small>notes and tunes, 1982</small></li>
+        <li><a href="https://archive.org/details/a2woz_Ten_Little_Robots_1983_Unicorn_Software" target="_blank" rel="noopener">Ten Little Robots</a> <small>counting, 1983</small></li>
+      </ul></div>
+      <div><h3>Games</h3><ul>
+        <li><a href="https://archive.org/details/wozaday_Lode_Runner" target="_blank" rel="noopener">Lode Runner</a></li>
+        <li><a href="https://archive.org/details/wozaday_Karateka" target="_blank" rel="noopener">Karateka</a></li>
+        <li><a href="https://archive.org/details/wozaday_Frogger" target="_blank" rel="noopener">Frogger</a></li>
+        <li><a href="https://archive.org/details/wozaday_Donkey_Kong" target="_blank" rel="noopener">Donkey Kong</a></li>
+        <li><a href="https://archive.org/details/wozaday_Ms_Pac_Man" target="_blank" rel="noopener">Ms. Pac-Man</a></li>
+        <li><a href="https://archive.org/details/a2woz_Dig_Dug" target="_blank" rel="noopener">Dig Dug</a></li>
+        <li><a href="https://archive.org/details/a2woz_Centipede" target="_blank" rel="noopener">Centipede</a></li>
+        <li><a href="https://archive.org/details/wozaday_Hard_Hat_Mack" target="_blank" rel="noopener">Hard Hat Mack</a></li>
+        <li><a href="https://archive.org/details/wozaday_Snack_Attack" target="_blank" rel="noopener">Snack Attack</a></li>
+        <li><a href="https://archive.org/details/a2woz_Lock_N_Chase" target="_blank" rel="noopener">Lock 'n' Chase</a></li>
+        <li><a href="https://archive.org/details/a2woz_Jungle_Hunt" target="_blank" rel="noopener">Jungle Hunt</a></li>
+        <li><a href="https://archive.org/details/wozaday_Apple_Stellar_Invaders" target="_blank" rel="noopener">Apple Stellar Invaders</a></li>
+        <li><a href="https://archive.org/details/a2woz_Space_Raiders_1983_General_Masters" target="_blank" rel="noopener">Space Raiders</a></li>
+        <li><a href="https://archive.org/details/a2woz_Cannonball_Blitz_1982_On-Line_Systems" target="_blank" rel="noopener">Cannonball Blitz</a></li>
+        <li><a href="https://archive.org/details/wozaday_Crossfire" target="_blank" rel="noopener">Crossfire</a></li>
+        <li><a href="https://archive.org/details/wozaday_Snake_Byte" target="_blank" rel="noopener">Snake Byte</a></li>
+        <li><a href="https://archive.org/details/wozaday_Rescue_Raiders" target="_blank" rel="noopener">Rescue Raiders</a></li>
+        <li><a href="https://archive.org/details/a2woz_Xevious" target="_blank" rel="noopener">Xevious</a></li>
+        <li><a href="https://archive.org/details/a2woz_Battlezone" target="_blank" rel="noopener">Battlezone</a></li>
+        <li><a href="https://archive.org/details/a2woz_Ghostbusters_1984_Activision" target="_blank" rel="noopener">Ghostbusters</a></li>
+        <li><a href="https://archive.org/details/wozaday_Robotwar" target="_blank" rel="noopener">Robotwar</a></li>
+        <li><a href="https://archive.org/details/wozaday_Conan" target="_blank" rel="noopener">Conan</a> <small>side A</small></li>
+      </ul></div>
+    </div>
+    <button type="button" popovertarget="disks" popovertargetaction="hide">Close</button>
   </div>
   <input type="file" id="disk-file" accept=".dsk,.do,.po,.woz" hidden>
   <div id="log"><pre aria-live="polite"></pre><button type="button" id="log-fold" aria-expanded="true" title="Fold the status panel away">–</button></div>
