@@ -186,7 +186,7 @@ A `.woz` image (WOZ 1 or 2, as Applesauce and the [woz-a-day](https://archive.or
 
 ### A printer in slot 1
 
-`PR#1` sends everything the screen shows to a printer as well, as a parallel printer card did; `PR#0` (or RESET) stops it. `PR#1` then `LIST` is how a long program was read on paper: the **PRINTOUT** button that appears at the top left shows the paper, scrolls it, saves it as `printout.txt`, or tears it off.
+`PR#1` sends what the screen would show to a printer instead, as a printer card that didn't echo did; `PR#0` (or RESET) gives the screen back. `PR#1` then `LIST` is how a long program was read on paper. A **PRINTER** appears at the top left, its light on and `ON LINE: PR#0 to stop` under it while it has the output; click it to see the paper, scroll it, save it as `printout.txt`, or tear it off.
 
 ### Disks to play
 

@@ -846,7 +846,7 @@ test("integer variables: A% rounded down as INT does, -32768 to 32767, apart fro
 });
 
 // The printer card in slot 1: PR#1 prints what the screen shows, PR#0 stops.
-test("PR#1 prints LIST and RUN to the printer as on the screen; PR#0 stops it", async () => {
+test("PR#1 prints LIST and RUN to the printer instead of the screen; PR#0 stops it", async () => {
   const { createBasic } = await import("../basic.js");
   let paper = "";
   const b = createBasic({ printer: (t) => { paper += t; } });
@@ -857,6 +857,9 @@ test("PR#1 prints LIST and RUN to the printer as on the screen; PR#0 stops it", 
   assert.match(paper, /^\]LIST\n\n10  PRINT "HI"\n/);
   assert.match(paper, /\]RUN\nHI\n\n\]PR#0\n$/);
   assert.equal(b.printing, false);
+  const screen = b.screen().text;
+  assert.doesNotMatch(screen, /\]LIST|\nHI\n/);              // on the paper only
+  assert.match(screen, /NOT ON PAPER/);
 });
 
 // The IIe ROM: a function's name is read before ERRDIR, its parameter after;

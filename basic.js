@@ -374,7 +374,7 @@ export function createBasic({
   function write(text, bit = printAttr()) {
     if (bit === false || bit == null) bit = "0";
     for (const ch of String(text)) {
-      if (printerOn) toPrinter(ch);
+      if (printerOn) { toPrinter(ch); continue; }
       if (ch === "\n" || ch === "\r") { log("\n"); lineFeed(); continue; }
       if (ch === LF) { log("\n"); lineDown(); continue; }
       const c = ch.charCodeAt(0);
@@ -3418,9 +3418,8 @@ export function createBasic({
     if (mode === "terminal" && ssc.resume) { ssc.typing = null; cardCommand("Q"); update(); }
   }
   // --- A printer card in slot 1 -------------------------------------------------
-  // PR#1 sends what goes to the screen to the printer too, as a parallel
-  // printer card did (it echoed to the screen); PR#0, another PR# or RESET
-  // stops it. PR#1 then LIST was how a long program was read on paper. The
+  // PR#1 sends what would go to the screen to the printer instead, as a
+  // printer card that doesn't echo did; PR#0, another PR# or RESET stops it. PR#1 then LIST was how a long program was read on paper. The
   // page gets the paper as text, a line at a time (printer(text)).
   let printerOn = false;
   function toPrinter(ch) {

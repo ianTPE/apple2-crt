@@ -203,6 +203,11 @@
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
       font: 600 14px system-ui, sans-serif; letter-spacing: 0.04em; box-shadow: 0 2px 5px #17201b40; }
     #paper-open[hidden] { display: none; }
+    #paper-open { display: grid; grid-template-columns: auto auto; gap: 2px 8px; align-items: center; text-align: left; }
+    #paper-open .light { width: 10px; height: 10px; border-radius: 50%; background: #1d3a22; box-shadow: inset 0 1px 2px #0008; }
+    #paper-open.online .light { background: #41ff5f; box-shadow: 0 0 8px #41ff5f; }
+    #paper-open .hint { grid-column: 1 / -1; font: 500 12px system-ui, sans-serif; letter-spacing: 0; color: #c9e9cf; }
+    #paper-open .hint:empty { display: none; }
     #paper { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-sizing: border-box;
       padding: 16px 20px; border: 1px solid #97937e; border-radius: 10px; background: #f4f1e8; color: #1c2620;
       font: 16px/1.5 system-ui, sans-serif; box-shadow: 0 8px 24px #0004; }
@@ -219,21 +224,21 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=b7a0a132cc",
-      "./cpu6502.js": "./cpu6502.js?v=b7a0a132cc",
-      "./disk.js": "./disk.js?v=b7a0a132cc",
-      "./dsk.js": "./dsk.js?v=b7a0a132cc",
-      "./woz.js": "./woz.js?v=b7a0a132cc",
-      "./diskii.js": "./diskii.js?v=b7a0a132cc",
-      "./status.js": "./status.js?v=b7a0a132cc",
-      "./sound.js": "./sound.js?v=b7a0a132cc",
-      "./joystick.js": "./joystick.js?v=b7a0a132cc",
-      "./monitor-ii.js": "./monitor-ii.js?v=b7a0a132cc",
-      "./signal.js": "./signal.js?v=b7a0a132cc",
-      "./graphics.js": "./graphics.js?v=b7a0a132cc",
-      "./crt.js": "./crt.js?v=b7a0a132cc",
-      "./modem.js": "./modem.js?v=b7a0a132cc",
-      "./floating-point.js": "./floating-point.js?v=b7a0a132cc",
+      "./basic.js": "./basic.js?v=b9bf862971",
+      "./cpu6502.js": "./cpu6502.js?v=b9bf862971",
+      "./disk.js": "./disk.js?v=b9bf862971",
+      "./dsk.js": "./dsk.js?v=b9bf862971",
+      "./woz.js": "./woz.js?v=b9bf862971",
+      "./diskii.js": "./diskii.js?v=b9bf862971",
+      "./status.js": "./status.js?v=b9bf862971",
+      "./sound.js": "./sound.js?v=b9bf862971",
+      "./joystick.js": "./joystick.js?v=b9bf862971",
+      "./monitor-ii.js": "./monitor-ii.js?v=b9bf862971",
+      "./signal.js": "./signal.js?v=b9bf862971",
+      "./graphics.js": "./graphics.js?v=b9bf862971",
+      "./crt.js": "./crt.js?v=b9bf862971",
+      "./modem.js": "./modem.js?v=b9bf862971",
+      "./floating-point.js": "./floating-point.js?v=b9bf862971",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -324,10 +329,12 @@
     </div>
     <button type="button" popovertarget="disks" popovertargetaction="hide">Close</button>
   </div>
-  <button type="button" id="paper-open" hidden popovertarget="paper" title="The printer in slot 1: what PR#1 has printed">PRINTOUT</button>
+  <button type="button" id="paper-open" hidden popovertarget="paper" title="The printer in slot 1: click to see what it printed. PR#0 stops it.">
+    <span class="light" aria-hidden="true"></span><span>PRINTER</span><span class="hint"></span></button>
   <div id="paper" popover aria-labelledby="paper-title">
     <h2 id="paper-title">Printout</h2>
-    <p>What the printer in slot 1 printed. Type <b>PR#1</b> to print, then <b>LIST</b> or <b>RUN</b>; <b>PR#0</b> stops it.</p>
+    <p>What the printer in slot 1 printed. After <b>PR#1</b>, what the screen would show comes here instead
+      (<b>LIST</b> prints the program); type <b>PR#0</b> to have the screen back.</p>
     <pre></pre>
     <div class="row">
       <button type="button" id="paper-save">Save as .txt</button>
@@ -488,6 +495,7 @@
       shownHtml.set(element, [html, element.innerHTML]);
     }
     function refresh() {
+      try { printerLight(); } catch {}     // (not while basic is still being made)
       if (booting) return;
       if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
       const wantsCtrl = basic.booted || basic.serial || basic.monitor;   // a booted disk, the serial card (Ctrl-A), the Monitor (Ctrl-E)
@@ -712,9 +720,17 @@
     // as a .txt or tear off. The button shows once something is printed.
     const paperButton = document.querySelector("#paper-open"), paper = document.querySelector("#paper pre");
     let paperText = "";
+    // ON LINE while PR#1 has the output: a lit light and how to stop it.
+    function printerLight() {
+      const button = document.querySelector("#paper-open"), on = basic.printing;
+      button.classList.toggle("online", on);
+      button.querySelector(".hint").textContent = on ? "ON LINE: PR#0 to stop" : "";
+      if (on) button.hidden = false;
+    }
     function printOut(text) {
       paperText += text;
       paperButton.hidden = false;
+      printerLight();
       if (document.querySelector("#paper").matches(":popover-open")) paper.textContent = paperText;
     }
     document.querySelector("#paper").addEventListener("toggle", (e) => {
