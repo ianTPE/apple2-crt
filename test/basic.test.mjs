@@ -886,3 +886,34 @@ test("numbers past E print as FOUT did; 1E-9 is one number", async () => {
   assert.match(text, /\n1\n/);
   assert.match(text, /\n-2E-05$/);
 });
+
+// Integer BASIC as the Apple ][ ROM ran it (agy measured each with Apple2.rom).
+test("Integer BASIC: string slices, IF's one statement, TAB, 8-column commas, ASC, MOD, POP, DEL, its errors", async () => {
+  const run = async (...lines) => (await session(["INT", "NEW", ...lines, "RUN"])).text.split("\n>RUN\n").at(-1);
+  assert.equal(await run('10 DIM A$(10): A$="ABCDEF": PRINT A$(2,4);" ";A$(4): END'), "BCD DEF");
+  assert.equal(await run('10 DIM A$(10): A$="AB": A$(3)="CD": PRINT A$;" ";LEN(A$): END'), "ABCD 4");
+  assert.match(await run('10 DIM A$(3): A$="ABCD": END'), /^\*\*\* STR OVFL ERR/);
+  assert.equal(await run('10 DIM A$(10): A$="HELLO": PRINT ASC(A$): END'), "200");
+  assert.equal(await run('10 IF 0 THEN PRINT "NO": PRINT "YES": END'), "YES");
+  const tab = await session(["INT", "NEW", '10 TAB 5: PRINT "X": END', "RUN"]);
+  assert.match(tab.b.screen().text, /\n {4}X$/m);
+  assert.equal(await run("10 PRINT 1,2,3,4,5: END"), "1       2       3       4       5");
+  assert.equal(await run('10 PRINT -7 MOD 2;" ";7 MOD -2;" ";-7 MOD -2;" ";-6 MOD 2: END'), "-1 -1 1 0");
+  assert.equal(await run("10 GOSUB 20: END", '20 POP : PRINT "POPPED": END'), "POPPED");
+  assert.equal(await run("10 DIM A(5): DIM A(5): PRINT 1: END"), "1");
+  assert.match(await run("10 GOTO 999: END"), /^\*\*\* BAD BRANCH ERR/);
+  assert.match(await run("10 RETURN : END"), /^\*\*\* BAD RETURN ERR/);
+  assert.match(await run("10 FOR I=1 TO 2: NEXT J: END"), /^\*\*\* BAD NEXT ERR/);
+  assert.match(await run("10 N=N+1: GOSUB 10: END"), /^\*\*\* 16 GOSUBS ERR/);
+  assert.match(await run("10 PRINT RND(0): END"), /^\*\*\* >32767 ERR/);
+  const { text } = await session(["INT", "NEW", "10 PRINT 1", "20 PRINT 2", "30 PRINT 3", "DEL 20,30", "LIST"]);
+  assert.match(text, /LIST\n *10 PRINT 1$/);
+});
+
+test("Applesoft: TAB is no statement, POP takes the subroutine's loops, DEL needs both numbers", async () => {
+  const { text } = await session(["NEW", "10 TAB 5", "RUN", "10 GOSUB 20: PRINT \"BACK\": END", "20 FOR I=1 TO 2: POP : NEXT", "RUN", "DEL 10", "DEL 10,10", "LIST"]);
+  assert.match(text, /\]RUN\n\?SYNTAX ERROR IN 10\n/);
+  assert.match(text, /\?NEXT WITHOUT FOR ERROR IN 20\n/);
+  assert.match(text, /\]DEL 10\n\?SYNTAX ERROR\n/);
+  assert.match(text, /\]LIST\n20 FOR I=1 TO 2: POP : NEXT$/);
+});

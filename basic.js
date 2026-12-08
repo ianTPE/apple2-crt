@@ -885,7 +885,7 @@ export function createBasic({
   function jump(target) {
     if (code !== programCode) code = programCode;
     const li = code.findIndex((line) => line.n === target);
-    if (li < 0) fail("UNDEF'D STATEMENT");
+    if (li < 0) fail(dialect === "int" ? "BAD BRANCH" : "UNDEF'D STATEMENT");
     pc = { li, si: 0 };
   }
   let programCode = [];
@@ -1026,13 +1026,18 @@ export function createBasic({
       RND: (x) => {
         const n = num(x);
         if (dialect === "int") {
-          if (n === 0) fail("RANGE");
+          if (n === 0) fail(">32767");
           return checkNum(Math.trunc(random() * n));
         }
         if (n < 0) { random = makeRandom(Math.round(-n * 1000)); lastRandom = random(); return lastRandom; }
         return n === 0 ? lastRandom : (lastRandom = random());
       },
-      LEN: (s) => str(s).length, VAL: (s) => parseFloat(str(s)) || 0, ASC: (s) => (str(s).length ? str(s).charCodeAt(0) : fail("ILLEGAL QUANTITY")),
+      LEN: (s) => str(s).length, VAL: (s) => parseFloat(str(s)) || 0,
+      ASC: (s) => {
+        const t = str(s);
+        if (!t.length) fail("ILLEGAL QUANTITY");
+        return dialect === "int" ? (t.charCodeAt(0) | 0x80) : t.charCodeAt(0);
+      },
       "STR$": (x) => formatNumber(num(x)), "CHR$": (x) => String.fromCharCode(byteArg(x, 0)),
       // Applesoft: a length of 1-255 for LEFT$ and RIGHT$; MID$ starts at 1-255
       // and takes 0-255 characters.
@@ -1095,7 +1100,8 @@ export function createBasic({
         } else if (take("MOD")) {
           const r = num(unary());
           if (r === 0) divideByZero();
-          v = checkNum(Math.trunc(num(v)) % Math.trunc(r));
+          const a = Math.trunc(num(v)), b = Math.trunc(r), rem = Math.abs(a) % Math.abs(b);
+          v = checkNum(rem === 0 ? 0 : Math.sign(a) * Math.sign(b) * rem);
         } else return v;
       }
     }
@@ -1148,6 +1154,7 @@ export function createBasic({
         const blank = t.value.endsWith("$") ? "" : 0;
         if (peek("(")) {
           const at = subscripts();
+          if (dialect === "int" && t.value.endsWith("$")) return dry ? blank : intStringSlice(t.value, at);
           return dry ? blank : arrayCell(t.value, at).get();
         }
         if (dry) return blank;                           // its type, never its value
@@ -1175,14 +1182,19 @@ export function createBasic({
     function target() {
       const n = name();
       if (dry) { if (peek("(")) subscripts(); return { name: n, set: () => {} }; }
-      if (peek("(")) { const cell = arrayCell(n, subscripts()); return { name: n, set: cell.set }; }
+      if (peek("(")) {
+        const at = subscripts();
+        if (dialect === "int" && n.endsWith("$")) return { name: n, set: (v) => intStringAssign(n, at, v) };
+        const cell = arrayCell(n, at);
+        return { name: n, set: cell.set };
+      }
       return { name: n, set: (v) => assign(n, v) };
     }
     return { expression, peek, take, need, name, target, subscripts, token: () => tokens[i],
       get i() { return i; }, set i(v) { i = v; }, done: () => i >= tokens.length };
   }
 
-  const KEYWORDS = new Set(["PRINT", "INPUT", "LET", "IF", "THEN", "GOTO", "GOSUB", "RETURN", "FOR", "TO", "STEP",
+  const KEYWORDS = new Set(["PRINT", "INPUT", "LET", "IF", "THEN", "GOTO", "GOSUB", "RETURN", "POP", "FOR", "TO", "STEP",
     "NEXT", "END", "STOP", "REM", "HOME", "HTAB", "VTAB", "INVERSE", "NORMAL", "FLASH", "TEXT", "SPEED", "CALL", "MOD",
     "DIM", "DATA", "READ", "RESTORE", "ON", "DEF", "FN", "GET",
     "GR", "COLOR", "PLOT", "HLIN", "VLIN", "AT", "HGR", "HGR2", "HCOLOR", "HPLOT", "POKE",
@@ -1222,7 +1234,7 @@ export function createBasic({
     const pair = () => { number(); p.need(","); number(); };
     switch (word) {
       case "REM": return;
-      case "END": case "RETURN": case "TEXT": case "GR": break;
+      case "END": case "RETURN": case "POP": case "TEXT": case "GR": break;
       case "NEW": if (!direct) fail("SYNTAX"); break;     // a command, not a statement
       case "PRINT":
         while (!p.done()) { if (!p.take(";") && !p.take(",")) expr(); }
@@ -1233,6 +1245,7 @@ export function createBasic({
         while (p.take(",")) p.target();
         break;
       case "GOTO": case "GOSUB": case "CALL": case "VTAB": number(); break;
+      case "TAB": if (dialect !== "int") fail("SYNTAX"); number(); break;   // Integer BASIC's TAB n; Applesoft has only TAB(
       case "HIMEM": case "LOMEM": p.need(":"); number(); break;
       case "LIST": if (!p.done()) { number(); if (p.take(",")) number(); } break;
       case "COLOR": p.need("="); number(); break;
@@ -1297,14 +1310,47 @@ export function createBasic({
   function assign(name, value) {
     name = varKey(name);
     if (name.endsWith("$") !== (typeof value === "string")) fail("TYPE MISMATCH");
+    if (dialect === "int" && name.endsWith("$")) {
+      const maxLen = variables.get(name + "$dim");
+      if (maxLen !== undefined && value.length > maxLen) fail("STR OVFL");
+    }
     variables.set(name, numberFor(name, value));
+  }
+  function intStringSlice(name, at) {
+    if (at.length < 1 || at.length > 2) fail("SYNTAX");
+    const s = variables.get(name) ?? "";
+    const from = Math.floor(at[0]), to = at.length === 2 ? Math.floor(at[1]) : s.length;
+    if (from < 1 || to < from || from > s.length || to > s.length) fail("RANGE");
+    return s.slice(from - 1, to);
+  }
+  function intStringAssign(name, at, value) {
+    if (typeof value !== "string") fail("TYPE MISMATCH");
+    if (at.length !== 1) fail("SYNTAX");
+    const pos = Math.floor(at[0]);
+    const cur = variables.get(name) ?? "";
+    if (pos < 1 || pos > cur.length + 1) fail("RANGE");
+    const next = cur.slice(0, pos - 1) + value;
+    const maxLen = variables.get(name + "$dim");
+    if (maxLen !== undefined && next.length > maxLen) fail("STR OVFL");
+    variables.set(name, next);
   }
 
   // Arrays live among the variables as "A(": { dims, cells }. A(10) holds
   // A(0) to A(10); one used without DIM gets 10 in each dimension, as in Applesoft.
   function dimension(name, sizes) {
     name = varKey(name);
-    if (variables.has(name + "(")) fail("REDIM'D ARRAY");
+    if (dialect === "int" && name.endsWith("$")) {
+      if (sizes.length !== 1) fail("SYNTAX");
+      const n = Math.floor(sizes[0]);
+      if (n < 1 || n > 255) fail("RANGE");
+      variables.set(name + "$dim", n);
+      if (!variables.has(name)) variables.set(name, "");
+      return null;
+    }
+    if (variables.has(name + "(")) {
+      if (dialect === "int") return variables.get(name + "(");
+      fail("REDIM'D ARRAY");
+    }
     const dims = sizes.map((n) => { n = Math.floor(n); if (n < 0) fail("ILLEGAL QUANTITY"); return n + 1; });
     const count = dims.reduce((a, b) => a * b, 1);
     if (count > 32767) fail("OUT OF MEMORY");
@@ -1559,6 +1605,14 @@ export function createBasic({
       }
       case "PRINT": return print(p);
       case "INPUT": return input(p);
+      case "TAB": {                                   // Integer BASIC: TAB n, a column 1-40
+        if (dialect !== "int") fail("SYNTAX");
+        const col = Math.floor(p.expression());
+        if (col < 1 || col > WIDTH) fail("RANGE");
+        end(p);
+        screenOp(() => { cx = col - 1; });
+        return;
+      }
       case "HTAB": {
         // As the ROM ($F7E7): a byte, less one, wrapping; past the 40th
         // column a return for each 40 (HTAB 0 is column 16, six lines down).
@@ -1581,12 +1635,22 @@ export function createBasic({
       case "GOSUB": {
         const n = p.expression(); end(p);
         calls.push({ code, pc });
+        if (dialect === "int" && calls.length > 16) fail("16 GOSUBS");
         if (calls.length > 100) fail("OUT OF MEMORY");
         jump(n);
         return;
       }
+      case "POP": {
+        end(p);
+        // POP: a RETURN that stays where it is (Applesoft's takes the
+        // subroutine's FOR loops too, as its RETURN does).
+        if (!calls.length) fail(dialect === "int" ? "BAD RETURN" : "RETURN WITHOUT GOSUB");
+        calls.pop();
+        if (dialect === "fp") while (loops.length && loops.at(-1).depth > calls.length) loops.pop();
+        return;
+      }
       case "RETURN": {
-        const back = calls.pop() ?? fail("RETURN WITHOUT GOSUB");
+        const back = calls.pop() ?? fail(dialect === "int" ? "BAD RETURN" : "RETURN WITHOUT GOSUB");
         // Applesoft's RETURN took the subroutine's FOR loops off the stack with it.
         if (dialect === "fp") while (loops.length && loops.at(-1).depth > calls.length) loops.pop();
         code = back.code; pc = back.pc;
@@ -1596,8 +1660,8 @@ export function createBasic({
         const condition = p.expression();
         if (!p.take("THEN") && !p.peek("GOTO")) fail("SYNTAX");
         const truthy = typeof condition === "string" ? condition !== "" : condition !== 0;
-        // False: skip the rest of the line, as the ROM did.
-        if (!truthy) { pc = { li: pc.li + 1, si: 0 }; return; }
+        // Applesoft: false skips the rest of the line; Integer BASIC: only the single statement after THEN.
+        if (!truthy) { if (dialect !== "int") pc = { li: pc.li + 1, si: 0 }; return; }
         return execute(tokens, p.i);
       }
       case "FOR": {
@@ -1616,6 +1680,7 @@ export function createBasic({
         // GOSUB (FNDFOR, $D365): one in a subroutine leaves the caller's be.
         const existing = loopIndex(v.value);
         if (existing >= 0) loops.length = existing;
+        if (dialect === "int" && loops.length >= 16) fail("16 FORS");
         loops.push({ name: v.value, to, step, code, pc, depth: calls.length });
         return;
       }
@@ -1624,7 +1689,7 @@ export function createBasic({
         if (!p.done()) do names.push(p.name()); while (p.take(","));
         for (const name of names.length ? names : [null]) {
           const index = name ? loopIndex(name) : loopIndex(null);
-          if (index < 0) fail("NEXT WITHOUT FOR");
+          if (index < 0) fail(dialect === "int" ? "BAD NEXT" : "NEXT WITHOUT FOR");
           loops.length = index + 1;
           const loop = loops[index];
           const value = variables.get(loop.name) + loop.step;
@@ -2653,8 +2718,9 @@ export function createBasic({
       if (p.take(";")) { newlineAfter = false; continue; }
       if (p.take(",")) {
         newlineAfter = false;
+        const zone = dialect === "int" ? 8 : 16;
         const col = (cx + buf.length) % WIDTH;
-        const next = (Math.floor(col / 16) + 1) * 16;
+        const next = (Math.floor(col / zone) + 1) * zone;
         buf += next >= WIDTH ? "\n" : " ".repeat(next - col);
         continue;
       }
@@ -2890,6 +2956,16 @@ export function createBasic({
     if (found && found[0] !== "PR#" && found[0] !== "IN#") [verb, arg] = found;
     const echoDos = () => { if (monCommands && fromCtrlD) write(trimmed + "\n", false); };
     switch (verb) {
+      // DEL from,to takes those lines out. Applesoft's ($F331) needs both
+      // numbers; Integer BASIC's takes one line too.
+      case "DEL": {
+        if (fromCtrlD) return false;
+        const m = /^(\d+)(?:\s*,\s*(\d+))?$/.exec(arg);
+        if (!m || (dialect === "fp" && !m[2])) fail("SYNTAX");
+        const from = Number(m[1]), to = m[2] ? Number(m[2]) : from;
+        for (const n of [...program.keys()]) if (n >= from && n <= to) program.delete(n);
+        return true;
+      }
       case "LIST": {
         if (fromCtrlD) return false;
         const m = /^(\d+)?\s*([-,])?\s*(\d+)?$/.exec(arg);

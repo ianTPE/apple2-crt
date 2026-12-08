@@ -168,7 +168,7 @@ Applesoft 程式裡的 `&` 會像真機一樣，經 page 3 的向量（`$3F5`，
 ]10 PRINT CHR$(4);"CATALOG"         在程式裡用 Ctrl-D 送出 DOS 指令
 ```
 
-磁片容量上限為 560 磁區（同 140 KB 的 5.25 吋 DOS 3.3 軟碟）。`CATALOG` 會標示 `A`（Applesoft）或 `I`（Integer BASIC），`LOAD` / `RUN` 會依檔案型態自動切換語言。Integer BASIC 限制數值範圍在 `-32767..32767`（溢位印 `*** >32767 ERR`）、除法無條件捨去小數，且 `RND(N)` 回傳 `0..N-1`。`INPUT` 照 Integer BASIC ROM 的做法：提示文字後面用逗號（`INPUT "WHO",W$`），只有數字會顯示 `?`，字串整行照收，數字打錯會印出錯誤訊息和 `RETYPE LINE`。磁片錯誤訊息比照 DOS 3.3 不加前導 `?` 與 `ERROR`（例如直接印 `FILE LOCKED`、`FILE NOT FOUND`）。
+磁片容量上限為 560 磁區（同 140 KB 的 5.25 吋 DOS 3.3 軟碟）。`CATALOG` 會標示 `A`（Applesoft）或 `I`（Integer BASIC），`LOAD` / `RUN` 會依檔案型態自動切換語言。Integer BASIC 限制數值範圍在 `-32767..32767`（溢位印 `*** >32767 ERR`）、除法無條件捨去小數，且 `RND(N)` 回傳 `0..N-1`。`INPUT` 照 Integer BASIC ROM 的做法：提示文字後面用逗號（`INPUT "WHO",W$`），只有數字會顯示 `?`，字串整行照收，數字打錯會印出錯誤訊息和 `RETYPE LINE`。和 Apple ][ 的 ROM 一樣，字串用切片來取和組（`DIM A$(10)` 設最長長度，`A$(2,4)`、`A$(4)`，`A$(3)="CD"` 接在後面，超過長度印 `*** STR OVFL ERR`）；`IF ... THEN` 條件不成立時只跳過 `THEN` 後面那一句；`TAB 5` 可以單獨當一句；逗號每 8 欄分一區；`ASC` 傳回帶最高位元的碼（`H` 是 `200`）；`MOD` 的正負號看兩邊；`POP` 丟掉一層 `GOSUB`，`DEL 20,30` 刪掉一段行號；錯誤訊息也是它自己的（`BAD BRANCH`、`BAD RETURN`、`BAD NEXT`、`16 GOSUBS`、`16 FORS`）。磁片錯誤訊息比照 DOS 3.3 不加前導 `?` 與 `ERROR`（例如直接印 `FILE LOCKED`、`FILE NOT FOUND`）。
 
 ### 真的磁片映像檔
 
