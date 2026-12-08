@@ -2701,6 +2701,8 @@ export function createBasic({
       const ch = ram[0x24];
       ram[(word16(0x28) + ch) & 0xffff] = a < 0x80 ? a : encode(String.fromCharCode(c), coutAttr());
       ram[0x24] = (ch + 1) & 0xff;
+      cx = Math.min(ram[0x24], WIDTH);
+      cy = Math.min(ram[0x25], ROWS - 1);
       gfxVersion++;
       return;
     }
@@ -4039,7 +4041,8 @@ export function createBasic({
     kbd = 0; clicks = [];
     rot = 0; scale = 1; monitor = false;
     cpu.p = 0x24; cpu.s = 0xff; cpu.a = cpu.x = cpu.y = 0;   // RESET: the ROM's handler does CLD first
-    ram.fill(0); lcRam.fill(0); resetLanguageCard(); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0x36] = 0xf0; ram[0x37] = 0xfd; ram[0x38] = 0x1b; ram[0x39] = 0xfd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+    ram.fill(0); lcRam.fill(0); aux1k.fill(0); resetLanguageCard(); ram[33] = WIDTH; ram[35] = ROWS; ram[0x32] = 0xff; ram[0x33] = 0xdd; ram[0x36] = 0xf0; ram[0x37] = 0xfd; ram[0x38] = 0x1b; ram[0x39] = 0xfd; ram[0xe4] = 0x7f; ram[0xe6] = 0x20;
+    if (drive.disk) inserted = null;
     seedRnd();
     setDisplay({ graphics: false, mixed: true, page2: false, hires: false });
     dialect = "fp";
@@ -4052,7 +4055,9 @@ export function createBasic({
     clearScreen();
     if (screenText) { write(screenText, "0"); newline(); }
     variables = new Map();
-    loadFile("HELLO");
+    if (!inserted) loadFile("HELLO");
+    else if (insertedFile("HELLO")) loadInserted("HELLO");
+    else program.clear();
     update();
   }
 
@@ -4147,7 +4152,7 @@ export function createBasic({
     get card() { return { ready: ssc.in || ssc.out || mode === "terminal", baud: ssc.baud }; }, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
     // A WOZ disk's own code is running (it has the keyboard to itself), and
     // whether the drive's motor is on (the IN USE light).
-    get booted() { return machine?.from === "boot"; }, get motor() { return drive.motor; },
+    get booted() { return machine?.from === "boot" || Boolean(machine?.disk); }, get motor() { return drive.motor; },
     // Fast disk (above): on or off, and whether it is running ahead now.
     get fastDisk() { return fastDisk; }, set fastDisk(on) { fastDisk = Boolean(on); },
     get monitor() { return monitor; }, get dialect() { return dialect; } };
