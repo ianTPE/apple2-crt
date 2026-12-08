@@ -837,12 +837,25 @@ test("integer variables: A% rounded down as INT does, -32768 to 32767, apart fro
   ]);
   assert.match(text, /\n-3 5 9\n/);
   assert.match(text, /E% = -32768.5\n\n\?ILLEGAL QUANTITY ERROR\n/);
-  assert.match(text, /\]RUN\n\n\?TYPE MISMATCH ERROR IN 10\n/);
+  assert.match(text, /\]RUN\n\n\?SYNTAX ERROR IN 10\n/);               // a % parameter (IIe ROM)
   assert.match(text, /X \+ 1\n\n\?ILLEGAL DIRECT ERROR$/);                // DEF only in a program
   assert.match(text, /C% = 32768\n\n\?ILLEGAL QUANTITY ERROR\n/);
   assert.match(text, /\n-32768\n/);
   assert.match(text, /NEXT\n\n\?SYNTAX ERROR\n/);
   assert.match(text, /D% = "X"\n\n\?TYPE MISMATCH ERROR\n/);
+});
+
+// The IIe ROM: a function's name is read before ERRDIR, its parameter after;
+// % is a SYNTAX ERROR, $ a TYPE MISMATCH. E with no digits is no exponent.
+test("DEF FN with a % or $ name or parameter; 1E and 1E- read as 1", async () => {
+  const { text } = await session([
+    "DEF FNF$(X)=X", "DEF FNF%(X)=X", "DEF FNF(X%)=X", "10 DEF FNF$(X)=X", "RUN", "PRINT 1E;2E-;3E+;1.5E3",
+  ]);
+  assert.match(text, /FNF\$\(X\)=X\n\n\?TYPE MISMATCH ERROR\n/);
+  assert.match(text, /FNF%\(X\)=X\n\n\?SYNTAX ERROR\n/);
+  assert.match(text, /FNF\(X%\)=X\n\n\?ILLEGAL DIRECT ERROR\n/);
+  assert.match(text, /\]RUN\n\n\?TYPE MISMATCH ERROR IN 10\n/);
+  assert.match(text, /\n1231500$/);
 });
 
 // As the ROM ($F7E7): the byte less one, a return for each 40 past the 40th

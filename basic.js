@@ -33,7 +33,7 @@ const asBasicError = (e) => (e instanceof RangeError ? new BasicError("OUT OF ME
 const fail = (message) => { throw new BasicError(message); };
 
 // --- Tokens -----------------------------------------------------------------
-const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E\s*([+-]?\s*\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*[$%]?)|(<=|>=|<>|[-+*/^=<>(),;:?#&]))/y;
+const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E\s*([+-]?\s*\d*))?|("[^"]*"?)|([A-Z][A-Z0-9]*[$%]?)|(<=|>=|<>|[-+*/^=<>(),;:?#&]))/y;
 
 function tokenize(source) {
   const tokens = [];
@@ -45,7 +45,11 @@ function tokenize(source) {
       if (/^\s*$/.test(source.slice(start))) break;
       fail("SYNTAX");
     }
-    if (m[1] !== undefined) tokens.push({ type: "num", value: Number(m[1] + (m[2] ? "E" + m[2].replace(/\s/g, "") : "")) });   // E's sign a token, as PARSE left it
+    if (m[1] !== undefined) {
+      // E with no digits after it (1E, 1E-) is an exponent of 0, as FIN reads it.
+      const exponent = (m[2] ?? "").replace(/\s/g, "");
+      tokens.push({ type: "num", value: Number(m[1] + (/\d/.test(exponent) ? "E" + exponent : "")) });
+    }
     else if (m[3] !== undefined) tokens.push({ type: "str", value: m[3].replace(/^"|"$/g, "") });
     else if (m[4] !== undefined) {
       // REM after THEN: the rest of the line is the remark, $ and : included.
@@ -55,6 +59,8 @@ function tokenize(source) {
     }
     else tokens.push({ type: "op", value: m[5] === "?" ? "PRINT" : m[5], word: m[5] === "?" });
     tokens.at(-1).end = TOKEN.lastIndex;          // where it ends in the text (the & statement's GETBYT)
+    // The bytes after & belong to its machine code, not to this parser.
+    if (tokens.at(-1).type === "op" && tokens.at(-1).value === "&") break;
   }
   return tokens;
 }
@@ -118,6 +124,15 @@ function crunchApplesoftParts(text) {
   }
   flush();
   return parts;
+}
+
+function crunchApplesoftBytes(text) {
+  const bytes = [];
+  for (const part of crunchApplesoftParts(text)) {
+    if (part.token !== undefined) bytes.push(0x80 + APPLESOFT_TOKENS.indexOf(part.token));
+    else for (const ch of part.text) bytes.push(ch.charCodeAt(0) & 0x7f);
+  }
+  return bytes;
 }
 
 // The line again with each keyword spaced apart (text in quotes, after REM and
@@ -566,6 +581,277 @@ export function createBasic({
   // $67) to the end (VARTAB $69, PRGEND $AF), HIMEM at $73. The program run
   // is still the one in this interpreter; POKEs into these bytes don't change it.
   const DOS_HIMEM = 0x9600;
+  const programWord = (a) => ram[a] | (ram[a + 1] << 8);
+  const setProgramWord = (a, v) => { ram[a] = v & 255; ram[a + 1] = (v >> 8) & 255; };
+  let variableLayout = null;
+
+  function basicEndInRam(start) {
+    let at = start;
+    for (let k = 0; k < 4096 && at + 1 < ram.length; k++) {
+      const next = programWord(at);
+      if (!next) return at + 3;
+      if (next <= at) break;
+      at = next;
+    }
+    return programWord(0xaf);
+  }
+
+  function syncProgram(preserveTail = true, candidate = program) {
+    if (dialect !== "fp") {
+      if (candidate !== program) {
+        program.clear();
+        for (const [n, text] of candidate) program.set(n, text);
+      }
+      return;
+    }
+    const start = programWord(0x67) >= 0x801 ? programWord(0x67) : 0x801;
+    const oldBasicEnd = basicEndInRam(start), oldEnd = programWord(0xaf);
+    const tail = preserveTail && oldEnd > oldBasicEnd ? ram.slice(oldBasicEnd, oldEnd) : new Uint8Array(0);
+    const bytes = [];
+    for (const [n, text] of [...candidate].sort(([a], [b]) => a - b)) {
+      const at = start + bytes.length, content = crunchApplesoftBytes(text);
+      const next = at + 5 + content.length;
+      bytes.push(next & 255, next >> 8, n & 255, n >> 8, ...content, 0);
+    }
+    bytes.push(0, 0);
+    if (preserveTail) bytes.push(0);
+    const basicEnd = start + bytes.length + (preserveTail ? 0 : 1);
+    const end = basicEnd + tail.length;
+    if (end > programWord(0x6f)) fail("OUT OF MEMORY");
+    ram[start - 1] = 0;
+    ram.set(bytes, start);
+    ram.set(tail, basicEnd);
+    if (candidate !== program) {
+      program.clear();
+      for (const [n, text] of candidate) program.set(n, text);
+    }
+    setProgramWord(0x67, start);
+    for (const a of [0x69, 0x6b, 0x6d, 0xaf]) setProgramWord(a, end);
+    setProgramWord(0x6f, programWord(0x73));
+    variables = new Map();
+    rebuildVariables();
+    gfxVersion++;
+  }
+
+  const integerVariable = (name) => name.endsWith("%") || name.endsWith("%(");
+  const scalarSize = () => 7;
+  const elementSize = (name) => name.endsWith("$(") ? 3 : integerVariable(name) ? 2 : 5;
+  const variableNameBytes = (name) => {
+    const plain = name.replace(/[$%]$/, ""), second = plain.length > 1 ? plain.charCodeAt(1) & 0x7f : 0;
+    const high = integerVariable(name) ? 0x80 : 0;
+    return [(plain.charCodeAt(0) & 0x7f) | high, second | (name.endsWith("$") || integerVariable(name) ? 0x80 : 0)];
+  };
+  const variableNumberBytes = (name, value) => {
+    if (integerVariable(name)) return [(value >> 8) & 255, value & 255];
+    const f = facBytes(value) ?? [0, 0, 0, 0, 0, 0];
+    return [f[0], (f[1] & 0x7f) | (f[5] ? 0x80 : 0), f[2], f[3], f[4]];
+  };
+  const writeDescriptor = (at, value, address, emptyAddress = 0) => {
+    ram[at] = value.length;
+    setProgramWord(at + 1, value.length ? address ?? programWord(0x6f) : emptyAddress);
+  };
+
+  function arrayCellAddress(name, index) {
+    const array = variables.get(name);
+    return variableLayout.arrays.get(name) + 5 + 2 * array.dims.length + index * elementSize(name);
+  }
+
+  function descriptorKey(name, index = "") { return `${name}\0${index}`; }
+  function descriptorAddress(name, index) {
+    const at = index === "" ? variableLayout?.scalars.get(name) : variableLayout?.arrays.has(name) && arrayCellAddress(name, index);
+    return at === undefined || at === false ? undefined : programWord(at + (index === "" ? 3 : 1));
+  }
+  function programString(address) {
+    return address !== undefined && address >= programWord(0x67) && address < programWord(0xaf);
+  }
+  function liveStringBytes() {
+    let bytes = 0;
+    for (const [name, value] of variables) {
+      if (name.endsWith("$(")) value.cells.forEach((text, i) => {
+        if (text.length && !programString(descriptorAddress(name, i))) bytes += text.length;
+      });
+      else if (typeof value === "string" && value.length && !programString(descriptorAddress(name))) bytes += value.length;
+    }
+    return bytes;
+  }
+
+  // GETSPA ($E452): gather only when there is enough room after gathering. If
+  // even that cannot fit, leave the old descriptors and FRETOP untouched.
+  let compacting = false;
+  function allocateString(value) {
+    let top = programWord(0x6f) - value.length;
+    if (top < programWord(0x6d) && !compacting) {
+      if (programWord(0x73) - liveStringBytes() - value.length < programWord(0x6d)) fail("OUT OF MEMORY");
+      compacting = true;
+      try { compactStrings(); } finally { compacting = false; }
+      top = programWord(0x6f) - value.length;
+    }
+    if (top < programWord(0x6d)) fail("OUT OF MEMORY");
+    for (let i = 0; i < value.length; i++) ram[top + i] = value.charCodeAt(i) & 0x7f;
+    setProgramWord(0x6f, top);
+    return top;
+  }
+
+  function compactStrings() {
+    setProgramWord(0x6f, programWord(0x73));
+    for (const [name, value] of variables) {
+      if (name.endsWith("(")) {
+        if (!name.endsWith("$(")) continue;
+        value.cells.forEach((text, i) => {
+          const at = arrayCellAddress(name, i), old = descriptorAddress(name, i);
+          if (programString(old)) return;
+          if (text.length) allocateString(text);
+          writeDescriptor(at, text);
+        });
+      } else if (typeof value === "string") {
+        const at = variableLayout.scalars.get(name) + 2, old = descriptorAddress(name);
+        if (programString(old)) continue;
+        if (value.length) allocateString(value);
+        writeDescriptor(at, value, undefined, programWord(0x73));
+      }
+    }
+  }
+
+  function variableBytesNeeded() {
+    let bytes = 0;
+    for (const [name, value] of variables) {
+      if (name.endsWith("(")) bytes += 5 + 2 * value.dims.length + value.cells.length * elementSize(name);
+      else if (name.startsWith("FN ")) bytes += 7;
+      else if (!name.endsWith("$dim")) bytes += scalarSize(name);
+    }
+    return bytes;
+  }
+
+  function writeFunction(name, fn) {
+    const at = variableLayout.functions.get(name), param = variableLayout.scalars.get(fn.param);
+    const plain = fn.param;
+    ram.set([name.charCodeAt(3) | 0x80, name.length > 4 ? name.charCodeAt(4) & 0x7f : 0], at);
+    setProgramWord(at + 2, fn.address);
+    setProgramWord(at + 4, param + 2);
+    ram[at + 6] = plain.charCodeAt(0) & 0x7f;
+  }
+
+  function rebuildVariables() {
+    if (dialect !== "fp") return;
+    const literals = new Map();
+    if (variableLayout) for (const [name, value] of variables) {
+      if (name.endsWith("$(")) value.cells.forEach((text, i) => {
+        const address = descriptorAddress(name, i);
+        if (programString(address)) literals.set(descriptorKey(name, i), address);
+      });
+      else if (typeof value === "string") {
+        const address = descriptorAddress(name);
+        if (programString(address)) literals.set(descriptorKey(name), address);
+      }
+    }
+    const basicEnd = basicEndInRam(programWord(0x67));
+    const vartab = Math.max(programWord(0x69), basicEnd), end = vartab + variableBytesNeeded();
+    if (end > programWord(0x6f) && end > programWord(0x73) - liveStringBytes()) fail("OUT OF MEMORY");
+    if (programWord(0x69) < basicEnd) {
+      setProgramWord(0x69, vartab);
+      setProgramWord(0xaf, vartab);
+    }
+    const layout = { variables, vartab, scalars: new Map(), arrays: new Map(), functions: new Map() };
+    let at = vartab;
+    for (const [name, value] of variables) {
+      if (name.endsWith("(") || name.endsWith("$dim")) continue;
+      if (name.startsWith("FN ")) { layout.functions.set(name, at); at += 7; continue; }
+      layout.scalars.set(name, at);
+      ram.set(variableNameBytes(name), at);
+      if (typeof value === "string") {
+        writeDescriptor(at + 2, value, literals.get(descriptorKey(name)), programWord(0x73));
+        setProgramWord(at + 5, 0);
+      } else ram.set(variableNumberBytes(name, value), at + 2);
+      at += scalarSize(name);
+    }
+    setProgramWord(0x6b, at);
+    layout.arytab = at;
+    for (const [name, array] of variables) {
+      if (!name.endsWith("(")) continue;
+      const start = at, stringArray = name.endsWith("$(");
+      layout.arrays.set(name, start);
+      ram.set(variableNameBytes(name.slice(0, -1)), at);
+      ram[start + 4] = array.dims.length;
+      at += 5;
+      for (let d = array.dims.length - 1; d >= 0; d--) {
+        const size = array.dims[d]; ram[at] = size >> 8; ram[at + 1] = size & 255; at += 2;
+      }
+      array.cells.forEach((value, i) => {
+        if (stringArray) writeDescriptor(at, value, literals.get(descriptorKey(name, i)));
+        else ram.set(variableNumberBytes(name, value), at);
+        at += elementSize(name);
+      });
+      setProgramWord(start + 2, at - start);
+    }
+    setProgramWord(0x6d, at);
+    layout.strend = at;
+    variableLayout = layout;
+    for (const [name, fn] of variables) if (name.startsWith("FN ")) writeFunction(name, fn);
+    compactStrings();
+  }
+
+  function ensureVariableLayout() {
+    if (dialect !== "fp") return;
+    if (!variableLayout || variableLayout.variables !== variables || variableLayout.vartab !== programWord(0x69) ||
+        variableLayout.arytab !== programWord(0x6b) || variableLayout.strend !== programWord(0x6d)) rebuildVariables();
+    else {
+      variableLayout.vartab = programWord(0x69);
+      variableLayout.arytab = programWord(0x6b);
+      variableLayout.strend = programWord(0x6d);
+    }
+  }
+
+  function ensureInsertRoom(size, stringLength = 0) {
+    const end = programWord(0x6d) + size;
+    if (end + stringLength <= programWord(0x6f)) return;
+    if (end + stringLength > programWord(0x73) - liveStringBytes()) fail("OUT OF MEMORY");
+    compactStrings();
+  }
+
+  function writeScalar(name, value, literalAddress) {
+    const at = variableLayout.scalars.get(name);
+    ram.set(variableNameBytes(name), at);
+    if (typeof value === "string") {
+      const address = literalAddress !== undefined ? literalAddress : value.length ? allocateString(value) : undefined;
+      writeDescriptor(at + 2, value, address, programWord(0x73));
+      setProgramWord(at + 5, 0);
+    } else ram.set(variableNumberBytes(name, value), at + 2);
+  }
+
+  function insertScalar(name, value, literalAddress) {
+    const size = scalarSize(name), heapLength = typeof value === "string" && literalAddress === undefined ? value.length : 0;
+    ensureInsertRoom(size, heapLength);
+    const address = literalAddress !== undefined ? literalAddress : heapLength ? allocateString(value) : undefined;
+    const at = programWord(0x6b), end = programWord(0x6d);
+    ram.copyWithin(at + size, at, end);
+    for (const [array, arrayAddress] of variableLayout.arrays) variableLayout.arrays.set(array, arrayAddress + size);
+    setProgramWord(0x6b, at + size);
+    setProgramWord(0x6d, end + size);
+    variableLayout.scalars.set(name, at);
+    variableLayout.arytab = at + size;
+    variableLayout.strend = end + size;
+    variables.set(name, value);
+    writeScalar(name, value, address);
+  }
+
+  function insertFunction(name, fn) {
+    if (variables.has(name)) { variables.set(name, fn); writeFunction(name, fn); return; }
+    const makeParam = !variables.has(fn.param), size = makeParam ? 14 : 7;
+    ensureInsertRoom(size);
+    const at = programWord(0x6b), end = programWord(0x6d);
+    ram.copyWithin(at + size, at, end);
+    for (const [array, arrayAddress] of variableLayout.arrays) variableLayout.arrays.set(array, arrayAddress + size);
+    setProgramWord(0x6b, at + size);
+    setProgramWord(0x6d, end + size);
+    variableLayout.functions.set(name, at);
+    if (makeParam) variableLayout.scalars.set(fn.param, at + 7);
+    variableLayout.arytab = at + size;
+    variableLayout.strend = end + size;
+    variables.set(name, fn);
+    if (makeParam) { variables.set(fn.param, 0); writeScalar(fn.param, 0); }
+    writeFunction(name, fn);
+  }
+
   function placeProgram(kind, image = new Uint8Array(0)) {
     const put16 = (a, v) => { ram[a] = v & 255; ram[a + 1] = (v >> 8) & 255; };
     if (kind === "int") {
@@ -962,6 +1248,7 @@ export function createBasic({
     programCode = compile();
     code = programCode;
     variables = new Map();
+    rebuildVariables();
     dspVars.clear();                           // RUN clears the variables, DSP's marks with them
     contState = null;
     loops = []; calls = [];
@@ -1145,7 +1432,13 @@ export function createBasic({
       SIN: (x) => Math.sin(num(x)), COS: (x) => Math.cos(num(x)), TAN: (x) => Math.tan(num(x)),
       ATN: (x) => Math.atan(num(x)), EXP: (x) => checkNum(Math.exp(num(x))),
       LOG: (x) => (num(x) <= 0 ? fail("ILLEGAL QUANTITY") : Math.log(x)),
-      POS: () => cx, FRE: () => 35000,
+      POS: () => cx,
+      FRE: () => {
+        ensureVariableLayout();
+        compactStrings();
+        const free = (programWord(0x6f) - programWord(0x6d)) & 0xffff;
+        return free & 0x8000 ? free - 0x10000 : free;
+      },
       SCRN: (x, y) => { const [a, high] = blockAt(num(x), num(y)); return high ? ram[a] >> 4 : ram[a] & 15; },
       PEEK: (a) => readMemory(address(num(a))),
       PDL: (n) => {
@@ -1286,7 +1579,7 @@ export function createBasic({
         const cell = arrayCell(n, at);
         return { name: n, set: cell.set };
       }
-      return { name: n, set: (v) => assign(n, v) };
+      return { name: n, set: (v, literalAddress) => assign(n, v, literalAddress) };
     }
     return { expression, peek, take, need, name, target, subscripts, token: () => tokens[i],
       get i() { return i; }, set i(v) { i = v; }, done: () => i >= tokens.length };
@@ -1412,7 +1705,7 @@ export function createBasic({
     }
     return value;
   }
-  function assign(name, value) {
+  function assign(name, value, literalAddress) {
     name = varKey(name);
     if (name.endsWith("$") !== (typeof value === "string")) fail("TYPE MISMATCH");
     if (dialect === "int" && name.endsWith("$")) {
@@ -1421,7 +1714,11 @@ export function createBasic({
       if (value.length > maxLen) fail("STR OVFL");
     }
     const v = numberFor(name, value);
-    variables.set(name, v);
+    if (dialect === "fp") {
+      ensureVariableLayout();
+      if (variables.has(name)) { writeScalar(name, v, literalAddress); variables.set(name, v); }
+      else insertScalar(name, v, literalAddress);
+    } else variables.set(name, v);
     if (dialect === "int" && dspVars.has(name) && current != null) emitPrint(`#${current} ${name}=${v}\n`);
   }
   function intStringSlice(name, at) {
@@ -1467,25 +1764,39 @@ export function createBasic({
     // Integer BASIC's DIM again gives the array its new size, the old
     // elements kept (DIM A(2): A(2)=91: DIM A(5) still has A(2) 91).
     if (old) old.cells.slice(0, count).forEach((v, k) => { array.cells[k] = v; });
+    const previous = variables;
+    variables = new Map(variables);
     variables.set(name + "(", array);
+    try { rebuildVariables(); }
+    catch (e) { variables = previous; throw e; }
     return array;
   }
   function arrayCell(name, at) {
     name = varKey(name);
     const array = variables.get(name + "(") ?? dimension(name, at.map(() => 10));
     if (at.length !== array.dims.length) fail("BAD SUBSCRIPT");
-    let index = 0;
+    let index = 0, stride = 1;
     at.forEach((k, d) => {
       k = Math.floor(k);
       if (k < 0) fail("ILLEGAL QUANTITY");
       if (k >= array.dims[d]) fail("BAD SUBSCRIPT");
-      index = index * array.dims[d] + k;
+      index += k * stride;
+      stride *= array.dims[d];
     });
     return {
       get: () => array.cells[index],
-      set: (v) => {
+      set: (v, literalAddress) => {
         if (name.endsWith("$") !== (typeof v === "string")) fail("TYPE MISMATCH");
-        array.cells[index] = numberFor(name, v);
+        v = numberFor(name, v);
+        if (dialect === "fp") {
+          ensureVariableLayout();
+          const at = arrayCellAddress(name + "(", index);
+          if (typeof v === "string") {
+            const address = literalAddress !== undefined ? literalAddress : v.length ? allocateString(v) : undefined;
+            writeDescriptor(at, v, address);
+          } else ram.set(variableNumberBytes(name + "(", v), at);
+        }
+        array.cells[index] = v;
       },
     };
   }
@@ -1579,7 +1890,7 @@ export function createBasic({
         if (p.take("DSP")) { const n = varKey(p.name()); end(p); dspVars.delete(n); return; }
         fail("SYNTAX");
       }
-      case "CLEAR": variables = new Map(); loops = []; calls = []; dataNext = 0; dspVars.clear(); return;
+      case "CLEAR": variables = new Map(); rebuildVariables(); loops = []; calls = []; dataNext = 0; dspVars.clear(); return;
       case "INVERSE": setVideo("1"); return end(p);
       case "FLASH": setVideo("2"); return end(p);
       case "NORMAL": setVideo("0"); return end(p);
@@ -1687,7 +1998,7 @@ export function createBasic({
         } else {
           if (v >= word16(int ? 0x4c : 0x73) || (!int && v < word16(0xaf))) fail(int ? "MEM FULL" : "OUT OF MEMORY");
           for (const a of int ? [0x4a, 0xcc] : [0x69, 0x6b, 0x6d]) setWord(a, v);
-          variables = new Map(); loops = []; calls = [];
+          variables = new Map(); rebuildVariables(); loops = []; calls = [];
         }
         return;
       }
@@ -1821,6 +2132,7 @@ export function createBasic({
           const loop = loops[index];
           const value = variables.get(loop.name) + loop.step;
           variables.set(loop.name, value);
+          if (dialect === "fp") { ensureVariableLayout(); writeScalar(loop.name, value); }
           if (loop.step >= 0 ? value <= loop.to : value >= loop.to) { code = loop.code; pc = loop.pc; return; }
           loops.pop();
         }
@@ -1853,15 +2165,20 @@ export function createBasic({
         if (t && t.value === "FN") { p.i++; fnName = p.name(); }
         else if (t && t.type === "word" && /^FN[A-Z]/.test(t.value)) { p.i++; fnName = t.value.slice(2); }
         else fail("SYNTAX");
-        if (dialect === "fp" && current == null) fail("ILLEGAL DIRECT");   // DEF FN only in a program: FNC, then ERRDIR ($E316)
+        // Applesoft's functions and their parameter are real numbers only: a
+        // % name is a SYNTAX ERROR, a $ one a TYPE MISMATCH. The name is read
+        // (FNC) before ERRDIR ($E316), the parameter after (IIe ROM).
+        const realOnly = (name) => { if (/%$/.test(name)) fail("SYNTAX"); if (/\$$/.test(name)) fail("TYPE MISMATCH"); };
+        if (dialect === "fp") realOnly(fnName);
+        if (dialect === "fp" && current == null) fail("ILLEGAL DIRECT");
         p.need("(");
         const param = p.name();
+        if (dialect === "fp") realOnly(param);
         p.need(")");
         p.need("=");
         if (p.done()) fail("SYNTAX");
-        // Applesoft's functions and their parameter are real numbers only.
-        if (dialect === "fp" && (/[$%]$/.test(fnName) || /[$%]$/.test(param))) fail("TYPE MISMATCH");
-        variables.set("FN " + fnName, { param, body: tokens.slice(p.i) });
+        ensureVariableLayout();
+        insertFunction("FN " + fnName, { param, body: tokens.slice(p.i), address: functionDefinitionAddress() });
         return;
       }
       case "GET": {
@@ -1895,7 +2212,9 @@ export function createBasic({
     // Assignment, with or without LET.
     const into = p.target();
     p.need("=");
-    into.set(p.expression());
+    const first = p.i, value = p.expression();
+    const literalAddress = p.i === first + 1 && tokens[first]?.type === "str" ? programLiteralAddress(value) : undefined;
+    into.set(value, literalAddress);
     end(p);
   }
   const end = (p) => { if (!p.done()) fail("SYNTAX"); };
@@ -2039,11 +2358,9 @@ export function createBasic({
   // --- The & statement ------------------------------------------------------------
   // Applesoft's & runs a program's own routine through the page 3 vector at
   // $3F5 (a JMP there): A holds the character after the &, TXTPTR ($B8) points
-  // at it in the tokenized program in RAM, and the routine reads on from there
-  // with CHRGET, GETBYT and the rest (below), then returns; the line goes on
-  // from wherever it left TXTPTR. So the program has to be the one in RAM, as
-  // a disk's LOAD or RUN puts it there (Music Games' & TY,X); in one typed in,
-  // or typed at the prompt, & is ?SYNTAX ERROR.
+  // at it in the tokenized program or direct line in RAM, and the routine reads
+  // on from there with CHRGET, GETBYT and the rest (below), then returns; the
+  // line goes on from wherever it left TXTPTR (Music Games' & TY,X).
   function ramLine(n) {
     let at = word16(0x67);
     for (let guard = 0; guard < 4096 && at >= 0x800 && at < 0xc000; guard++) {
@@ -2055,10 +2372,47 @@ export function createBasic({
     }
     return null;
   }
+  function currentStatementRam() {
+    const { code: lines, li, si } = statementAt;
+    if (lines !== programCode) return null;
+    const line = lines[li], start = line ? ramLine(line.n) : null;
+    if (start === null) return null;
+    let at = start + 4;
+    for (let k = 0; k < si; k++) {
+      let quoted = false;
+      for (; ram[at]; at++) {
+        if (ram[at] === 0x22) quoted = !quoted;
+        else if (ram[at] === 0x3a && !quoted) { at++; break; }
+      }
+    }
+    return at;
+  }
+  function programLiteralAddress(value) {
+    let at = currentStatementRam();
+    if (at === null) return undefined;
+    let found;
+    while (ram[at]) {
+      if (ram[at++] !== 0x22) continue;
+      const start = at;
+      while (ram[at] && ram[at] !== 0x22) at++;
+      if (at - start === value.length && value.split("").every((ch, i) => ram[start + i] === ch.charCodeAt(0))) found = start;
+      if (ram[at]) at++;
+    }
+    return found;
+  }
+  function functionDefinitionAddress() {
+    let at = currentStatementRam(), quoted = false;
+    if (at === null) fail("SYNTAX");
+    for (; ram[at]; at++) {
+      if (ram[at] === 0x22) quoted = !quoted;
+      else if (ram[at] === 0xd0 && !quoted) return at + 1;
+    }
+    fail("SYNTAX");
+  }
   function ampersand(tokens, at) {
     const { code: lines, li, si } = statementAt;
-    const line = lines[li];
-    const start = lines === programCode && line ? ramLine(line.n) : null;
+    const line = lines[li], direct = lines !== programCode;
+    const start = direct ? 0x200 : line ? ramLine(line.n) : null;
     if (start === null) fail("SYNTAX");
     // Which of the line's &s this is (in RAM the statement's & is token $AF;
     // one in a string, REM or DATA is the character).
@@ -2067,7 +2421,7 @@ export function createBasic({
       if (!/^(REM|DATA)\b/.test(line.statements[k])) nth += (line.statements[k].replace(/"[^"]*"?/g, "").match(/&/g) ?? []).length;
     }
     let amp = -1, quoted = false;
-    for (let a = start + 4; a < 0xc000 && ram[a] !== 0; a++) {
+    for (let a = start + (direct ? 0 : 4); a < 0xc000 && ram[a] !== 0; a++) {
       if (ram[a] === 0x22) quoted = !quoted;
       else if (ram[a] === 0xaf && !quoted && nth-- === 0) { amp = a; break; }
     }
@@ -2075,15 +2429,26 @@ export function createBasic({
     setWord(0xb8, amp);
     romChrget(true);                        // the character after it, in A
     startMachineCode(0x3f5, "basic");
-    machine.amp = true;
+    machine.amp = { direct, code: lines };
   }
   // Back from the routine: on from TXTPTR, at a ":" (the statement after it)
   // or a line's 0 (the line after that one), as NEWSTT went on; anything else
   // there is ?SYNTAX ERROR. The line is the one TXTPTR is in, found along the
   // links again: the routine may have moved TXTPTR to another line, or moved
   // the program (Ten Little Robots' & LOMEM: moves it up to $6000).
-  function ampersandDone() {
+  function ampersandDone(amp) {
     const at = word16(0xb8);
+    if (amp.direct && at >= 0x200 && at < 0x300) {
+      if (ram[at] === 0) { code = amp.code; pc = { li: 1, si: 0 }; return; }
+      if (ram[at] !== 0x3a) fail("SYNTAX");
+      let si = 0, quoted = false;
+      for (let a = 0x200; a <= at; a++) {
+        if (ram[a] === 0x22) quoted = !quoted;
+        else if (ram[a] === 0x3a && !quoted) si++;
+      }
+      code = amp.code; pc = { li: 0, si };
+      return;
+    }
     let line = null;
     for (let l = word16(0x67), guard = 0; guard < 4096 && l >= 0x800 && l < 0xc000; guard++) {
       const link = word16(l);
@@ -2248,7 +2613,7 @@ export function createBasic({
   function leaveMachineCode() {
     const from = machine?.from, amp = machine?.amp;
     machine = null;
-    if (amp) ampersandDone();
+    if (amp) ampersandDone(amp);
     if (from === "monitor") { mode = "ready"; restartCrdo = true; newline(); execSoon(); } // back to MONZ -> GETLNZ's CROUT
     else if (from === "dos") { mode = "ready"; restartCrdo = true; freshLine(); execSoon(); }
   }
@@ -3061,7 +3426,7 @@ export function createBasic({
   // NEW: no program, no variables or arrays, no FOR or GOSUB in progress, DATA
   // read from the start. INVERSE, FLASH and SPEED= are left as they are.
   function scratch() {
-    program.clear(); variables = new Map(); loops = []; calls = []; dataItems = null; dataNext = 0;
+    program.clear(); syncProgram(false); variables = new Map(); loops = []; calls = []; dataItems = null; dataNext = 0;
   }
   // LIST 10, LIST 10-30 or LIST 10,30 (Applesoft took a comma as a dash), LIST -30.
   function listLines(first, dash, last) {
@@ -3164,8 +3529,9 @@ export function createBasic({
         if (fromCtrlD) return false;
         const m = /^(\d+)(?:\s*,\s*(\d+))?$/.exec(arg);
         if (!m || (dialect === "fp" && !m[2])) fail("SYNTAX");
-        const from = Number(m[1]), to = m[2] ? Number(m[2]) : from;
-        for (const n of [...program.keys()]) if (n >= from && n <= to) program.delete(n);
+        const from = Number(m[1]), to = m[2] ? Number(m[2]) : from, candidate = new Map(program);
+        for (const n of [...candidate.keys()]) if (n >= from && n <= to) candidate.delete(n);
+        syncProgram(true, candidate);
         return true;
       }
       case "LIST": {
@@ -3320,7 +3686,9 @@ export function createBasic({
         const n = Number(edit[1]);
         if (n > (dialect === "int" ? 32767 : 63999)) fail(dialect === "int" ? ">32767" : "SYNTAX");
         if (edit[2] && dialect === "int") for (const st of splitStatements(edit[2])) checkSyntax(st, false);
-        if (edit[2]) program.set(n, edit[2]); else program.delete(n);
+        const candidate = new Map(program);
+        if (edit[2]) candidate.set(n, edit[2]); else candidate.delete(n);
+        syncProgram(true, candidate);
         if (dialect === "int") restartCrdo = false;     // storing a line jumps to $E2B6, skipping $E2B3's CROUT
       } else if (command(trimmed)) {
         // BASIC's own commands go back through RESTART; DOS's don't unless MON C
@@ -3333,6 +3701,15 @@ export function createBasic({
         // A statement typed without a line number runs at once.
         programCode = compile();
         dataItems = null;
+        if (dialect === "fp") {
+          const bytes = crunchApplesoftBytes(trimmed);
+          // Keep GETLN's input intact unless this direct line needs its token image for &.
+          if (bytes.includes(0xaf)) {
+            ram.set(bytes, 0x200);
+            ram[0x200 + bytes.length] = 0;
+            setWord(0xb8, 0x1ff);
+          }
+        }
         code = [{ n: null, statements: splitStatements(crunch(trimmed)) }];
         pc = { li: 0, si: 0 };
         current = null;

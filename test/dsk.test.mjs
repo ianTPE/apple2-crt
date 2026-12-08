@@ -253,9 +253,25 @@ test("& runs the program's routine through $3F5: CHRGET, GETBYT and CHKCOM read 
       [40, "& T 300,1"],
     ]) },
   ]);
-  const { text } = await drive(disk(), ["RUN PROG", "& T1,2"]);
+  const { text } = await drive(disk(), ["RUN PROG", "& T1,2", "PRINT PEEK(0);PEEK(1)"]);
   assert.match(text, /BACK8 6\n23\n\n\?ILLEGAL QUANTITY ERROR IN 40\n/);
-  assert.match(text, /\]& T1,2\n\n\?SYNTAX ERROR$/);       // typed: no line in RAM for it
+  assert.match(text, /\]& T1,2\n\n\]PRINT PEEK\(0\);PEEK\(1\)\n12$/);
+});
+
+test("& passes the raw token stream in typed and direct lines, then resumes at a colon or the next line", async () => {
+  const RAW = [0x8d, 0, 3, 0x20, 0xb1, 0, 0x60];       // STA $300 ; JSR CHRGET ; RTS
+  const { text } = await drive(buildDisk([
+    { name: "RAW", type: "B", bytes: [0x10, 3, RAW.length, 0, ...RAW] },
+  ]), [
+    "POKE 1013,76:POKE 1014,16:POKE 1015,3", 'PRINT CHR$(4)"BLOAD RAW"',
+    '10 IF 1 THEN & @:PRINT "TYPED"', '20 PRINT "NEXT"', "RUN",
+    '& @:PRINT "DIRECT"', "PRINT PEEK(768)",
+    "POKE 784,230:POKE 785,0:POKE 786,96", "&", "PRINT PEEK(0)",
+  ]);
+  assert.match(text, /RUN\nTYPED\nNEXT\n/);
+  assert.match(text, /& @:PRINT "DIRECT"\nDIRECT\n/);
+  assert.match(text, /PRINT PEEK\(768\)\n64\n/);
+  assert.match(text, /\]&\n\n\]PRINT PEEK\(0\)\n1$/);
 });
 
 // & L n and & B, as Ten Little Robots' & LOMEM: n: L is SYNCHR, FRMNUM, GETADR
