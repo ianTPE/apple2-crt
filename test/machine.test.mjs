@@ -240,7 +240,7 @@ test("SETPTRS then NEWSTT from code runs the Applesoft program in RAM from its s
   await b.run("PRINT X");
   assert.match(b.printed, /\n0\n\n$/);                             // CLEARed
   await b.run("LIST");
-  assert.match(b.printed, /\n10 PRINT "OK"\n\n$/);
+  assert.match(b.printed, /\n10  PRINT "OK"\n\n$/);
 });
 
 test("HIMEM: and LOMEM: move the pointers, the colon no statement's end", async () => {
@@ -437,29 +437,29 @@ test("the Monitor: return goes on, . and : go on from before, several items a li
   await b.load(0x300, [...Array(16).keys()]);
   await b.run("CALL -151");
   const ask = async (line) => { b.printed = ""; await b.run(line); return b.printed.replace(/^\*.*\n/, ""); };
-  assert.equal(await ask("300"), "0300- 00\n");
+  assert.equal(await ask("300"), "\n0300- 00\n");                      // PRA1 returns first ($FD96)
   assert.equal(await ask(""), " 01 02 03 04 05 06 07\n");               // on to the next 8, no address
-  assert.equal(await ask(".30A"), "0308- 08 09 0A\n");                   // . alone: on from A1
-  assert.equal(await ask("310.30F"), "0310- 00\n");                      // the first byte, whatever the end
-  assert.equal(await ask("300 301 302"), "0300- 00\n0301- 01\n0302- 02\n");
+  assert.equal(await ask(".30A"), "\n0308- 08 09 0A\n");                   // . alone: on from A1
+  assert.equal(await ask("310.30F"), "\n0310- 00\n");                      // the first byte, whatever the end
+  assert.equal(await ask("300 301 302"), "\n0300- 00\n0301- 01\n0302- 02\n");
   await ask("300: A9 01 60"); await ask(": 11 22");
-  assert.equal(await ask("300.304"), "0300- A9 01 60 11 22\n");          // : alone goes on from A3
+  assert.equal(await ask("300.304"), "\n0300- A9 01 60 11 22\n");          // : alone goes on from A3
   await ask("5000: C1 C2");
   await ask("300<5000.5001M");
-  assert.equal(await ask("300.301"), "0300- C1 C2\n");
+  assert.equal(await ask("300.301"), "\n0300- C1 C2\n");
   await ask("5000: 07");
-  assert.equal(await ask("300<5000.5001V"), "5000-07 (C1)\n");          // only what differs
+  assert.equal(await ask("300<5000.5001V"), "\n5000-07 (C1)\n");          // only what differs
   assert.equal(await ask("1+2"), "=03\n");
   assert.equal(await ask("10-2"), "=0E\n");
-  assert.equal(await ask("300: A9 Q"), "");                              // Q beeps; A9 is in already
-  assert.equal(await ask("300"), "0300- A9\n");
+  assert.equal(await ask("300: A9 Q"), "\n");                            // Q beeps; A9 is in already; GETLNZ's return
+  assert.equal(await ask("300"), "\n0300- A9\n");
   await ask("I");                                                       // INVFLG $3F: what follows prints inverse
   await ask("300");
   assert.match(b.screen().html, /<span class="inverse">0300- A9<\/span>/);
   await ask("N");
   await ask("310: A9 01 A2 02 A0 03 C9 01 00");                         // LDA #1: LDX #2: LDY #3: CMP #1: BRK
-  assert.match(await ask("310G"), /^031A- {4}A=01 X=02 Y=03 P=33 S=F9\n$/);   // S as the ROM's Monitor left it
-  assert.equal(await ask("\x05"), " A=01 X=02 Y=03 P=33 S=" + b.printed.slice(-3, -1) + "\n");
+  assert.match(await ask("310G"), /^\n031A- {4}A=01 X=02 Y=03 P=33 S=F9\n$/);   // S as the ROM's Monitor left it
+  assert.equal(await ask("\x05"), "\n A=01 X=02 Y=03 P=33 S=" + b.printed.slice(-3, -1) + "\n");
   await b.run("\x03");
   assert.equal(b.screen().prompt, "]");
 });

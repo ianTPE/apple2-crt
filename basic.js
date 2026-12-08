@@ -66,11 +66,13 @@ function tokenize(source) {
 // splits just as it did on the machine.
 
 
-// The line again with each keyword spaced apart (text in quotes, after REM and
-// in DATA kept as typed), for the tokenizer below.
-export function crunchApplesoft(text) {
-  let out = "", i = 0;
-  const word = (w) => { out += (out === "" || out.endsWith(" ") ? "" : " ") + w + " "; };
+// The tokens and literal text as the ROM's cruncher separated them. Keeping
+// the tokens apart also preserves the order of adjacent comparison tokens.
+function crunchApplesoftParts(text) {
+  const parts = [];
+  let plain = "", i = 0;
+  const flush = () => { if (plain) { parts.push({ text: plain }); plain = ""; } };
+  const word = (w) => { flush(); parts.push({ token: w }); };
   // Does keyword k start at i, spaces skipped? The index after it, or -1.
   const match = (k, at) => {
     let j = at;
@@ -87,7 +89,7 @@ export function crunchApplesoft(text) {
     if (ch === '"') {                                    // a string, as typed
       const end = text.indexOf('"', i + 1);
       const stop = end < 0 ? text.length : end + 1;
-      out += text.slice(i, stop); i = stop; continue;
+      plain += text.slice(i, stop); i = stop; continue;
     }
     if (ch === "?") { word("PRINT"); i++; continue; }
     let found = null, next = -1;
@@ -99,26 +101,64 @@ export function crunchApplesoft(text) {
       if (k === "AT" && (text[j] === "N" || text[j] === "O")) continue;
       found = k; next = j; break;
     }
-    if (!found) { out += ch; i++; continue; }
+    if (!found) { plain += ch; i++; continue; }
     i = next;
-    // < = and > were tokens of their own, taken together as one comparison in
-    // any order: =< is <=, => is >=, >< is <>.
     if ("<=>".includes(found)) {
-      let ops = found, k;
-      while ((k = ["<", "=", ">"].find((o) => match(o, i) >= 0))) { ops += k; i = match(k, i); }
-      const set = new Set(ops);
-      word(set.size === 1 && ops.length === 1 ? ops
-        : set.has("<") && set.has(">") ? "<>" : set.has("<") ? "<=" : set.has(">") ? ">=" : ops);
+      word(found);
+      let k;
+      while ((k = ["<", "=", ">"].find((o) => match(o, i) >= 0))) { word(k); i = match(k, i); }
       continue;
     }
     word(found);
-    if (found === "REM") { out += text.slice(i); break; }
+    if (found === "REM") { plain += text.slice(i); break; }
     if (found === "DATA") {                              // as typed, to a colon outside quotes
       let quoted = false;
-      while (i < text.length && (quoted || text[i] !== ":")) { if (text[i] === '"') quoted = !quoted; out += text[i++]; }
+      while (i < text.length && (quoted || text[i] !== ":")) { if (text[i] === '"') quoted = !quoted; plain += text[i++]; }
     }
   }
+  flush();
+  return parts;
+}
+
+// The line again with each keyword spaced apart (text in quotes, after REM and
+// in DATA kept as typed), for the tokenizer below.
+export function crunchApplesoft(text) {
+  const parts = crunchApplesoftParts(text);
+  let out = "";
+  const word = (w) => { out += (out === "" || out.endsWith(" ") ? "" : " ") + w + " "; };
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.text !== undefined) { out += part.text; continue; }
+    if ("<=>".includes(part.token)) {
+      let ops = "";
+      while (i < parts.length && parts[i].token !== undefined && "<=>".includes(parts[i].token)) ops += parts[i++].token;
+      i--;
+      const set = new Set(ops);
+      word(set.size === 1 && ops.length === 1 ? ops
+        : set.has("<") && set.has(">") ? "<>" : set.has("<") ? "<=" : set.has(">") ? ">=" : ops);
+    } else word(part.token);
+  }
   return out.trim();
+}
+
+// LIST put one space on each side of every token, left literal text alone, and
+// returned after column 33 with the continuation at column 5 ($D6F7-$D764).
+// CH counts within the text window, so a narrow one (POKE 33,20) wraps first.
+function listApplesoftLine(n, text, width = 40) {
+  let out = `${n} `, column = out.length, indent = false;
+  const emit = (ch, check = true) => {
+    if (indent) { out += "     "; indent = false; }
+    out += ch;
+    column = (column + 1) % width;                     // CH, back to 0 past the window's edge
+    if (check && column >= 33) { out += "\n"; column = 5; indent = true; }
+  };
+  for (const part of crunchApplesoftParts(text)) {
+    if (part.text !== undefined) { for (const ch of part.text) emit(ch); continue; }
+    emit(" ", false);
+    for (const ch of part.token) emit(ch, false);
+    emit(" ");
+  }
+  return out;
 }
 
 // Split a line into statements at colons outside quotes, but for the one that
@@ -347,11 +387,11 @@ export function createBasic({
   const newline = () => write("\n", "0");
   // Back to the left edge of a fresh row, as the prompt and error messages are.
   const freshLine = () => { if (cx > 0) { log("\n"); lineFeed(); } };
-  // Back to the prompt: Applesoft's RESTART ($D43C) and its error and BREAK
-  // messages ($D419) began with CRDO, a return wherever the cursor was, so a
-  // line that ended with one is followed by an empty line before ]. Integer
-  // BASIC and the Monitor only started a fresh line.
-  const crdo = () => { if (dialect === "fp" && !monitor) newline(); else freshLine(); };
+  // Back to the prompt: Applesoft's RESTART ($D43C) and Integer BASIC's WARM
+  // ($E2B3) both began with a return (CRDO / CROUT) wherever the cursor was,
+  // so a line that ended with one is followed by an empty line before ] or >.
+  // Only the Monitor just starts a fresh line.
+  const crdo = () => { if (!monitor) newline(); else freshLine(); };
   // HOME: clear the text window and go to its top.
   function clearScreen() {
     const left = windowLeft(), right = left + windowWidth();
@@ -952,7 +992,7 @@ export function createBasic({
     clearTimeout(timer);
     // DOS's messages ("\nFILE NOT FOUND") print their own return first.
     const dosMessage = message?.startsWith("\n");
-    if (toPrompt && !dosMessage && crdoHere) crdo(); else freshLine();
+    if (toPrompt && !dosMessage && crdoHere && !(dialect === "int" && message)) crdo(); else freshLine();
     if (message) write(message + "\n", "0");
     if (toPrompt && dosMessage) crdo();
   }
@@ -2198,7 +2238,8 @@ export function createBasic({
     const from = machine?.from, amp = machine?.amp;
     machine = null;
     if (amp) ampersandDone();
-    if (from === "monitor" || from === "dos") { mode = "ready"; restartCrdo = true; freshLine(); execSoon(); }
+    if (from === "monitor") { mode = "ready"; restartCrdo = true; newline(); execSoon(); } // back to MONZ -> GETLNZ's CROUT
+    else if (from === "dos") { mode = "ready"; restartCrdo = true; freshLine(); execSoon(); }
   }
   // Out of machine code to the Monitor or to BASIC's prompt, the program stopped.
   function toMonitor() { monitor = true; stop(); }   // the Monitor's own return, not RESTART's
@@ -2215,7 +2256,7 @@ export function createBasic({
   // pushed (two past it) and the registers, kept where the Monitor keeps them
   // ($45-$49, PC at $3A) for Ctrl-E and L; P as BRK pushed it, B set.
   function brk(at, p = cpu.p) {
-    freshLine();
+    newline();                                      // $FA59 -> PRA1 ($FD96): unconditional CROUT before address
     [cpu.a, cpu.x, cpu.y, p, cpu.s].forEach((v, k) => { ram[0x45 + k] = v; });
     ram[0x3a] = at & 255; ram[0x3b] = at >> 8;
     write(`${hex4(at)}-   ${registers()}\n`, "0");
@@ -3018,7 +3059,10 @@ export function createBasic({
     const to = last !== undefined ? Number(last) : dash || first === undefined ? Infinity : from;
     for (const [n, text] of [...program].sort(([a], [b]) => a - b)) {
       // Integer BASIC's LIST puts the number right in 5 columns ("   10 PRINT 1").
-      if (n >= from && n <= to) emitPrint(`${dialect === "int" ? String(n).padStart(5) : n} ${text}\n`, false);
+      if (n >= from && n <= to) {
+        const line = dialect === "int" ? `${String(n).padStart(5)} ${text}` : listApplesoftLine(n, text, windowWidth());
+        emitPrint(`${line}\n`);                       // through COUT, so INVERSE shows (Codex, on the ROM)
+      }
     }
   }
   // DOS 3.3 found a command by trying its table (CMDTXTBL) in order against the
@@ -3028,7 +3072,8 @@ export function createBasic({
     "WRITE", "POSITION", "OPEN", "APPEND", "RENAME", "CATALOG", "MON", "NOMON", "PR#", "IN#", "MAXFILES", "FP", "INT",
     "BSAVE", "BLOAD", "BRUN", "VERIFY"];
   // The commands that are BASIC's (or start it), which end through RESTART.
-  const BASIC_COMMANDS = new Set(["CLR", "CON", "DEL", "LIST", "RUN", "INT", "FP"]);
+  // (DOS's INT has no return before > on AppleWin; its FP has one before ].)
+  const BASIC_COMMANDS = new Set(["CLR", "CON", "DEL", "LIST", "RUN", "FP"]);
   // A booted disk's DOS may have its own names for them (Centipede's BRUN is
   // BN): dosGreeting reads them from its table, in the same order, at $A884.
   let dosNames = null;
@@ -3116,7 +3161,7 @@ export function createBasic({
         echoDos();
         dialect = verb === "INT" ? "int" : "fp"; program.clear(); variables = new Map(); setVideo("0"); speed = 255;
         placeProgram(dialect);
-        if (mode === "running") stop();
+        if (mode === "running") { if (verb === "INT") restartCrdo = false; stop(); }   // as typed: > at once, ] after a return
         return true;
       // DOS commands that need nothing doing here: no files are ever open, one
       // drive is all there is, and PR#/IN# other than 6 change nothing visible.
@@ -3237,6 +3282,7 @@ export function createBasic({
         if (n > (dialect === "int" ? 32767 : 63999)) fail(dialect === "int" ? ">32767" : "SYNTAX");
         if (edit[2] && dialect === "int") for (const st of splitStatements(edit[2])) checkSyntax(st, false);
         if (edit[2]) program.set(n, edit[2]); else program.delete(n);
+        if (dialect === "int") restartCrdo = false;     // storing a line jumps to $E2B6, skipping $E2B3's CROUT
       } else if (command(trimmed)) {
         // BASIC's own commands go back through RESTART; DOS's don't (one that
         // started a program, PR#6 and its HELLO, ends as the program does).
@@ -3262,7 +3308,9 @@ export function createBasic({
       // Applesoft's errors: CRDO, the message, CRDO. DOS's print their own
       // return first ("\nFILE NOT FOUND"), then RESTART's.
       const dos = isDosError(e.message);
-      if (!dos) crdo();
+      // Integer BASIC's own errors go to $E2B6, past WARM's CROUT; DOS's
+      // errors come back through WARM ($E003, JMP $E2B3) in either BASIC.
+      if (!dos && dialect !== "int") crdo();
       write(errorLine(e.message) + "\n", false);
       if (dos) crdo();
       return update();
@@ -3288,7 +3336,7 @@ export function createBasic({
     const word = (a) => ram[a] | (ram[a + 1] << 8);
     const setW = (a, v) => { ram[a] = v & 255; ram[a + 1] = (v >> 8) & 255; };
     const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
-    const out = (text) => { for (const ch of text) { if (ch === "\r") { if (cx > 0) newline(); } else cout(ch.charCodeAt(0) | 0x80); } };
+    const out = (text) => { for (const ch of text) { if (ch === "\r") newline(); else cout(ch.charCodeAt(0) | 0x80); } };
     const pra1 = () => out("\r" + hex2(ram[0x3d]) + hex2(ram[0x3c]) + "-");
     // NXTA1: carry once A1 had reached A2, then A1 on by one.
     const nxta1 = () => { const done = word(0x3c) >= word(0x3e); setW(0x3c, word(0x3c) + 1); return done; };
@@ -3354,7 +3402,6 @@ export function createBasic({
         // The code runs with S at $F9, where the Monitor's own stack left it
         // (Codex measured it on both ROMs): $FB here, less our return address.
         cpu.s = 0xfb;
-        out("\r");
         update();
         startMachineCode(ch === "G" ? word(0x3a) : 0x3f8, "monitor");
         slice();
@@ -3363,7 +3410,7 @@ export function createBasic({
       if (ch === "I") { ram[0x32] = 0x3f; continue; }
       if (ch === "N") { ram[0x32] = 0xff; continue; }
       if (ch === "\x05") { out("\r" + registers()); continue; }
-      if (ch === "\x02" || ch === "\x03") { out("\r"); toBasic(ch === "\x02"); update(); return; }
+      if (ch === "\x02" || ch === "\x03") { toBasic(ch === "\x02"); update(); return; }
       bell();
       break;
     }
@@ -3524,6 +3571,9 @@ export function createBasic({
     if (mode === "ready") return;
     if (mode === "running" && trapError(255)) { update(); return; }   // ISCNTC: Ctrl-C is error 255 under ONERR
     if (dialect === "int" && mode === "running" && code === programCode) contState = { code, pc, current };
+    // Ctrl-C at Applesoft's INPUT: its prompt stays on its row, GETLN's
+    // return ends it, then BREAK's CRDO (Codex, on the IIe ROM).
+    if (mode === "input" && dialect === "fp") write(inputPrompt + "\n", false);
     breakBell();
     stop(breakLine());
     update();

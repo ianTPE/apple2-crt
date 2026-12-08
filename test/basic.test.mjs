@@ -363,10 +363,10 @@ test("CALL -151 opens the Monitor: look, change, and 3D0G back to BASIC", async 
   const { b } = await session(["NEW", "10 PRINT 1", "POKE 768,169: CALL -151"]);
   assert.equal(b.screen().prompt, "*");
   for (const line of ["300", "301:1 2 3", "300.30A", "XYZ", "3D0G"]) b.submit(line);
-  assert.match(b.screen().text, /\*300\n0300- A9\n\*301:1 2 3\n\*300\.30A\n0300- A9 01 02 03 00 00 00 00\n0308- 00 00 00\n\*XYZ\n\*3D0G\n$/);   // $3D0 to RESTART: a blank row
+  assert.match(b.screen().text, /\*300\n\n0300- A9\n\*301:1 2 3\n\n\*300\.30A\n\n0300- A9 01 02 03 00 00 00 00\n0308- 00 00 00\n\*XYZ\n\n\*3D0G\n$/);   // $3D0 to RESTART: a blank row
   assert.equal(b.screen().prompt, "]");
   b.submit("LIST"); await settle(b);
-  assert.match(b.screen().text, /\n10 PRINT 1\n$/);                // the program is still there
+  assert.match(b.screen().text, /\n10  PRINT 1\n$/);              // the program is still there
   b.submit("CALL -151"); await settle(b);
   b.interrupt();                                                    // Ctrl-C also leaves
   assert.equal(b.screen().prompt, "]");
@@ -452,13 +452,13 @@ test("NEW is a statement: after a colon, inside a program, and with nothing afte
   ]);
   assert.match(run.text, /\]RUN\nBYE\n\n\]LIST\n\n\n\]NEXT I\n\n\?NEXT WITHOUT FOR ERROR$/);   // stopped; FOR gone
   const bad = await session(["NEW", "10 PRINT 1", "NEW 10", "LIST"]);
-  assert.match(bad.text, /\]NEW 10\n\n\?SYNTAX ERROR\n\]LIST\n\n10 PRINT 1$/);
+  assert.match(bad.text, /\]NEW 10\n\n\?SYNTAX ERROR\n\]LIST\n\n10  PRINT 1$/);
   void b;
 });
 
 test("PRINT CHR$(4);\"NEW\" is not a DOS command, so it prints", async () => {
   const { text } = await session(["NEW", "10 PRINT 1", 'PRINT CHR$(4);"NEW"', "LIST"]);
-  assert.match(text, /\]LIST\n\n10 PRINT 1$/);
+  assert.match(text, /\]LIST\n\n10  PRINT 1$/);
 });
 
 test("NEW, RUN, CLEAR and the prompt leave INVERSE and FLASH as they are; NORMAL or a cold start ends them", async () => {
@@ -650,14 +650,14 @@ test("Integer BASIC's typing check: THEN needs something, and a bad line leaves 
 test("Integer BASIC: a REM is free text, after a colon too", async () => {
   const { text } = await session(["INT", "NEW", "10 REM COST = $5!", '20 A = 1: REM 50% OFF; "OK"?', "30 PRINT A: END", "RUN", "LIST"]);
   assert.doesNotMatch(text, /ERR/);
-  assert.match(text, />RUN\n1\n>LIST\n {3}10 REM COST = \$5!\n {3}20 A = 1: REM 50% OFF; "OK"\?\n {3}30 PRINT A: END$/);
+  assert.match(text, />RUN\n1\n\n>LIST\n {3}10 REM COST = \$5!\n {3}20 A = 1: REM 50% OFF; "OK"\?\n {3}30 PRINT A: END$/);
 });
 
 test("Integer BASIC checks how many arguments a function gets", async () => {
   const { text } = await session(["INT", "NEW", "10 PRINT SCRN(1)", "20 PRINT ABS(1,2)", "30 PRINT ABS(-5); SCRN(1,2): END", "LIST", "RUN"]);
   assert.match(text, />10 PRINT SCRN\(1\)\n\*\*\* SYNTAX ERR\n/);
   assert.match(text, />20 PRINT ABS\(1,2\)\n\*\*\* SYNTAX ERR\n/);
-  assert.match(text, />LIST\n {3}30 PRINT ABS\(-5\); SCRN\(1,2\): END\n>RUN\n5\d+$/);   // 5, then the text page's nibble
+  assert.match(text, />LIST\n {3}30 PRINT ABS\(-5\); SCRN\(1,2\): END\n\n>RUN\n5\d+$/);   // 5, then the text page's nibble
 });
 
 test("REM after THEN is a remark to the end of the line, colons and all", async () => {
@@ -665,7 +665,7 @@ test("REM after THEN is a remark to the end of the line, colons and all", async 
     "INT", "NEW", "10 IF 1 THEN REM NOTE: PRINT 99", "20 PRINT 42", "30 IF 1 THEN REM $5!", "40 END", "RUN", "LIST",
   ]);
   assert.doesNotMatch(text, /ERR/);
-  assert.match(text, />RUN\n42\n>LIST\n {3}10 IF 1 THEN REM NOTE: PRINT 99\n {3}20 PRINT 42\n {3}30 IF 1 THEN REM \$5!\n {3}40 END$/);
+  assert.match(text, />RUN\n42\n\n>LIST\n {3}10 IF 1 THEN REM NOTE: PRINT 99\n {3}20 PRINT 42\n {3}30 IF 1 THEN REM \$5!\n {3}40 END$/);
   // REM inside quotes is only text, and the colon after it still ends the statement
   const quoted = await session(["INT", "NEW", '10 PRINT "THEN REM": PRINT 7: END', "RUN"]);
   assert.match(quoted.text, />RUN\nTHEN REM\n7$/);
@@ -722,7 +722,7 @@ test("Applesoft finds its keywords without spaces, as its ROM did", async () => 
     "50 ?\"A  B\";TAB(9);ATN(0)", "60 FOR J=A TO 1: PRINT J;: NEXT", "70 IF 1=<2 AND 3=>2 AND 1><2 THEN PRINT \"Y\"",
     "80 DATA HI THERE, 2", "90 READ A$, B: PRINT A$; B", "RUN", "LIST 10",
   ]);
-  assert.match(text, /\]RUN\n123OK\nA  B    0\n01Y\nHI THERE2\n\n\]LIST 10\n\n10 FORI=1TO3:PRINTI;:NEXTI$/);
+  assert.match(text, /\]RUN\n123OK\nA  B    0\n01Y\nHI THERE2\n\n\]LIST 10\n\n10  FOR I = 1 TO 3: PRINT I;: NEXT \n     I$/);
   // A name holding a keyword splits as it did on the machine: SCORE is SC OR E,
   // and IF A THEN is IF AT HEN.
   const odd = await session(["NEW", "10 SCORE = 5", "20 IF A THEN 10", "RUN 10", "RUN 20"]);
@@ -735,7 +735,7 @@ test("# is not-equal in Integer BASIC, typed or run; Applesoft has no #", async 
     '40 IF A$ # "Y" THEN PRINT "S"', "50 PRINT (A # 3); (A # 2): END", "RUN", "PRINT 1 # 2",
   ]);
   assert.doesNotMatch(text, /ERR/);
-  assert.match(text, />RUN\nNE\nS\n01\n>PRINT 1 # 2\n1$/);
+  assert.match(text, />RUN\nNE\nS\n01\n\n>PRINT 1 # 2\n1$/);
   const fp = await session(["NEW", "PRINT 1 # 2"]);
   assert.match(fp.text, /\?SYNTAX ERROR$/);
 });
@@ -769,8 +769,8 @@ test("a DOS command DOS doesn't know is SYNTAX ERROR and stops the program; MAXF
 test("LIST 10,30 is LIST 10-30, and LIST is a statement that goes on", async () => {
   const { text } = await session(["NEW", "10 PRINT 1", "20 PRINT 2", "30 PRINT 3", "LIST 10,20",
     "PRINT 0: LIST 20,30", '40 LIST 10,10: PRINT "GO"', "RUN 40"]);
-  assert.match(text, /\]LIST 10,20\n\n10 PRINT 1\n20 PRINT 2\n\n\]PRINT 0: LIST 20,30\n0\n\n20 PRINT 2\n30 PRINT 3\n/);
-  assert.match(text, /\]RUN 40\n\n10 PRINT 1\nGO$/);
+  assert.match(text, /\]LIST 10,20\n\n10  PRINT 1\n20  PRINT 2\n\n\]PRINT 0: LIST 20,30\n0\n\n20  PRINT 2\n30  PRINT 3\n/);
+  assert.match(text, /\]RUN 40\n\n10  PRINT 1\nGO$/);
   const int = await session(["INT", "NEW", "10 PRINT 1", "20 LIST 10,10: END", "RUN"]);
   assert.match(int.text, />RUN\n1\n {3}10 PRINT 1$/);
 });
@@ -919,7 +919,7 @@ test("Applesoft: TAB is no statement, POP takes the subroutine's loops, DEL need
   assert.match(text, /\]RUN\n\n\?SYNTAX ERROR IN 10\n/);
   assert.match(text, /\?NEXT WITHOUT FOR ERROR IN 20\n/);
   assert.match(text, /\]DEL 10\n\n\?SYNTAX ERROR\n/);
-  assert.match(text, /\]LIST\n\n20 FOR I=1 TO 2: POP : NEXT$/);
+  assert.match(text, /\]LIST\n\n20  FOR I = 1 TO 2: POP : NEXT $/);
 });
 
 // As the ROM drew a line (HGLIN, Kimi traced it): one step across or down at a
@@ -951,7 +951,7 @@ test("Integer BASIC: CLR, CON after Ctrl-C, TRACE, DSP; LOMEM: only as a command
     "NEW", "10 DSP A: A=1", "20 A=5", "30 NO DSP A: A=9: END", "RUN", "NEW", "10 LOMEM: 4096"]);
   assert.match(text, />PRINT A\n0\n/);
   assert.match(text, />RUN\n#20 #30 3\n/);
-  assert.match(text, />RUN\n#10 A=1\n#20 A=5\n>NEW/);
+  assert.match(text, />RUN\n#10 A=1\n#20 A=5\n\n>NEW/);
   assert.match(text, />10 LOMEM: 4096\n\*\*\* SYNTAX ERR$/);
   const { b } = await session(["INT", '10 FOR I=1 TO 30000: NEXT I: PRINT "DONE": END']);
   b.submit("RUN"); await new Promise((r) => setTimeout(r, 20)); b.interrupt(); await settle(b); b.submit("CON"); await settle(b);
@@ -1008,8 +1008,31 @@ test("back at ]: Applesoft's return first (an empty row after a full line), DOS'
     "NEW", "10 PRINT 1", '20 PRINT "A";', "LIST", "RUN", "PRINT 2", "FOO", "", "LOAD HELLO", "LOCK HELLO", "LOAD NOPE", "STOP",
   ]);
   assert.equal(text, [
-    "]NEW", "", "]10 PRINT 1", "", ']20 PRINT "A";', "", "]LIST", "", "10 PRINT 1", '20 PRINT "A";', "",
+    "]NEW", "", "]10 PRINT 1", "", ']20 PRINT "A";', "", "]LIST", "", "10  PRINT 1", '20  PRINT "A";', "",
     "]RUN", "1", "A", "]PRINT 2", "2", "", "]FOO", "", "?SYNTAX ERROR", "]", "", "]LOAD HELLO", "]LOCK HELLO",
     "]LOAD NOPE", "", "FILE NOT FOUND", "", "]STOP", "", "BREAK",
   ].join("\n"));
+});
+
+// Integer BASIC's WARM ($E2B3) began with CROUT; storing a line and its own
+// errors went to $E2B6, past it (agy, on Apple2.rom; AppleWin agrees).
+test("back at >: Integer BASIC's return first, but not after a line typed in or an error", async () => {
+  const { text } = await session(["INT", "PRINT 3", 'PRINT "A";', "10 PRINT 4", "LIST", "RUN", "FOO", "", "20 END", "RUN"]);
+  assert.equal(text, [
+    "]INT", ">PRINT 3", "3", "", '>PRINT "A";', "A", ">10 PRINT 4", ">LIST", "   10 PRINT 4", "",
+    ">RUN", "4", "*** NO END ERR", ">FOO", "*** SYNTAX ERR", ">", "", ">20 END", ">RUN", "4",
+  ].join("\n"));
+});
+
+// Codex checked these on the IIe ROM: LIST's column 33 counts inside the text
+// window, LIST goes through COUT (INVERSE shows), and Ctrl-C at INPUT leaves
+// its ? on the row.
+test("LIST in a narrow window and under INVERSE; Ctrl-C at INPUT keeps its prompt", async () => {
+  const { b } = await session(["NEW", '10 PRINT "ABCDEFGHIJKLMNO":PRINT "ABCDEFGHIJKLMNO"', "POKE 33,20", "HOME", "LIST"]);
+  assert.match(b.screen().text, /\n10  PRINT "ABCDEFGHI\nJKLMNO": PRINT "ABCD\nEFGHIJKLMNO"\n$/);
+  const { b: c } = await session(["NEW", '10 PRINT "A"', "INVERSE", "LIST", "NORMAL"]);
+  assert.match(c.screen().html, /<span class="inverse">10  PRINT "A"<\/span>/);
+  const { b: d } = await session(["NEW", "10 INPUT A: END", "RUN"]);
+  d.interrupt(); await settle(d);
+  assert.match(d.screen().text, /\]RUN\n\?\n\nBREAK IN 10$/);
 });

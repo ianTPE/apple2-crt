@@ -132,7 +132,7 @@ test("a disk in the drive: CATALOG, RUN and LOAD, LIST", async () => {
   const { inserted, text } = await drive(sampleDisk(), ["CATALOG", "RUN HELLO", "LOAD MY GAME,S6,D1", "LIST"]);
   assert.deepEqual(inserted, { volume: 17, files: 4 });
   assert.match(text, /\]CATALOG\n\nDISK VOLUME 017\n\n A 002 HELLO\n\*A 002 MY GAME\n B 002 PICTURE\n T 002 NOTES\n\n/);
-  assert.match(text, /HELLO FROM THE DISK\n123\n\n\]LOAD MY GAME,S6,D1\n\]LIST\n\n10 PRINT "GAME"\n20 END$/);
+  assert.match(text, /HELLO FROM THE DISK\n123\n\n\]LOAD MY GAME,S6,D1\n\]LIST\n\n10  PRINT "GAME"\n20  END$/);
 });
 
 test("the disk is write-protected, and binary and text files don't LOAD", async () => {
@@ -198,7 +198,7 @@ test("an Integer BASIC file on a disk: CATALOG shows I, RUN switches to Integer 
   const disk = buildDisk([{ name: "INTPROG", type: "I", bytes: INT_PROGRAM }]);
   const { b, text } = await drive(disk, ["CATALOG", "RUN INTPROG", "LIST 20"]);
   assert.match(text, / I 002 INTPROG\n/);
-  assert.match(text, /\]RUN INTPROG\nHI THERE\n5\nBIG\nOK\n>LIST 20\n {3}20 X1 = 5: PRINT X1$/);
+  assert.match(text, /\]RUN INTPROG\nHI THERE\n5\nBIG\nOK\n\n>LIST 20\n {3}20 X1 = 5: PRINT X1$/);
   assert.equal(b.dialect, "int");
 });
 
@@ -416,7 +416,7 @@ test("a loaded Integer program sits below HIMEM ($9600) with PP pointing at it, 
   const disk = buildDisk([{ name: "JOURNEY", type: "I", bytes: build(pp) }]);
   const { text } = await drive(disk, ["RUN JOURNEY", "PRINT PEEK(202)", "PRINT PEEK(203)", "PRINT PEEK(76)", "PRINT PEEK(77)"]);
   assert.match(text, /\]RUN JOURNEY\nHI\n>/);
-  assert.match(text, new RegExp(`PEEK\\(202\\)\\n${pp & 255}\\n>PRINT PEEK\\(203\\)\\n${pp >> 8}\\n>PRINT PEEK\\(76\\)\\n0\\n>PRINT PEEK\\(77\\)\\n150$`));
+  assert.match(text, new RegExp(`PEEK\\(202\\)\\n${pp & 255}\\n\\n>PRINT PEEK\\(203\\)\\n${pp >> 8}\\n\\n>PRINT PEEK\\(76\\)\\n0\\n\\n>PRINT PEEK\\(77\\)\\n150$`));
 });
 
 test("a loaded Applesoft program sits at $801, with TXTTAB, its end and HIMEM set", async () => {
@@ -432,7 +432,7 @@ test("a loaded Applesoft program sits at $801, with TXTTAB, its end and HIMEM se
 
 test("INT and FP set HIMEM to $9600, below DOS", async () => {
   const { text } = await drive(sampleDisk(), ["INT", "PRINT PEEK(77)", "FP", "PRINT PEEK(116)"]);
-  assert.match(text, />PRINT PEEK\(77\)\n150\n>FP\n\n\]PRINT PEEK\(116\)\n150$/);
+  assert.match(text, />PRINT PEEK\(77\)\n150\n\n>FP\n\n\]PRINT PEEK\(116\)\n150$/);
 });
 
 // A ProDOS disk, 280 blocks of 512 bytes in ProDOS order: the volume
