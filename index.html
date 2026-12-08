@@ -66,16 +66,10 @@
     #screen label { position: relative; display: flex; flex-shrink: 0; height: 1lh; cursor: text; }
     #command { flex: 1; min-width: 0; height: 1lh; font: inherit; background: transparent; color: inherit;
       border: 0; padding: 0; outline: none; caret-color: transparent; }
-    /* The Apple IIe's cursor: its KEYIN put character $FF in the cell, a
-       checkerboard of dots inside the 5 x 7 letter box (the video ROM's glyph),
-       and the character back, in turn, 271 ms each at 1.0205 MHz. (The II and
-       II+ flashed a full inverse block.) One cell per character, so 1ch steps
-       from the prompt to the caret; the dots are dot5x7's: a cell wide, 75% high. */
+    /* The flashing block cursor: a full lit cell (U+2588 in the font), one cell
+       per character, so 1ch steps from the prompt to the caret. */
     #cursor { position: absolute; top: 0; left: calc((var(--caret, 0) + var(--prompt, 1)) * 1ch);
-      width: 1ch; height: 1lh; background: var(--glass);
-      pointer-events: none; animation: flash 0.542s steps(1) infinite; }
-    #cursor::before { content: ""; position: absolute; inset: 0; background: var(--phos);
-      mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 8' preserveAspectRatio='none'><rect x='1' y='1' width='1' height='.75'/><rect x='3' y='1' width='1' height='.75'/><rect x='5' y='1' width='1' height='.75'/><rect x='2' y='2' width='1' height='.75'/><rect x='4' y='2' width='1' height='.75'/><rect x='1' y='3' width='1' height='.75'/><rect x='3' y='3' width='1' height='.75'/><rect x='5' y='3' width='1' height='.75'/><rect x='2' y='4' width='1' height='.75'/><rect x='4' y='4' width='1' height='.75'/><rect x='1' y='5' width='1' height='.75'/><rect x='3' y='5' width='1' height='.75'/><rect x='5' y='5' width='1' height='.75'/></svg>") 0 0 / 100% 100%; }
+      pointer-events: none; animation: flash 1s steps(1) infinite; }
     #screen label:not(:focus-within) #cursor, #screen.running #cursor { visibility: hidden; }
     #screen.boot-wait label { margin-top: auto; }
     #prompt { white-space: pre; }
@@ -192,21 +186,21 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=6156f9e99f",
-      "./cpu6502.js": "./cpu6502.js?v=6156f9e99f",
-      "./disk.js": "./disk.js?v=6156f9e99f",
-      "./dsk.js": "./dsk.js?v=6156f9e99f",
-      "./woz.js": "./woz.js?v=6156f9e99f",
-      "./diskii.js": "./diskii.js?v=6156f9e99f",
-      "./status.js": "./status.js?v=6156f9e99f",
-      "./sound.js": "./sound.js?v=6156f9e99f",
-      "./joystick.js": "./joystick.js?v=6156f9e99f",
-      "./monitor-ii.js": "./monitor-ii.js?v=6156f9e99f",
-      "./signal.js": "./signal.js?v=6156f9e99f",
-      "./graphics.js": "./graphics.js?v=6156f9e99f",
-      "./crt.js": "./crt.js?v=6156f9e99f",
-      "./modem.js": "./modem.js?v=6156f9e99f",
-      "./floating-point.js": "./floating-point.js?v=6156f9e99f",
+      "./basic.js": "./basic.js?v=28d8ea22fa",
+      "./cpu6502.js": "./cpu6502.js?v=28d8ea22fa",
+      "./disk.js": "./disk.js?v=28d8ea22fa",
+      "./dsk.js": "./dsk.js?v=28d8ea22fa",
+      "./woz.js": "./woz.js?v=28d8ea22fa",
+      "./diskii.js": "./diskii.js?v=28d8ea22fa",
+      "./status.js": "./status.js?v=28d8ea22fa",
+      "./sound.js": "./sound.js?v=28d8ea22fa",
+      "./joystick.js": "./joystick.js?v=28d8ea22fa",
+      "./monitor-ii.js": "./monitor-ii.js?v=28d8ea22fa",
+      "./signal.js": "./signal.js?v=28d8ea22fa",
+      "./graphics.js": "./graphics.js?v=28d8ea22fa",
+      "./crt.js": "./crt.js?v=28d8ea22fa",
+      "./modem.js": "./modem.js?v=28d8ea22fa",
+      "./floating-point.js": "./floating-point.js?v=28d8ea22fa",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -242,7 +236,7 @@
     <div id="banner" hidden>APPLE ][</div>
     <img id="lores" hidden alt="" aria-hidden="true">
     <pre id="transcript" role="log" aria-label="Terminal output"></pre>
-    <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true"></span></label>
+    <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
     <pre id="below" aria-hidden="true"></pre>
   </form>
 

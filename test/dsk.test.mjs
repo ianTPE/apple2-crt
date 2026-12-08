@@ -182,14 +182,15 @@ const INT_PROGRAM = integerFile([
   intLine(20, [...high("X1"), 0x71, ...num(5), 0x03, 0x62, ...high("X1")]),       // X1=5: PRINT X1
   intLine(30, [0x5d, ...high(" NOTE: $5!")]),                                    // REM NOTE: $5!
   intLine(40, [0x60, ...high("X1"), 0x19, ...num(3), 0x25, 0x61, 0x28, ...high("BIG"), 0x29]), // IF X1>3 THEN PRINT "BIG"
-  intLine(50, [...high("A"), 0x40, 0x70, 0x28, ...high("OK"), 0x29, 0x03, 0x61, ...high("A"), 0x40]), // A$="OK": PRINT A$
+  intLine(50, [0x4e, ...high("A"), 0x40, 0x22, ...num(5), 0x72, 0x03,             // DIM A$(5):
+    ...high("A"), 0x40, 0x70, 0x28, ...high("OK"), 0x29, 0x03, 0x61, ...high("A"), 0x40]), // A$="OK": PRINT A$
   intLine(60, [0x51]),                                                         // END
 ]);
 
 test("detokenizeInteger unpacks Integer BASIC's tokens as LIST did", () => {
   assert.deepEqual(detokenizeInteger(new Uint8Array(INT_PROGRAM)), [
     [10, 'PRINT "HI THERE"'], [20, "X1 = 5: PRINT X1"], [30, "REM  NOTE: $5!"],
-    [40, 'IF X1 > 3 THEN PRINT "BIG"'], [50, 'A$ = "OK": PRINT A$'], [60, "END"],
+    [40, 'IF X1 > 3 THEN PRINT "BIG"'], [50, 'DIM A$ (5): A$ = "OK": PRINT A$'], [60, "END"],
   ]);
 });
 
@@ -197,7 +198,7 @@ test("an Integer BASIC file on a disk: CATALOG shows I, RUN switches to Integer 
   const disk = buildDisk([{ name: "INTPROG", type: "I", bytes: INT_PROGRAM }]);
   const { b, text } = await drive(disk, ["CATALOG", "RUN INTPROG", "LIST 20"]);
   assert.match(text, / I 002 INTPROG\n/);
-  assert.match(text, /\]RUN INTPROG\nHI THERE\n5\nBIG\nOK\n>LIST 20\n20 X1 = 5: PRINT X1$/);
+  assert.match(text, /\]RUN INTPROG\nHI THERE\n5\nBIG\nOK\n>LIST 20\n {3}20 X1 = 5: PRINT X1$/);
   assert.equal(b.dialect, "int");
 });
 
@@ -407,7 +408,7 @@ test("a loaded Integer program sits below HIMEM ($9600) with PP pointing at it, 
     return integerFile([
       intLine(5, [0x5d, ...code]),
       intLine(10, [...poke(60, a1 & 255), ...poke(61, a1 >> 8), ...poke(62, a2 & 255), ...poke(63, a2 >> 8),
-        ...poke(66, 0), ...poke(67, 3), 0x4d, 0x36, ...num(468), 0x03, 0x4d, ...num(768)]),
+        ...poke(66, 0), ...poke(67, 3), 0x4d, 0x36, ...num(468), 0x03, 0x4d, ...num(768), 0x03, 0x51]),   // ...: END
     ]);
   };
   const length = build(0).length - 2;

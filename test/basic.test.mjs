@@ -145,7 +145,7 @@ test("RENAME onto a name in use is refused, so neither file is lost", async () =
 test("INT switches to Integer BASIC at >, FP back to Applesoft at ]", async () => {
   withDisk();
   const { b, text } = await session([
-    "INT", "PRINT 7/2", "PRINT 40000", "10 PRINT 10 MOD 3", "RUN", "SAVE INTPROG",
+    "INT", "PRINT 7/2", "PRINT 40000", "10 PRINT 10 MOD 3: END", "RUN", "SAVE INTPROG",
     "FP", "PRINT 7/2", "CATALOG", "RUN INTPROG",
   ]);
   assert.match(text, />PRINT 7\/2\n3\n/);
@@ -347,7 +347,7 @@ test("DRAW, XDRAW, SCALE= and ROT= follow the shape table at 232-233", async () 
   assert.deepEqual([dot(b, 10, 10), dot(b, 11, 10), dot(b, 11, 11), dot(b, 10, 11)], [0, 0, 0, 0]); // erased
   b.submit("SCALE= 3: ROT= 16: DRAW 1 AT 50,50"); await settle(b);   // 3 times as big, turned a quarter right
   assert.deepEqual([dot(b, 50, 50), dot(b, 50, 52), dot(b, 48, 53), dot(b, 47, 50)], [1, 1, 1, 1]);
-  b.submit("DRAW 2"); await settle(b);
+  b.submit("VTAB 21: DRAW 2"); await settle(b);                       // down where the text shows under HGR
   assert.match(b.screen().text, /\?ILLEGAL QUANTITY ERROR$/);
 });
 
@@ -501,10 +501,12 @@ test("PRINT does what COUT did with CHR$(13), CHR$(10), CHR$(8) and other contro
   assert.equal(row(b, 4), " GH");        // CHR$(1) shows nothing
 });
 
-test("GR and HGR make the text window rows 20 to 24, bottom included", async () => {
-  for (const mode of ["GR", "HGR"]) {
+// GR's SETGR makes the window rows 20 to 24; HGR leaves it as it was, as
+// the ROM's did (text up top then goes behind the picture).
+test("GR makes the text window rows 20 to 24; HGR leaves it be", async () => {
+  for (const [mode, window] of [["GR", "20 24"], ["HGR", "0 10"]]) {
     const { text } = await session([`POKE 35,10: ${mode}: PRINT PEEK(34); " "; PEEK(35)`]);
-    assert.match(text, /\n20 24$/, mode);
+    assert.match(text, new RegExp(`\\n${window}$`), mode);
   }
 });
 
@@ -556,20 +558,20 @@ test("INPUT: a bad number is ?REENTER and the whole INPUT again", async () => {
 });
 
 test("Integer BASIC INPUT: ? only for numbers, strings take the whole line", async () => {
-  const { b, text } = await session(["INT", "NEW", '10 INPUT "WHO",W$', "20 INPUT N", '30 PRINT W$;"/";N', "RUN", "SMITH, JOHN", "7"]);
+  const { b, text } = await session(["INT", "NEW", '5 DIM W$(20)', '10 INPUT "WHO",W$', "20 INPUT N", '30 PRINT W$;"/";N: END', "RUN", "SMITH, JOHN", "7"]);
   assert.match(text, /\nWHOSMITH, JOHN\n\?7\nSMITH, JOHN\/7$/);
   assert.equal(b.dialect, "int");
 });
 
 test("Integer BASIC INPUT: numbers between commas, ? for the rest, extras dropped", async () => {
-  const short = await session(["INT", "NEW", "10 INPUT A,B,C", '20 PRINT A;" ";B;" ";C', "RUN", "1, 2", "-3,4,5"]);
+  const short = await session(["INT", "NEW", "10 INPUT A,B,C", '20 PRINT A;" ";B;" ";C: END', "RUN", "1, 2", "-3,4,5"]);
   assert.match(short.text, /\]?RUN\n\?1, 2\n\?-3,4,5\n1 2 -3$/);
-  const empty = await session(["INT", "NEW", "10 INPUT A", "20 PRINT A", "RUN", "", "9"]);
+  const empty = await session(["INT", "NEW", "10 INPUT A", "20 PRINT A: END", "RUN", "", "9"]);
   assert.match(empty.text, /RUN\n\?\n\?9\n9$/);                       // nothing typed: asked again
 });
 
 test("Integer BASIC INPUT: a bad line is the error and RETYPE LINE, for that item only", async () => {
-  const { text } = await session(["INT", "NEW", "10 INPUT A,B", '20 PRINT A;" ";B', "RUN", "1", "X", "40000", "2"]);
+  const { text } = await session(["INT", "NEW", "10 INPUT A,B", '20 PRINT A;" ";B: END', "RUN", "1", "X", "40000", "2"]);
   assert.match(text, /\?1\n\?X\n\*\*\* SYNTAX ERR\nRETYPE LINE\n\?40000\n\*\*\* >32767 ERR\nRETYPE LINE\n\?2\n1 2$/);
 });
 
@@ -589,7 +591,7 @@ test("errors ring the bell, as both BASICs did; ?REENTER, ?EXTRA IGNORED and DOS
   assert.equal(await beeps(["NEW", "10 INPUT A$", "RUN", "A,B"]), 0);      // ?EXTRA IGNORED
   assert.equal(await beeps(["RUN NOSUCH"]), 0);                             // FILE NOT FOUND
   assert.equal(await beeps(["INT", "PRNT"]), 1);                            // *** SYNTAX ERR
-  assert.equal(await beeps(["INT", "NEW", "10 INPUT A", "RUN", "X", "1"]), 1); // *** SYNTAX ERR, RETYPE LINE
+  assert.equal(await beeps(["INT", "NEW", "10 INPUT A: END", "RUN", "X", "1"]), 1); // *** SYNTAX ERR, RETYPE LINE
   delete globalThis.localStorage;
 });
 
@@ -639,32 +641,32 @@ test("Integer BASIC's typing check: THEN needs something, and a bad line leaves 
   const { text } = await session(["INT", "NEW", "10 PRINT 42", "10 IF 1 THEN", "10 IF 1 THEN 40000", "LIST"]);
   assert.match(text, />10 IF 1 THEN\n\*\*\* SYNTAX ERR\n/);
   assert.match(text, />10 IF 1 THEN 40000\n\*\*\* >32767 ERR\n/);
-  assert.match(text, />LIST\n10 PRINT 42$/);                     // line 10 as it was
+  assert.match(text, />LIST\n {3}10 PRINT 42$/);                     // line 10 as it was
   const ok = await session(["INT", "NEW", "10 IF 1 THEN 20", "20 IF 0 THEN PRINT 1", "LIST"]);
   assert.doesNotMatch(ok.text, /ERR/);
 });
 
 test("Integer BASIC: a REM is free text, after a colon too", async () => {
-  const { text } = await session(["INT", "NEW", "10 REM COST = $5!", '20 A = 1: REM 50% OFF; "OK"?', "30 PRINT A", "RUN", "LIST"]);
+  const { text } = await session(["INT", "NEW", "10 REM COST = $5!", '20 A = 1: REM 50% OFF; "OK"?', "30 PRINT A: END", "RUN", "LIST"]);
   assert.doesNotMatch(text, /ERR/);
-  assert.match(text, />RUN\n1\n>LIST\n10 REM COST = \$5!\n20 A = 1: REM 50% OFF; "OK"\?\n30 PRINT A$/);
+  assert.match(text, />RUN\n1\n>LIST\n {3}10 REM COST = \$5!\n {3}20 A = 1: REM 50% OFF; "OK"\?\n {3}30 PRINT A: END$/);
 });
 
 test("Integer BASIC checks how many arguments a function gets", async () => {
-  const { text } = await session(["INT", "NEW", "10 PRINT SCRN(1)", "20 PRINT ABS(1,2)", "30 PRINT ABS(-5); SCRN(1,2)", "LIST", "RUN"]);
+  const { text } = await session(["INT", "NEW", "10 PRINT SCRN(1)", "20 PRINT ABS(1,2)", "30 PRINT ABS(-5); SCRN(1,2): END", "LIST", "RUN"]);
   assert.match(text, />10 PRINT SCRN\(1\)\n\*\*\* SYNTAX ERR\n/);
   assert.match(text, />20 PRINT ABS\(1,2\)\n\*\*\* SYNTAX ERR\n/);
-  assert.match(text, />LIST\n30 PRINT ABS\(-5\); SCRN\(1,2\)\n>RUN\n5\d+$/);   // 5, then the text page's nibble
+  assert.match(text, />LIST\n {3}30 PRINT ABS\(-5\); SCRN\(1,2\): END\n>RUN\n5\d+$/);   // 5, then the text page's nibble
 });
 
 test("REM after THEN is a remark to the end of the line, colons and all", async () => {
   const { text } = await session([
-    "INT", "NEW", "10 IF 1 THEN REM NOTE: PRINT 99", "20 PRINT 42", "30 IF 1 THEN REM $5!", "RUN", "LIST",
+    "INT", "NEW", "10 IF 1 THEN REM NOTE: PRINT 99", "20 PRINT 42", "30 IF 1 THEN REM $5!", "40 END", "RUN", "LIST",
   ]);
   assert.doesNotMatch(text, /ERR/);
-  assert.match(text, />RUN\n42\n>LIST\n10 IF 1 THEN REM NOTE: PRINT 99\n20 PRINT 42\n30 IF 1 THEN REM \$5!$/);
+  assert.match(text, />RUN\n42\n>LIST\n {3}10 IF 1 THEN REM NOTE: PRINT 99\n {3}20 PRINT 42\n {3}30 IF 1 THEN REM \$5!\n {3}40 END$/);
   // REM inside quotes is only text, and the colon after it still ends the statement
-  const quoted = await session(["INT", "NEW", '10 PRINT "THEN REM": PRINT 7', "RUN"]);
+  const quoted = await session(["INT", "NEW", '10 PRINT "THEN REM": PRINT 7: END', "RUN"]);
   assert.match(quoted.text, />RUN\nTHEN REM\n7$/);
   const fp = await session(["NEW", "10 IF 1 THEN REM X: PRINT 99", "20 PRINT 42", "RUN"]);
   assert.match(fp.text, /\]RUN\n42$/);
@@ -674,15 +676,15 @@ test("Integer BASIC's typing check goes by types, not by what the variables hold
   const unset = await session(["INT", "NEW", "10 PRINT 1", '10 PRINT A AND "X"', "LIST"]);
   const set = await session(["INT", "NEW", "A = 1", "10 PRINT 1", '10 PRINT A AND "X"', "LIST"]);
   for (const { text } of [unset, set]) {
-    assert.match(text, />10 PRINT A AND "X"\n\*\*\* SYNTAX ERR\n>LIST\n10 PRINT 1$/);
+    assert.match(text, />10 PRINT A AND "X"\n\*\*\* SYNTAX ERR\n>LIST\n {3}10 PRINT 1$/);
   }
   const { text } = await session([
     "INT", "NEW", "10 PRINT 1", "10 PRINT LEN(7)", "10 PRINT ABS(A$)", '10 A = "X"', "10 A$ = 5",
     '10 POKE "X",1', '10 FOR I = 1 TO "X"', "LIST",
   ]);
   assert.equal(text.match(/\*\*\* SYNTAX ERR/g).length, 6);
-  assert.match(text, />LIST\n10 PRINT 1$/);                     // the old line, every time
-  const ok = await session(["INT", "NEW", '10 A$ = "HI": PRINT LEN(A$); ASC(A$); A AND B', "RUN"]);
+  assert.match(text, />LIST\n {3}10 PRINT 1$/);                     // the old line, every time
+  const ok = await session(["INT", "NEW", '10 DIM A$(2): A$ = "HI": PRINT LEN(A$); ASC(A$); A AND B: END', "RUN"]);
   assert.match(ok.text, />RUN\n2\d+0$/);
 });
 
@@ -693,8 +695,8 @@ test("AND and OR look at both sides even when the left decides", async () => {
 
 test("after THEN only REM itself is a remark: REMAIN and REM$ are variables", async () => {
   const { text } = await session([
-    "INT", "NEW", "10 IF 1 THEN REMAIN=7: PRINT REMAIN", '20 IF 1 THEN REM$="A": PRINT REM$',
-    "30 IF 1 THEN REM: PRINT 99", "40 IF 1 THEN REM;,!?$: PRINT 98", "50 PRINT 42", "RUN",
+    "INT", "NEW", "5 DIM REM$(1)", "10 IF 1 THEN REMAIN=7: PRINT REMAIN", '20 IF 1 THEN REM$="A": PRINT REM$',
+    "30 IF 1 THEN REM: PRINT 99", "40 IF 1 THEN REM;,!?$: PRINT 98", "50 PRINT 42: END", "RUN",
   ]);
   assert.doesNotMatch(text, /ERR/);
   assert.match(text, />RUN\n7\nA\n42$/);
@@ -728,8 +730,8 @@ test("Applesoft finds its keywords without spaces, as its ROM did", async () => 
 
 test("# is not-equal in Integer BASIC, typed or run; Applesoft has no #", async () => {
   const { text } = await session([
-    "INT", "NEW", '10 A = 3: A$ = "X"', '20 IF A # 4 THEN PRINT "NE"', "30 IF A # 3 THEN PRINT 99",
-    '40 IF A$ # "Y" THEN PRINT "S"', "50 PRINT (A # 3); (A # 2)", "RUN", "PRINT 1 # 2",
+    "INT", "NEW", '10 DIM A$(1): A = 3: A$ = "X"', '20 IF A # 4 THEN PRINT "NE"', "30 IF A # 3 THEN PRINT 99",
+    '40 IF A$ # "Y" THEN PRINT "S"', "50 PRINT (A # 3); (A # 2): END", "RUN", "PRINT 1 # 2",
   ]);
   assert.doesNotMatch(text, /ERR/);
   assert.match(text, />RUN\nNE\nS\n01\n>PRINT 1 # 2\n1$/);
@@ -768,8 +770,8 @@ test("LIST 10,30 is LIST 10-30, and LIST is a statement that goes on", async () 
     "PRINT 0: LIST 20,30", '40 LIST 10,10: PRINT "GO"', "RUN 40"]);
   assert.match(text, /\]LIST 10,20\n10 PRINT 1\n20 PRINT 2\n\]PRINT 0: LIST 20,30\n0\n20 PRINT 2\n30 PRINT 3\n/);
   assert.match(text, /\]RUN 40\n10 PRINT 1\nGO$/);
-  const int = await session(["INT", "NEW", "10 PRINT 1", "20 LIST 10,10", "RUN"]);
-  assert.match(int.text, />RUN\n1\n10 PRINT 1$/);
+  const int = await session(["INT", "NEW", "10 PRINT 1", "20 LIST 10,10: END", "RUN"]);
+  assert.match(int.text, />RUN\n1\n {3}10 PRINT 1$/);
 });
 
 test("Applesoft ONERR GOTO: the ROM's error codes in PEEK(222), the line in 218/219, RESUME", async () => {
@@ -830,11 +832,12 @@ test("WNDLFT and WNDWDTH: text starts at the left edge and wraps at the width; T
 test("integer variables: A% rounded down as INT does, -32768 to 32767, apart from A; FOR and DEF FN take none", async () => {
   const { text } = await session([
     "A% = -2.7: A = 5: B%(3) = 9.9: PRINT A%;\" \";A;\" \";B%(3)", "C% = 32768", "C% = -32768: PRINT C%",
-    "FOR I% = 1 TO 2: NEXT", 'D% = "X"', "E% = -32768.5", "DEF FNF(X%) = X% + 1",
+    "FOR I% = 1 TO 2: NEXT", 'D% = "X"', "E% = -32768.5", "NEW", "10 DEF FNF(X%) = X% + 1", "RUN", "DEF FNF(X) = X + 1",
   ]);
   assert.match(text, /\n-3 5 9\n/);
   assert.match(text, /E% = -32768.5\n\?ILLEGAL QUANTITY ERROR\n/);
-  assert.match(text, /X% \+ 1\n\?TYPE MISMATCH ERROR$/);
+  assert.match(text, /\]RUN\n\?TYPE MISMATCH ERROR IN 10\n/);
+  assert.match(text, /X \+ 1\n\?ILLEGAL DIRECT ERROR$/);                // DEF only in a program
   assert.match(text, /C% = 32768\n\?ILLEGAL QUANTITY ERROR\n/);
   assert.match(text, /\n-32768\n/);
   assert.match(text, /NEXT\n\?SYNTAX ERROR\n/);
@@ -916,4 +919,74 @@ test("Applesoft: TAB is no statement, POP takes the subroutine's loops, DEL need
   assert.match(text, /\?NEXT WITHOUT FOR ERROR IN 20\n/);
   assert.match(text, /\]DEL 10\n\?SYNTAX ERROR\n/);
   assert.match(text, /\]LIST\n20 FOR I=1 TO 2: POP : NEXT$/);
+});
+
+// As the ROM drew a line (HGLIN, Kimi traced it): one step across or down at a
+// time, a corner dot where it turns; and the page-zero state HPOSN left.
+test("HPLOT TO steps as HGLIN did; HPLOT and SCALE= leave page zero as the ROM", async () => {
+  const at = [8192, 9216, 9217, 10241, 10242, 11266];          // $2000 $2400 $2401 $2801 $2802 $2C02
+  const { text } = await session([`HGR: HCOLOR= 3: HPLOT 0,0 TO 20,3: PRINT ${at.map((a) => `PEEK(${a})`).join(';" ";')}`,
+    'HPLOT 279,191: SCALE= 3: PRINT PEEK(38);" ";PEEK(39);" ";PEEK(48);" ";PEEK(229);" ";PEEK(231)']);
+  assert.match(text, /\n127 64 127 64 127 64\n/);
+  assert.match(text, /\n208 63 192 39 3$/);                     // $26/$27 = $3FD0, $30 = $C0, $E5 = 39
+});
+
+// Codex's review, each measured on the ROMs.
+test("Integer BASIC: DIM again grows the array, TAB to 255, STRING ERR past a string; Applesoft's float range", async () => {
+  const run = async (...lines) => (await session(["INT", "NEW", ...lines, "RUN"])).text.split("\n>RUN\n").at(-1);
+  assert.equal(await run("10 DIM A(2): A(2)=91", '20 DIM A(5): A(5)=92: PRINT A(2);",";A(5)', "90 END"), "91,92");
+  assert.match(await run('10 DIM A$(8): A$="AB": A$(4)="X": END'), /^\*\*\* STRING ERR/);
+  assert.match(await run('10 DIM A$(8): A$="AB": PRINT A$(3): END'), /^\*\*\* STRING ERR/);
+  assert.match(await run('10 TAB 256: END'), /^\*\*\* >255 ERR/);
+  const tab = await session(["INT", "NEW", '10 PRINT "A";: TAB 41: PRINT "X": END', "RUN"]);
+  assert.match(tab.b.screen().text, /\nA\nX$/m);
+  const { text } = await session(["PRINT 1E-309", "PRINT 1E39", "PRINT 1E38*10"]);
+  assert.match(text, /1E-309\n0\n.*\n\?OVERFLOW ERROR\n.*\n\?OVERFLOW ERROR$/);
+});
+
+// Integer BASIC's commands and debugging statements, as agy measured them on Apple2.rom.
+test("Integer BASIC: CLR, CON after Ctrl-C, TRACE, DSP; LOMEM: only as a command; Applesoft's NO is a variable", async () => {
+  const { text } = await session(["INT", "A=7", "CLR", "PRINT A", "NEW", "10 TRACE : A=1", "20 A=A+2", "30 NO TRACE : PRINT A: END", "RUN",
+    "NEW", "10 DSP A: A=1", "20 A=5", "30 NO DSP A: A=9: END", "RUN", "NEW", "10 LOMEM: 4096"]);
+  assert.match(text, />PRINT A\n0\n/);
+  assert.match(text, />RUN\n#20 #30 3\n/);
+  assert.match(text, />RUN\n#10 A=1\n#20 A=5\n>NEW/);
+  assert.match(text, />10 LOMEM: 4096\n\*\*\* SYNTAX ERR$/);
+  const { b } = await session(["INT", '10 FOR I=1 TO 30000: NEXT I: PRINT "DONE": END']);
+  b.submit("RUN"); await new Promise((r) => setTimeout(r, 20)); b.interrupt(); await settle(b); b.submit("CON"); await settle(b);
+  assert.equal(b.screen().text.trimEnd().split("\n").slice(-3).join("|"), "STOPPED AT 10|>CON|DONE");
+  const fp = await session(["NO=5: PRINT NO"]);
+  assert.match(fp.text, /\n5$/);
+});
+
+// As Apple2.rom ran them (agy): no END is an error; a string needs DIM's
+// room; LIST puts the number right in 5 columns; NOTRACE without the space.
+test("Integer BASIC: *** NO END ERR, a string without DIM, LIST's numbers, NOTRACE", async () => {
+  const { text } = await session(["INT", "NEW", "10 PRINT 1", "RUN", "NEW", '10 A$="HI": END', "RUN",
+    "NEW", "10 TRACE : A=1", "20 NOTRACE : END", "RUN", "LIST"]);
+  assert.match(text, />RUN\n1\n\*\*\* NO END ERR\n/);
+  assert.match(text, />RUN\n\*\*\* STR OVFL ERR\nSTOPPED AT 10\n/);
+  assert.match(text, />RUN\n#20 \n>LIST\n {3}10 TRACE : A=1\n {3}20 NOTRACE : END$/);
+});
+
+// DRAW as the ROM's two accumulators stepped it (Kimi matched 2,560 cases of
+// ROT, SCALE and shape against Apple2e.rom): a turn that isn't a quarter.
+test("DRAW at ROT= 7 steps as the ROM did, and leaves HPOSN's state at the last point", async () => {
+  const { text } = await session([
+    "POKE 232,0: POKE 233,3: POKE 768,1: POKE 769,0: POKE 770,4: POKE 771,0: POKE 772,45: POKE 773,22: POKE 774,0",
+    "HGR: HCOLOR= 3: SCALE= 2: ROT= 7: DRAW 1 AT 140,100",
+    'PRINT PEEK(12860);" ";PEEK(13884);" ";PEEK(14908);" ";PEEK(15932)',
+    'PRINT PEEK(38);" ";PEEK(39);" ";PEEK(48);" ";PEEK(229);" ";PEEK(224);" ";PEEK(226)']);
+  assert.match(text, /\n3 14 24 24\n/);
+  assert.match(text, /\n168 42 132 20 140 100$/);                // $26/$27 $30 $E5 at the end; $E0/$E2 the start
+});
+
+// ERRDIR ($E306): GET, INPUT and DEF only in a program (Kilo checked them on
+// the ROM). INPUT prints its prompt, or ?, first.
+test("Applesoft: INPUT, GET and DEF typed without a line number are ?ILLEGAL DIRECT ERROR", async () => {
+  const { text } = await session(["INPUT A", 'INPUT "AGE";A', "GET A$", "DEF FN S(X)=X*X"]);
+  assert.match(text, /\]INPUT A\n\?\n\?ILLEGAL DIRECT ERROR\n/);
+  assert.match(text, /\]INPUT "AGE";A\nAGE\n\?ILLEGAL DIRECT ERROR\n/);
+  assert.match(text, /\]GET A\$\n\?ILLEGAL DIRECT ERROR\n/);
+  assert.match(text, /\]DEF FN S\(X\)=X\*X\n\?ILLEGAL DIRECT ERROR$/);
 });

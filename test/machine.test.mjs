@@ -293,12 +293,12 @@ test("HLIN from code to the point it starts at plots it", async () => {
   assert.match(b.printed, /\n32\n$/);
 });
 
-test("SETGR and HGR from code set the text window to rows 20-24 too", async () => {
-  for (const at of [0xfb40, 0xf3e2]) {
+test("SETGR from code sets the text window to rows 20-24; HGR leaves it", async () => {
+  for (const [at, window] of [[0xfb40, "20 24"], [0xf3e2, "0 10"]]) {
     const b = machine();
     await b.load(0x300, [0x20, at & 0xff, at >> 8, 0x60]);           // JSR SETGR / HGR; RTS
     await b.run("POKE 35,10: CALL 768: PRINT PEEK(34); \" \"; PEEK(35)");
-    assert.match(b.printed, /\n20 24\n$/, at.toString(16));
+    assert.match(b.printed, new RegExp(`\\n${window}\\n$`), at.toString(16));
   }
 });
 
@@ -458,7 +458,7 @@ test("the Monitor: return goes on, . and : go on from before, several items a li
   assert.match(b.screen().html, /<span class="inverse">0300- A9<\/span>/);
   await ask("N");
   await ask("310: A9 01 A2 02 A0 03 C9 01 00");                         // LDA #1: LDX #2: LDY #3: CMP #1: BRK
-  assert.match(await ask("310G"), /^031A- {4}A=01 X=02 Y=03 P=33 S=\w\w\n$/);
+  assert.match(await ask("310G"), /^031A- {4}A=01 X=02 Y=03 P=33 S=F9\n$/);   // S as the ROM's Monitor left it
   assert.equal(await ask("\x05"), " A=01 X=02 Y=03 P=33 S=" + b.printed.slice(-3, -1) + "\n");
   await b.run("\x03");
   assert.equal(b.screen().prompt, "]");

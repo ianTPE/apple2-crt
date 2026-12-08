@@ -211,7 +211,9 @@ export function createBasic({
   }
   function hgrMode(page) {
     ram.fill(0, hiresRow(0, page), hiresRow(0, page) + 0x2000);
-    if (page === 1) { ram[34] = 20; ram[35] = ROWS; if (cy < 20) { cy = 23; cx = 0; } }
+    // The text window and the cursor stay where they were, as HGR ($F3E2)
+    // left them (Kimi measured it): text typed up top goes behind the
+    // picture until VTAB 21 or so - unlike GR, whose SETGR moves the window.
     setDisplay({ graphics: true, mixed: page === 1, page2: page === 2, hires: true });
   }
   // Applesoft keeps HCOLOR='s byte at $E4, the HGR page at $E6 and the text
@@ -225,13 +227,16 @@ export function createBasic({
   // $E0-$E2, its row's address at $26/$27, its byte across at $E5 and in Y,
   // and its dot's mask at $30. Code goes on from them: Math Man's MOVE after
   // an HLIN takes its Y.
-  function hposn([x, y]) {
-    setLastPoint([x, y]);
-    if (x >= 280 || y >= 192) return;
+  function setHiresPosition([x, y]) {
     const col = Math.floor(x / 7);
     setWord(0x26, hiresRow(y, hiresPage()));
     ram[0xe5] = cpu.y = col;
     ram[0x30] = 0x80 | (1 << (x % 7));
+  }
+  function hposn([x, y]) {
+    setLastPoint([x, y]);
+    if (x >= 280 || y >= 192) return;
+    setHiresPosition([x, y]);
   }
   const hposnByte = () => ram[(word16(0x26) + ram[0xe5]) & 0xffff];
   function setLastPoint([x, y]) { ram[0xe0] = x & 0xff; ram[0xe1] = x >> 8; ram[0xe2] = y; }
@@ -889,11 +894,16 @@ export function createBasic({
     pc = { li, si: 0 };
   }
   let programCode = [];
+  // Integer BASIC's TRACE (#line before each line), DSP's variables (#line
+  // NAME=value at each change) and where CON goes on from after Ctrl-C.
+  let tracing = false, dspVars = new Set(), contState = null;
   function start(fromLine) {
     openFiles = new Map(); reading = null;     // RUN closes DOS's files
     programCode = compile();
     code = programCode;
     variables = new Map();
+    dspVars.clear();                           // RUN clears the variables, DSP's marks with them
+    contState = null;
     loops = []; calls = [];
     dataItems = null; dataNext = 0;
     pendingOut = [];
@@ -966,9 +976,13 @@ export function createBasic({
             dosPending = null; reading = null;
             if (dosCmd && command(dosCmd, true)) continue;
           }
+          // Integer BASIC ran off its last line as an error: *** NO END ERR,
+          // with no STOPPED AT (agy measured it on Apple2.rom).
+          if (dialect === "int" && code === programCode && program.size) { current = null; fail("NO END"); }
           stop(); break;
         }
         if (pc.si >= line.statements.length) { pc = { li: pc.li + 1, si: 0 }; continue; }
+        if (tracing && dialect === "int" && pc.si === 0 && line.n != null) emitPrint(`#${line.n} `);
         current = line.n;
         const statement = line.statements[pc.si];
         statementAt = { code, li: pc.li, si: pc.si };
@@ -1018,7 +1032,11 @@ export function createBasic({
         if (Math.abs(k) > 32767) fail(">32767");
         return k;
       }
-      return v;
+      // Applesoft's five-byte float: 2^127 and past is ?OVERFLOW; below
+      // 2^-128 it is 0 (1E39, 1E-39), as FIN and the arithmetic left it.
+      const fac = facBytes(v);
+      if (!fac) fail("OVERFLOW");
+      return fac[0] === 0 ? 0 : v;
     };
     const FUNCTIONS = {
       INT: (x) => checkNum(Math.floor(num(x))), ABS: (x) => checkNum(Math.abs(num(x))), SGN: (x) => Math.sign(num(x)),
@@ -1201,7 +1219,8 @@ export function createBasic({
     "DRAW", "XDRAW", "ROT", "SCALE",
     "AND", "OR", "NOT", "TAB", "SPC", "CLEAR", "NEW", "LIST", "HIMEM", "LOMEM"]);
   const APPLESOFT_ONLY = new Set(["ONERR", "RESUME"]);
-  const isKeyword = (word) => KEYWORDS.has(word) || (dialect !== "int" && APPLESOFT_ONLY.has(word));
+  const INTEGER_ONLY = new Set(["TRACE", "DSP", "NO", "NOTRACE", "NODSP"]);   // NO TRACE, NO DSP: spaces or none, as it read them
+  const isKeyword = (word) => KEYWORDS.has(word) || (dialect !== "int" ? APPLESOFT_ONLY : INTEGER_ONLY).has(word);
   // Applesoft finds its keywords anywhere; Integer BASIC's lines go as typed.
   const crunch = (text) => (dialect === "int" ? text : crunchApplesoft(text));
 
@@ -1234,7 +1253,13 @@ export function createBasic({
     const pair = () => { number(); p.need(","); number(); };
     switch (word) {
       case "REM": return;
-      case "END": case "RETURN": case "POP": case "TEXT": case "GR": break;
+      case "END": case "RETURN": case "POP": case "TEXT": case "GR": case "TRACE": break;
+      case "DSP": case "NODSP": p.name(); break;
+      case "NOTRACE": break;
+      case "NO":
+        if (p.take("TRACE")) break;
+        if (p.take("DSP")) { p.name(); break; }
+        fail("SYNTAX");
       case "NEW": if (!direct) fail("SYNTAX"); break;     // a command, not a statement
       case "PRINT":
         while (!p.done()) { if (!p.take(";") && !p.take(",")) expr(); }
@@ -1246,7 +1271,7 @@ export function createBasic({
         break;
       case "GOTO": case "GOSUB": case "CALL": case "VTAB": number(); break;
       case "TAB": if (dialect !== "int") fail("SYNTAX"); number(); break;   // Integer BASIC's TAB n; Applesoft has only TAB(
-      case "HIMEM": case "LOMEM": p.need(":"); number(); break;
+      case "HIMEM": case "LOMEM": if (!direct) fail("SYNTAX"); p.need(":"); number(); break;   // commands only
       case "LIST": if (!p.done()) { number(); if (p.take(",")) number(); } break;
       case "COLOR": p.need("="); number(); break;
       case "POKE": case "PLOT": pair(); break;
@@ -1311,16 +1336,21 @@ export function createBasic({
     name = varKey(name);
     if (name.endsWith("$") !== (typeof value === "string")) fail("TYPE MISMATCH");
     if (dialect === "int" && name.endsWith("$")) {
-      const maxLen = variables.get(name + "$dim");
-      if (maxLen !== undefined && value.length > maxLen) fail("STR OVFL");
+      // Integer BASIC's strings have the room DIM gave them, none without it.
+      const maxLen = variables.get(name + "$dim") ?? 0;
+      if (value.length > maxLen) fail("STR OVFL");
     }
-    variables.set(name, numberFor(name, value));
+    const v = numberFor(name, value);
+    variables.set(name, v);
+    if (dialect === "int" && dspVars.has(name) && current != null) emitPrint(`#${current} ${name}=${v}\n`);
   }
   function intStringSlice(name, at) {
     if (at.length < 1 || at.length > 2) fail("SYNTAX");
     const s = variables.get(name) ?? "";
     const from = Math.floor(at[0]), to = at.length === 2 ? Math.floor(at[1]) : s.length;
-    if (from < 1 || to < from || from > s.length || to > s.length) fail("RANGE");
+    if (from < 1) fail("RANGE");
+    if (from > s.length || to > s.length) fail("STRING");          // past the string's end: *** STRING ERR
+    if (to < from) fail("RANGE");
     return s.slice(from - 1, to);
   }
   function intStringAssign(name, at, value) {
@@ -1328,7 +1358,8 @@ export function createBasic({
     if (at.length !== 1) fail("SYNTAX");
     const pos = Math.floor(at[0]);
     const cur = variables.get(name) ?? "";
-    if (pos < 1 || pos > cur.length + 1) fail("RANGE");
+    if (pos < 1) fail("RANGE");
+    if (pos > cur.length + 1) fail("STRING");
     const next = cur.slice(0, pos - 1) + value;
     const maxLen = variables.get(name + "$dim");
     if (maxLen !== undefined && next.length > maxLen) fail("STR OVFL");
@@ -1347,14 +1378,15 @@ export function createBasic({
       if (!variables.has(name)) variables.set(name, "");
       return null;
     }
-    if (variables.has(name + "(")) {
-      if (dialect === "int") return variables.get(name + "(");
-      fail("REDIM'D ARRAY");
-    }
+    const old = variables.get(name + "(");
+    if (old && dialect !== "int") fail("REDIM'D ARRAY");
     const dims = sizes.map((n) => { n = Math.floor(n); if (n < 0) fail("ILLEGAL QUANTITY"); return n + 1; });
     const count = dims.reduce((a, b) => a * b, 1);
     if (count > 32767) fail("OUT OF MEMORY");
     const array = { dims, cells: new Array(count).fill(name.endsWith("$") ? "" : 0) };
+    // Integer BASIC's DIM again gives the array its new size, the old
+    // elements kept (DIM A(2): A(2)=91: DIM A(5) still has A(2) 91).
+    if (old) old.cells.slice(0, count).forEach((v, k) => { array.cells[k] = v; });
     variables.set(name + "(", array);
     return array;
   }
@@ -1458,7 +1490,16 @@ export function createBasic({
       case "NEW": end(p); scratch(); stop(); return;
       case "STOP": breakBell(); stop(breakLine()); return;
       case "HOME": screenOp(() => { clearScreen(); clear(); }); return end(p);
-      case "CLEAR": variables = new Map(); loops = []; calls = []; dataNext = 0; return;
+      case "TRACE": tracing = true; return end(p);
+      case "DSP": { const n = varKey(p.name()); end(p); dspVars.add(n); return; }
+      case "NOTRACE": tracing = false; return end(p);
+      case "NODSP": { const n = varKey(p.name()); end(p); dspVars.delete(n); return; }
+      case "NO": {
+        if (p.take("TRACE")) { tracing = false; return end(p); }
+        if (p.take("DSP")) { const n = varKey(p.name()); end(p); dspVars.delete(n); return; }
+        fail("SYNTAX");
+      }
+      case "CLEAR": variables = new Map(); loops = []; calls = []; dataNext = 0; dspVars.clear(); return;
       case "INVERSE": setVideo("1"); return end(p);
       case "FLASH": setVideo("2"); return end(p);
       case "NORMAL": setVideo("0"); return end(p);
@@ -1476,7 +1517,7 @@ export function createBasic({
         const v = Math.floor(p.expression());
         if (v < 0 || v > 255) fail("ILLEGAL QUANTITY");
         end(p);
-        if (word === "ROT") rot = v; else scale = v;
+        if (word === "ROT") rot = v; else { scale = v; ram[0xe7] = v; }   // SCALE= keeps it at $E7, as Applesoft did
         return;
       }
       case "DRAW": case "XDRAW": {
@@ -1488,9 +1529,13 @@ export function createBasic({
           at = [x, y];
         }
         end(p);
-        const dots = shapeDots(n, at), c = ram[0xe4], page = hiresPage(), xor = word === "XDRAW";
-        setLastPoint(at);
-        screenOp(() => { for (const [x, y] of dots) (xor ? hflip : hplot)(page, x, y, c); gfxVersion++; });
+        const drawing = shapeDots(n, at), c = ram[0xe4], page = hiresPage(), xor = word === "XDRAW";
+        hposn(at);
+        screenOp(() => {
+          for (const [x, y] of drawing.dots) (xor ? hflip : hplot)(page, x, y, c);
+          setHiresPosition(drawing.end);
+          gfxVersion++;
+        });
         return;
       }
       case "HCOLOR": {
@@ -1512,9 +1557,10 @@ export function createBasic({
         else { from = point(); dots.push(from); }
         while (p.take("TO")) { const to = point(); dots.push(...lineDots(from, to)); from = to; }
         end(p);
-        setLastPoint(from);
+        // HPOSN's page-zero state ($E0-$E2, $26-$27, $30, $E5) for the last point, as the ROM left it.
+        hposn(from);
         const c = ram[0xe4], page = hiresPage();
-        screenOp(() => { for (const [x, y] of dots) hplot(page, x, y, c); gfxVersion++; });
+        screenOp(() => { for (const [x, y] of dots) hplot(page, x, y, c); hposn(from); gfxVersion++; });
         return;
       }
       case "POKE": {
@@ -1605,12 +1651,13 @@ export function createBasic({
       }
       case "PRINT": return print(p);
       case "INPUT": return input(p);
-      case "TAB": {                                   // Integer BASIC: TAB n, a column 1-40
+      case "TAB": {                                   // Integer BASIC: TAB n, 1-255; past 40 on down a line for each 40
         if (dialect !== "int") fail("SYNTAX");
         const col = Math.floor(p.expression());
-        if (col < 1 || col > WIDTH) fail("RANGE");
+        if (col > 255) fail(">255");
+        if (col < 1) fail("RANGE");
         end(p);
-        screenOp(() => { cx = col - 1; });
+        screenOp(() => { let c = col - 1; while (c >= WIDTH) { newline(); c -= WIDTH; } cx = c; });
         return;
       }
       case "HTAB": {
@@ -1726,6 +1773,7 @@ export function createBasic({
         if (t && t.value === "FN") { p.i++; fnName = p.name(); }
         else if (t && t.type === "word" && /^FN[A-Z]/.test(t.value)) { p.i++; fnName = t.value.slice(2); }
         else fail("SYNTAX");
+        if (dialect === "fp" && current == null) fail("ILLEGAL DIRECT");   // DEF FN only in a program: FNC, then ERRDIR ($E316)
         p.need("(");
         const param = p.name();
         p.need(")");
@@ -1737,6 +1785,7 @@ export function createBasic({
         return;
       }
       case "GET": {
+        if (dialect === "fp" && current == null) fail("ILLEGAL DIRECT");   // ERRDIR first ($DBA0)
         getTarget = p.target();
         end(p);
         if (reading) { const ch = fileChar() ?? endOfData(); setGet(ch); return; }
@@ -1790,13 +1839,15 @@ export function createBasic({
   // a line to the point it starts from still plots that point.
   function lineDots([x0, y0], [x1, y1]) {
     if (x0 === x1 && y0 === y1) return [[x1, y1]];
-    const dots = [], dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+    // As HGLIN ($F53A) stepped: one dot across or one down at a time, never
+    // both (a corner dot where it turns), across first while the error is 0
+    // or more - |dx|+|dy|+1 dots in all (Kimi traced it in the ROM).
+    const dots = [], dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
     const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-    let err = dx + dy, x = x0, y = y0;
+    let err = dx - dy, x = x0, y = y0;
     while (x !== x1 || y !== y1) {
-      const e2 = 2 * err;
-      if (e2 >= dy) { err += dy; x += sx; }
-      if (e2 <= dx) { err += dx; y += sy; }
+      if (err >= 0) { err -= dy; x += sx; }
+      else { err += dx; y += sy; }
       dots.push([x, y]);
     }
     return dots;
@@ -1823,42 +1874,54 @@ export function createBasic({
   // offset. A shape is bytes of up to three moves, bits 0-2, 3-5 and 6-7:
   // the low two bits of a move go up, right, down or left, and its third bit
   // plots the dot before moving (the 2-bit last move never plots). A byte of
-  // 0 ends the shape; trailing zero moves in a byte are skipped. SCALE=
-  // repeats each move (0 = 256 times) and ROT= turns it, 64 to the circle.
+  // 0 ends the shape. SCALE= sets the integer counters' iterations (0 = 256);
+  // ROT= selects a quadrant and the two increments, 64 to the circle.
   function shapeDots(n, at) {
     const table = ram[232] | (ram[233] << 8);
     if (n < 1 || n > ram[table]) fail("ILLEGAL QUANTITY");
     return shapeAt(table + (ram[(table + 2 * n) & 0xffff] | (ram[(table + 2 * n + 1) & 0xffff] << 8)), at, rot, scale);
   }
-  // The shape at `at`, from [x, y], turned and scaled.
+  // DRAW's two 8-bit accumulators: an overflow plots, if requested, then moves
+  // along the vector or its clockwise perpendicular. Coordinates wrap at the
+  // screen edges, as the Monitor's horizontal and vertical routines did.
   function shapeAt(at, [x, y], rotation, size) {
-    const angle = (rotation % 64) * Math.PI / 32, steps = size || 256;
-    const turn = [0, 1, 2, 3].map((d) => {
-      const a = angle + d * Math.PI / 2;   // 0 up, 1 right, 2 down, 3 left, turned clockwise
-      return [Math.round(Math.sin(a) * 1e6) / 1e6, Math.round(-Math.cos(a) * 1e6) / 1e6];
-    });
-    const dots = [];
-    let fx = x, fy = y;
-    for (let guard = 0; guard < 65536; guard++) {
-      const byte = ram[at & 0xffff];
-      if (byte === 0) break;
-      const a = byte & 7, b = (byte >> 3) & 7, c = byte >> 6;
-      const moves = [a];
-      if (b || c) moves.push(b);
-      if (c) moves.push(c);
-      for (const m of moves) {
-        const [dx, dy] = turn[m & 3];
-        for (let k = 0; k < steps; k++) {
-          if (m & 4) {
-            const px = Math.round(fx), py = Math.round(fy);
-            if (px >= 0 && px < 280 && py >= 0 && py < 192) dots.push([px, py]);
-          }
-          fx += dx; fy += dy;
-        }
+    const quadrant = (rotation >> 4) & 3, angle = (rotation & 15) * Math.PI / 32;
+    const dx = (Math.round(256 * Math.cos(angle)) - 1) & 255;
+    const dy = Math.round(256 * Math.sin(angle)) & 255;
+    const steps = size || 256, dots = [];
+    const move = (direction) => {
+      switch (direction & 3) {
+        case 0: y = (y + 191) % 192; break;
+        case 1: x = (x + 1) % 280; break;
+        case 2: y = (y + 1) % 192; break;
+        case 3: x = (x + 279) % 280; break;
       }
-      at++;
+    };
+    for (let guard = 0; guard < 65536; guard++) {
+      let vector = ram[at & 0xffff];
+      at = (at + 1) & 0xffff;
+      if (vector === 0) break;
+      while (vector) {
+        const direction = (vector & 3) + quadrant, plot = vector & 4;
+        let ax = 128, ay = 128;
+        for (let k = 0; k < steps; k++) {
+          ax += dx + 1;
+          if (ax > 255) {
+            ax &= 255;
+            if (plot) dots.push([x, y]);
+            move(direction);
+          }
+          ay += dy;
+          if (ay > 255) {
+            ay &= 255;
+            if (plot) dots.push([x, y]);
+            move(direction + 1);
+          }
+        }
+        vector >>= 3;
+      }
     }
-    return dots;
+    return { dots, end: [x, y] };
   }
 
   // --- Machine code ------------------------------------------------------------
@@ -2260,7 +2323,15 @@ export function createBasic({
     // DRAW: the shape at (X,Y), turned A, from the last point, SCALE at $E7.
     F601: () => {
       const page = hiresPage(), c = ram[0xe4];
-      for (const [x, y] of shapeAt(cpu.x + 256 * cpu.y, lastPoint(), cpu.a, ram[0xe7])) hplot(page, x, y, c);
+      const drawing = shapeAt(cpu.x + 256 * cpu.y, lastPoint(), cpu.a, ram[0xe7]);
+      for (const [x, y] of drawing.dots) hplot(page, x, y, c);
+      setHiresPosition(drawing.end);
+      gfxVersion++;
+    },
+    F65D: () => {
+      const drawing = shapeAt(cpu.x + 256 * cpu.y, lastPoint(), cpu.a, ram[0xe7]);
+      for (const [x, y] of drawing.dots) hflip(hiresPage(), x, y);
+      setHiresPosition(drawing.end);
       gfxVersion++;
     },
     F948: () => { write("   ", coutAttr()); cpu.x = 0; cpu.a = 0xa0; },  // PRBLNK: 3 blanks
@@ -2876,6 +2947,9 @@ export function createBasic({
     const targets = [p.target()];
     while (p.take(",")) targets.push(p.target());
     end(p);
+    // Applesoft's INPUT typed without a line number: its prompt (or ?), then
+    // ?ILLEGAL DIRECT ERROR (ERRDIR, $DBC7).
+    if (dialect === "fp" && current == null) { emitPrint(prompt); fail("ILLEGAL DIRECT"); }
     if (reading) { inputFromFile(targets); return; }
     inputTargets = targets;
     inputGot = [];
@@ -2898,7 +2972,8 @@ export function createBasic({
     const from = first !== undefined ? Number(first) : 0;
     const to = last !== undefined ? Number(last) : dash || first === undefined ? Infinity : from;
     for (const [n, text] of [...program].sort(([a], [b]) => a - b)) {
-      if (n >= from && n <= to) emitPrint(`${n} ${text}\n`, false);
+      // Integer BASIC's LIST puts the number right in 5 columns ("   10 PRINT 1").
+      if (n >= from && n <= to) emitPrint(`${dialect === "int" ? String(n).padStart(5) : n} ${text}\n`, false);
     }
   }
   // DOS 3.3 found a command by trying its table (CMDTXTBL) in order against the
@@ -2956,6 +3031,21 @@ export function createBasic({
     if (found && found[0] !== "PR#" && found[0] !== "IN#") [verb, arg] = found;
     const echoDos = () => { if (monCommands && fromCtrlD) write(trimmed + "\n", false); };
     switch (verb) {
+      // Integer BASIC's CLR (the variables go, the program stays) and CON
+      // (on from where Ctrl-C stopped it): commands, not statements.
+      case "CLR":
+        if (fromCtrlD || dialect !== "int" || arg) return false;
+        variables = new Map(); loops = []; calls = []; dspVars.clear(); contState = null;
+        return true;
+      case "CON":
+        if (fromCtrlD || dialect !== "int" || arg) return false;
+        if (contState) {
+          ({ code, pc, current } = contState);
+          contState = null;
+          mode = "running";
+          slice();
+        }
+        return true;
       // DEL from,to takes those lines out. Applesoft's ($F331) needs both
       // numbers; Integer BASIC's takes one line too.
       case "DEL": {
@@ -3202,6 +3292,9 @@ export function createBasic({
         if (ch === "G" && digits) setW(0x3a, word(0x3c));
         // G: RESTORE first, the registers from where the Monitor keeps them.
         if (ch === "G") { cpu.a = ram[0x45]; cpu.x = ram[0x46]; cpu.y = ram[0x47]; cpu.p = (ram[0x48] & ~0x10) | 0x20; }
+        // The code runs with S at $F9, where the Monitor's own stack left it
+        // (Codex measured it on both ROMs): $FB here, less our return address.
+        cpu.s = 0xfb;
         out("\r");
         update();
         startMachineCode(ch === "G" ? word(0x3a) : 0x3f8, "monitor");
@@ -3370,6 +3463,7 @@ export function createBasic({
     if (monitor) { write("*\n", "0"); monitor = false; update(); return; } // Ctrl-C, Return: back to BASIC
     if (mode === "ready") return;
     if (mode === "running" && trapError(255)) { update(); return; }   // ISCNTC: Ctrl-C is error 255 under ONERR
+    if (dialect === "int" && mode === "running" && code === programCode) contState = { code, pc, current };
     breakBell();
     stop(breakLine());
     update();
