@@ -359,6 +359,22 @@ test("CALL 62454 fills the hi-res page in HCOLOR=, CALL 62450 clears it", async 
   assert.ok(b.screen().graphics.pixels.every((v) => v === 0));
 });
 
+// $F3F4 is the ROM's fill entered with the fill byte in A, as Transylvania
+// calls it: $FF fills the page solid; $2A, whose bits 6 and 5 differ, fills it
+// $2A, $55, $2A, $55 ... (the ROM's $F47E, run for each byte). It leaves $1B
+// at the page's end and $1C with the fill byte. 768 holds LDA #n; JMP $F3F4.
+test("CALL 62452 fills the hi-res page with A, as the ROM's fill does", async () => {
+  const { text } = await session([
+    "NEW", "10 HGR", "RUN",
+    "POKE 768,169: POKE 769,255: POKE 770,76: POKE 771,244: POKE 772,243",
+    "CALL 768: PRINT PEEK(8192);\" \";PEEK(8193);\" \";PEEK(16383);\" \";PEEK(27);\" \";PEEK(28)",
+    "POKE 769,42: CALL 768",
+    "PRINT PEEK(8192);\" \";PEEK(8193);\" \";PEEK(16382);\" \";PEEK(16383);\" \";PEEK(27);\" \";PEEK(28)",
+  ]);
+  assert.match(text, /\n255 255 255 64 255\n/);
+  assert.match(text, /\n42 85 42 85 64 42$/);
+});
+
 test("CALL -151 opens the Monitor: look, change, and 3D0G back to BASIC", async () => {
   const { b } = await session(["NEW", "10 PRINT 1", "POKE 768,169: CALL -151"]);
   assert.equal(b.screen().prompt, "*");

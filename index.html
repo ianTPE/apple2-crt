@@ -199,6 +199,7 @@
     #disks ul { margin: 0; padding-left: 20px; }
     #disks a { color: #145a46; }
     #disks small { color: #5b625c; }
+    #disks .note { margin: 4px 0 0; font-size: 14px; color: #5b625c; }
     /* The printer's paper: fanfold, its rows in light green bands. */
     #paper-open { position: fixed; top: 58px; left: 14px; z-index: 2; cursor: pointer; padding: 8px 12px;
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
@@ -225,21 +226,21 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=695c9a1ce1",
-      "./cpu6502.js": "./cpu6502.js?v=695c9a1ce1",
-      "./disk.js": "./disk.js?v=695c9a1ce1",
-      "./dsk.js": "./dsk.js?v=695c9a1ce1",
-      "./woz.js": "./woz.js?v=695c9a1ce1",
-      "./diskii.js": "./diskii.js?v=695c9a1ce1",
-      "./status.js": "./status.js?v=695c9a1ce1",
-      "./sound.js": "./sound.js?v=695c9a1ce1",
-      "./joystick.js": "./joystick.js?v=695c9a1ce1",
-      "./monitor-ii.js": "./monitor-ii.js?v=695c9a1ce1",
-      "./signal.js": "./signal.js?v=695c9a1ce1",
-      "./graphics.js": "./graphics.js?v=695c9a1ce1",
-      "./crt.js": "./crt.js?v=695c9a1ce1",
-      "./modem.js": "./modem.js?v=695c9a1ce1",
-      "./floating-point.js": "./floating-point.js?v=695c9a1ce1",
+      "./basic.js": "./basic.js?v=6ed0072664",
+      "./cpu6502.js": "./cpu6502.js?v=6ed0072664",
+      "./disk.js": "./disk.js?v=6ed0072664",
+      "./dsk.js": "./dsk.js?v=6ed0072664",
+      "./woz.js": "./woz.js?v=6ed0072664",
+      "./diskii.js": "./diskii.js?v=6ed0072664",
+      "./status.js": "./status.js?v=6ed0072664",
+      "./sound.js": "./sound.js?v=6ed0072664",
+      "./joystick.js": "./joystick.js?v=6ed0072664",
+      "./monitor-ii.js": "./monitor-ii.js?v=6ed0072664",
+      "./signal.js": "./signal.js?v=6ed0072664",
+      "./graphics.js": "./graphics.js?v=6ed0072664",
+      "./crt.js": "./crt.js?v=6ed0072664",
+      "./modem.js": "./modem.js?v=6ed0072664",
+      "./floating-point.js": "./floating-point.js?v=6ed0072664",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -288,7 +289,14 @@
         <li><a href="https://archive.org/download/wozaday_Gertrudes_Secrets_v12/00playable.woz">Gertrude's Secrets</a> <small>shapes and logic, 1982</small></li>
         <li><a href="https://archive.org/download/wozaday_Rockys_Boots/00playable.woz">Rocky's Boots</a> <small>logic, 1982</small></li>
       </ul></div>
-      <div><h3>Games</h3><ul>
+      <div><h3>Stories to type</h3><ul>
+        <li><a href="https://archive.org/download/wozaday_Zork_I_r88_K/00playable.woz">Zork I</a> <small>N, then type: OPEN MAILBOX</small></li>
+        <li><a href="https://archive.org/download/wozaday_The_Hitchhikers_Guide_to_the_Galaxy_r56/00playable.woz">The Hitchhiker's Guide to the Galaxy</a> <small>N, then type: TURN ON LIGHT</small></li>
+        <li><a href="https://archive.org/download/wozaday_Cranston_Manor/00playable.woz">Cranston Manor</a> <small>pictures; type: NORTH</small></li>
+        <li><a href="https://archive.org/download/wozaday_Transylvania_1982/00playable.woz">Transylvania</a> <small>pictures; N, then your name</small></li>
+      </ul>
+      <p class="note">Type what to do in plain English. Saving a game doesn't work yet.</p>
+      <h3>Games</h3><ul>
         <li><a href="https://archive.org/download/wozaday_Pac_Man/00playable.woz">Pac-Man</a> <small>1, N, Space, 1, Return to start; A up, Z down, ← →</small></li>
         <li><a href="https://archive.org/download/online-mystery-house-a2-ph/software/Mystery%20House%20-%20Disk%201%2C%20Side%20A.woz">Mystery House</a> <small>a picture adventure: type GO NORTH, GET KEY</small></li>
         <li><a href="https://archive.org/download/wozaday_Lode_Runner/00playable.woz">Lode Runner</a></li>

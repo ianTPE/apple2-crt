@@ -62,8 +62,9 @@ export function readWoz(bytes) {
 }
 
 // The sectors DOS 3.3 would read from it, in DOS order, as a 140K .dsk: each
-// whole track's D5 AA 96 address fields and D5 AA AD 6-and-2 data fields
-// whose checksum holds. A sector not found, or not standard, stays zeros.
+// whole track's D5 AA 96 address fields (or D4 AA 96, as Transylvania's odd
+// tracks have) and D5 AA AD 6-and-2 data fields whose checksum holds. A
+// sector not found, or not standard, stays zeros.
 //   wozToDsk(disk)                  // { bytes: Uint8Array(143360), sectors }
 const SIX_AND_TWO = new Int16Array(256).fill(-1);
 for (let v = 0x96, n = 0; v < 0x100; v++) {
@@ -125,11 +126,14 @@ export function wozToDsk(disk) {
     }
     const found = new Set();
     for (let i = 0; i + 420 < nib.length; i++) {
-      if (nib[i] !== 0xd5 || nib[i + 1] !== 0xaa || (nib[i + 2] !== 0x96 && nib[i + 2] !== 0xb5)) continue;
+      if (nib[i + 1] !== 0xaa || (nib[i + 2] !== 0x96 && nib[i + 2] !== 0xb5) || (nib[i] !== 0xd5 && nib[i] !== 0xd4)) continue;
       const pair = (k) => ((nib[k] << 1) | 1) & nib[k + 1];
       const sector = pair(i + 7), is13 = nib[i + 2] === 0xb5;
       const key = sector + (is13 ? 256 : 0);
-      if (is13 && pair(i + 9) !== (pair(i + 3) ^ t ^ sector)) continue;
+      // The fourth pair is the checksum. The 13-sector fields are taken only
+      // when it holds, and so is a $D4 AA 96 field (Transylvania's odd tracks
+      // begin their address fields with $D4); a standard one isn't checked.
+      if ((is13 || nib[i] === 0xd4) && pair(i + 9) !== (pair(i + 3) ^ t ^ sector)) continue;
       if (pair(i + 5) !== t || (!is13 && sector > 15) || found.has(key)) continue;
       let j = i + 11;
       while (j < i + 60 && !(nib[j] === 0xd5 && nib[j + 1] === 0xaa && nib[j + 2] === 0xad)) j++;

@@ -359,7 +359,9 @@ export function createBasic({
     if (v >= bottom) { v = bottom - 1; scrollWindow(); }
     if (diskOwnsRam()) { ram[0x25] = v; cx = Math.min(ram[0x24], WIDTH - 1); }
     cy = v;
-    setBase(cy);
+    // VTABZ, as the ROM's LF and CR ended: the row's base plus WNDLFT.
+    const a = textRow(cy);
+    ram[0x28] = ((a & 0xff) + ram[0x20]) & 0xff; ram[0x29] = a >> 8;
   }
   function lineFeed() {
     cx = 0;
@@ -2689,25 +2691,42 @@ export function createBasic({
     }
     if (c === 0x04 && cx === 0) { coutCommand = ""; return; }
     if (a >= 0x80 && c < 0x20) {
-      if (c === 0x0d) newline();
+      // A booted disk's own code has CH and CV for its cursor: the ROM's return,
+      // backspace (CH - 1, or WNDWDTH from the left edge) and line feed on those.
+      if (c === 0x0d) { if (diskOwnsRam()) { setCh(0); monitorLF(ram[0x25] + 1); } else newline(); }
       else if (c === 0x07) bell();
-      else if (c === 0x08) { if (cx > 0) cx--; }
-      else if (c === 0x0a) lineDown();
+      else if (c === 0x08) { if (diskOwnsRam()) { ram[0x24] = ram[0x24] > 0 ? ram[0x24] - 1 : windowWidth(); cx = Math.min(ram[0x24], WIDTH); } else if (cx > 0) cx--; }
+      else if (c === 0x0a) { if (diskOwnsRam()) monitorLF(ram[0x25] + 1); else lineDown(); }
       return;
     }
     log(String.fromCharCode(c));
     const bash = ram[0x29];
-    if (machine && bash >= 0x08 && bash <= 0x0b) {
-      const ch = ram[0x24];
-      ram[(word16(0x28) + ch) & 0xffff] = a < 0x80 ? a : encode(String.fromCharCode(c), coutAttr());
-      ram[0x24] = (ch + 1) & 0xff;
-      cx = Math.min(ram[0x24], WIDTH);
-      cy = Math.min(ram[0x25], ROWS - 1);
-      gfxVersion++;
-      return;
-    }
+    // Machine code's character goes where the ROM's COUT1 put it (below): a
+    // booted disk's own code keeps CH, CV and BASL itself, on either text page
+    // (Pac-Man's menu is on page 2); other code's cursor is ours.
+    if (machine && ((bash >= 0x08 && bash <= 0x0b) || (diskOwnsRam() && bash >= 0x04 && bash <= 0x07))) { coutRaw(a, c); return; }
     if (a < 0x80) { putChar(a); return; }
     putChar(encode(String.fromCharCode(c), coutAttr()));
+  }
+  // Machine code's character, as the ROM's COUT1 left it: at (BASL),Y with
+  // Y = CH, then CH + 1; at the window's right edge a return (CH = 0, CV + 1,
+  // the window scrolling at the bottom) and VTABZ, which is page 1's row plus
+  // WNDLFT whatever page the program prints on, as the ROM's BASCALC had it.
+  function coutRaw(a, c) {
+    ram[(word16(0x28) + ram[0x24]) & 0xffff] = a < 0x80 ? a : encode(String.fromCharCode(c), coutAttr());
+    ram[0x24] = (ram[0x24] + 1) & 0xff;
+    if (ram[0x24] >= windowWidth()) {
+      ram[0x24] = 0;
+      let cv = ram[0x25] + 1;
+      const bottom = Math.min(ram[35] || ROWS, ROWS);
+      if (cv >= bottom) { cv = bottom - 1; scrollWindow(); }
+      ram[0x25] = cv;
+      const at = textRow(cv);
+      ram[0x28] = ((at & 0xff) + ram[0x20]) & 0xff; ram[0x29] = at >> 8;
+    }
+    cx = Math.min(ram[0x24], WIDTH);
+    cy = Math.min(ram[0x25], ROWS - 1);
+    gfxVersion++;
   }
   const setBase = (row) => { const a = textRow(row); ram[0x28] = a & 0xff; ram[0x29] = a >> 8; };
   const vtabz = (row) => {
@@ -2809,7 +2828,10 @@ export function createBasic({
     },
     F948: () => { write("   ", coutAttr()); cpu.x = 0; cpu.a = 0xa0; },  // PRBLNK: 3 blanks
     F94A: () => { write(" ".repeat(cpu.x || 256), coutAttr()); cpu.x = 0; cpu.a = 0xa0; }, // PRBL2: X blanks
-    FC58: () => { clearScreen(); clear(); }, FC42: clearToEnd, FC9C: clearToEol, // HOME, CLREOP, CLREOL
+    // HOME: a booted disk's own code has CH and CV for itself, and the ROM's
+    // HOME put WNDTOP in CV, 0 in CH and BASL at the top row before clearing.
+    FC58: () => { if (diskOwnsRam()) { ram[0x25] = ram[0x22]; ram[0x24] = 0; vtabz(ram[0x22]); } clearScreen(); clear(); },
+    FC42: clearToEnd, FC9C: clearToEol,                                      // CLREOP, CLREOL
     // CR ($FC62: CH = 0, then LF), LF ($FC66: CV + 1, then $FC68) and $FC68:
     // CV below WNDBTM is VTAB'd to, else CV goes back a row and the window
     // scrolls. CH and CV are read as the program left them (plain RAM to a
@@ -2896,6 +2918,18 @@ export function createBasic({
     // Applesoft: hi-res graphics, HCOLOR='s byte at $E4, the page at $E6
     F3E2: () => { setHpage(1); hgrMode(1); }, F3D8: () => { setHpage(2); hgrMode(2); }, // HGR, HGR2
     F3F2: () => { const a = hiresRow(0, hiresPage()); ram.fill(0, a, a + 0x2000); gfxVersion++; }, // HCLR
+    // The ROM's fill entered with the fill byte in A (Transylvania calls it
+    // so): the page at $E6, every byte A - or, when A's bits 6 and 5 differ,
+    // A and its low seven bits flipped in turn (the ROM's $F47E, run for each
+    // byte). It leaves $1A = 0, $1B the page's end, $1C = A, A = 0 and Y = 0.
+    F3F4: () => {
+      const fill = cpu.a, page = hiresPage(), at = hiresRow(0, page);
+      const flip = ((fill >> 6) & 1) !== ((fill >> 5) & 1);
+      for (let i = 0; i < 0x2000; i++) ram[at + i] = flip && (i & 1) ? fill ^ 0x7f : fill;
+      ram[0x1a] = 0; ram[0x1b] = ((at >> 8) + 0x20) & 0xff; ram[0x1c] = fill;
+      cpu.a = 0; cpu.y = 0; setNZC(0, cpu.p & 1);
+      gfxVersion++;
+    },
     F3F6: () => { const c = ram[0xe4], page = hiresPage(); for (let y = 0; y < 192; y++) for (let x = 0; x < 280; x++) hplot(page, x, y, c); gfxVersion++; }, // BKGND
     F411: () => { hposn([cpu.x | (cpu.y << 8), cpu.a]); },                 // HPOSN: X, Y = x; A = y
     F457: () => { hposn([cpu.x | (cpu.y << 8), cpu.a]); hiresDots([lastPoint()]); cpu.a = hposnByte(); }, // HPLOT
@@ -3946,7 +3980,12 @@ export function createBasic({
   const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(E[-+]?\d+)?$/;
   let inputGot = [], inputFirstPrompt = "";   // answers so far; the prompt to go back to
   function answer(line) {
-    write(inputPrompt + line + "\n", false);
+    if (machineWait === "line" && diskOwnsRam()) {
+      // GETLN for a booted disk's own code: its prompt and the typed line go
+      // through COUT, and the return ends with one, as the ROM's GETLN did.
+      for (const ch of inputPrompt + line) cout(ch.charCodeAt(0) | 0x80);
+      cout(0x8d);
+    } else write(inputPrompt + line + "\n", false);
     if (machineWait === "line") {
       // GETLN: the line at $200+lineStart with the high bit set, then a return; X its length.
       const text = line.slice(0, 255 - lineStart);
