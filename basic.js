@@ -220,7 +220,7 @@ function makeRandom(seed) {
 export function createBasic({
   initial = "", update = () => {}, clear = () => {}, reboot = null, bell = () => {},
   speaker = null, paddles = () => ({ paddle: [127, 127, 127, 127], buttons: [false, false, false] }),
-  pace = false, fastDisk = false, log = () => {}, serial = () => {},
+  pace = false, fastDisk = false, log = () => {}, serial = () => {}, printer = () => {},
 } = {}) {
   // --- Screen and display memory -----------------------------------------------
   // The screen is memory, as on the machine. Text page 1 is $400-$7FF (page 2
@@ -374,6 +374,7 @@ export function createBasic({
   function write(text, bit = printAttr()) {
     if (bit === false || bit == null) bit = "0";
     for (const ch of String(text)) {
+      if (printerOn) toPrinter(ch);
       if (ch === "\n" || ch === "\r") { log("\n"); lineFeed(); continue; }
       if (ch === LF) { log("\n"); lineDown(); continue; }
       const c = ch.charCodeAt(0);
@@ -3416,12 +3417,22 @@ export function createBasic({
   function carrierLost() {
     if (mode === "terminal" && ssc.resume) { ssc.typing = null; cardCommand("Q"); update(); }
   }
-  // IN#n / PR#n, typed or from DOS: only slot 2 has a card that answers.
+  // --- A printer card in slot 1 -------------------------------------------------
+  // PR#1 sends what goes to the screen to the printer too, as a parallel
+  // printer card did (it echoed to the screen); PR#0, another PR# or RESET
+  // stops it. PR#1 then LIST was how a long program was read on paper. The
+  // page gets the paper as text, a line at a time (printer(text)).
+  let printerOn = false;
+  function toPrinter(ch) {
+    if (ch === "\n" || ch === "\r" || ch === LF) printer("\n");
+    else if (ch >= " " && ch < "\x7f") printer(ch);
+  }
+  // IN#n / PR#n, typed or from DOS: slot 2 has the serial card, slot 1 the printer.
   function slotCommand(trimmed) {
     const m = /^(PR|IN)#\s*([0-7])$/.exec(trimmed);
     if (!m || m[2] === "6" && m[1] === "PR") return false;
     ssc[m[1] === "IN" ? "in" : "out"] = m[2] === "2";
-    if (m[1] === "PR") ssc.printing = null;
+    if (m[1] === "PR") { ssc.printing = null; printerOn = m[2] === "1"; }
     return true;
   }
 
@@ -4038,6 +4049,7 @@ export function createBasic({
     volume = 254;
     monC = monI = monO = false;
     Object.assign(ssc, { in: false, out: false, echo: false, typing: null, printing: null, resume: false });
+    printerOn = false;
     clearScreen();
     if (screenText) { write(screenText, "0"); newline(); }
     variables = new Map();
@@ -4132,6 +4144,7 @@ export function createBasic({
   return { submit, key, press, interrupt, commandChar, type, receive, carrierLost,
     get serial() { return ssc.in || mode === "terminal"; },
     // The card's DTR (on while IN#2, PR#2 or Terminal Mode use it) and speed.
+    get printing() { return printerOn; },
     get card() { return { ready: ssc.in || ssc.out || mode === "terminal", baud: ssc.baud }; }, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
     // A WOZ disk's own code is running (it has the keyboard to itself), and
     // whether the drive's motor is on (the IN USE light).

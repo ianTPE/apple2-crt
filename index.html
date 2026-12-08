@@ -198,26 +198,42 @@
     #disks ul { margin: 0; padding-left: 20px; }
     #disks a { color: #145a46; }
     #disks small { color: #5b625c; }
-    #disks > button { margin-top: 12px; cursor: pointer; padding: 6px 14px; font: inherit;
+    /* The printer's paper: fanfold, its rows in light green bands. */
+    #paper-open { position: fixed; top: 58px; left: 14px; z-index: 2; cursor: pointer; padding: 8px 12px;
+      background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
+      font: 600 14px system-ui, sans-serif; letter-spacing: 0.04em; box-shadow: 0 2px 5px #17201b40; }
+    #paper-open[hidden] { display: none; }
+    #paper { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-sizing: border-box;
+      padding: 16px 20px; border: 1px solid #97937e; border-radius: 10px; background: #f4f1e8; color: #1c2620;
+      font: 16px/1.5 system-ui, sans-serif; box-shadow: 0 8px 24px #0004; }
+    #paper:popover-open { display: flex; flex-direction: column; gap: 8px; }
+    #paper::backdrop { background: #0003; }
+    #paper h2 { margin: 0; font-size: 20px; }
+    #paper p { margin: 0; }
+    #paper pre { flex: 1; min-height: 120px; margin: 0; padding: 0 12px; overflow: auto; white-space: pre;
+      font: 15px/24px ui-monospace, monospace; color: #222;
+      background: repeating-linear-gradient(#fdfdf8 0 48px, #e3f1dd 48px 96px); border: 1px solid #c9c4b3; }
+    #paper .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    #paper .row button, #disks > button { margin-top: 12px; cursor: pointer; padding: 6px 14px; font: inherit;
       background: #343b34; color: #eae5d5; border: 1px solid #97937e; border-radius: 5px; }
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=e7523b59aa",
-      "./cpu6502.js": "./cpu6502.js?v=e7523b59aa",
-      "./disk.js": "./disk.js?v=e7523b59aa",
-      "./dsk.js": "./dsk.js?v=e7523b59aa",
-      "./woz.js": "./woz.js?v=e7523b59aa",
-      "./diskii.js": "./diskii.js?v=e7523b59aa",
-      "./status.js": "./status.js?v=e7523b59aa",
-      "./sound.js": "./sound.js?v=e7523b59aa",
-      "./joystick.js": "./joystick.js?v=e7523b59aa",
-      "./monitor-ii.js": "./monitor-ii.js?v=e7523b59aa",
-      "./signal.js": "./signal.js?v=e7523b59aa",
-      "./graphics.js": "./graphics.js?v=e7523b59aa",
-      "./crt.js": "./crt.js?v=e7523b59aa",
-      "./modem.js": "./modem.js?v=e7523b59aa",
-      "./floating-point.js": "./floating-point.js?v=e7523b59aa",
+      "./basic.js": "./basic.js?v=b7a0a132cc",
+      "./cpu6502.js": "./cpu6502.js?v=b7a0a132cc",
+      "./disk.js": "./disk.js?v=b7a0a132cc",
+      "./dsk.js": "./dsk.js?v=b7a0a132cc",
+      "./woz.js": "./woz.js?v=b7a0a132cc",
+      "./diskii.js": "./diskii.js?v=b7a0a132cc",
+      "./status.js": "./status.js?v=b7a0a132cc",
+      "./sound.js": "./sound.js?v=b7a0a132cc",
+      "./joystick.js": "./joystick.js?v=b7a0a132cc",
+      "./monitor-ii.js": "./monitor-ii.js?v=b7a0a132cc",
+      "./signal.js": "./signal.js?v=b7a0a132cc",
+      "./graphics.js": "./graphics.js?v=b7a0a132cc",
+      "./crt.js": "./crt.js?v=b7a0a132cc",
+      "./modem.js": "./modem.js?v=b7a0a132cc",
+      "./floating-point.js": "./floating-point.js?v=b7a0a132cc",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -307,6 +323,17 @@
       </ul></div>
     </div>
     <button type="button" popovertarget="disks" popovertargetaction="hide">Close</button>
+  </div>
+  <button type="button" id="paper-open" hidden popovertarget="paper" title="The printer in slot 1: what PR#1 has printed">PRINTOUT</button>
+  <div id="paper" popover aria-labelledby="paper-title">
+    <h2 id="paper-title">Printout</h2>
+    <p>What the printer in slot 1 printed. Type <b>PR#1</b> to print, then <b>LIST</b> or <b>RUN</b>; <b>PR#0</b> stops it.</p>
+    <pre></pre>
+    <div class="row">
+      <button type="button" id="paper-save">Save as .txt</button>
+      <button type="button" id="paper-tear">Tear off</button>
+      <button type="button" popovertarget="paper" popovertargetaction="hide">Close</button>
+    </div>
   </div>
   <input type="file" id="disk-file" accept=".dsk,.do,.po,.woz" hidden>
   <div id="log"><pre aria-live="polite"></pre><button type="button" id="log-fold" aria-expanded="true" title="Fold the status panel away">–</button></div>
@@ -492,6 +519,7 @@
       pace: true,   // programs run at the machine's speed: about a millisecond a statement
       fastDisk,     // but ahead of it while the disk turns
       serial: (ch) => { flashLamp("SD"); modem.write(ch); modemLights(); },
+      printer: (text) => printOut(text),
     });
     // The Super Serial Card's cable goes to a modem, and 555-1983 is the BBS
     // (apple2-crt-bbs, on Cloudflare): RUN BBS calls it.
@@ -680,6 +708,29 @@
       if (!form.inert) input.focus({ preventScroll: true });
     }
     drive.addEventListener("click", () => diskFile.click());
+    // The printer in slot 1 (PR#1): its paper, to read a long LIST on, save
+    // as a .txt or tear off. The button shows once something is printed.
+    const paperButton = document.querySelector("#paper-open"), paper = document.querySelector("#paper pre");
+    let paperText = "";
+    function printOut(text) {
+      paperText += text;
+      paperButton.hidden = false;
+      if (document.querySelector("#paper").matches(":popover-open")) paper.textContent = paperText;
+    }
+    document.querySelector("#paper").addEventListener("toggle", (e) => {
+      if (e.newState === "open") { paper.textContent = paperText; paper.scrollTop = paper.scrollHeight; }
+      else if (!form.inert) input.focus({ preventScroll: true });
+    });
+    document.querySelector("#paper-save").addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([paperText.replace(/\n/g, "\r\n")], { type: "text/plain" }));
+      Object.assign(document.createElement("a"), { href: url, download: "printout.txt" }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    });
+    document.querySelector("#paper-tear").addEventListener("click", () => {
+      paperText = ""; paper.textContent = "";
+      document.querySelector("#paper").hidePopover();
+      paperButton.hidden = true;
+    });
     const eject = document.getElementById("eject");
     eject.addEventListener("click", () => {
       basic.eject();
