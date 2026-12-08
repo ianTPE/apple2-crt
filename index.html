@@ -66,10 +66,16 @@
     #screen label { position: relative; display: flex; flex-shrink: 0; height: 1lh; cursor: text; }
     #command { flex: 1; min-width: 0; height: 1lh; font: inherit; background: transparent; color: inherit;
       border: 0; padding: 0; outline: none; caret-color: transparent; }
-    /* The flashing block cursor: a full lit cell (U+2588 in the font), one cell
-       per character, so 1ch steps from the prompt to the caret. */
+    /* The Apple IIe's cursor: its KEYIN put character $FF in the cell, a
+       checkerboard of dots inside the 5 x 7 letter box (the video ROM's glyph),
+       and the character back, in turn, 271 ms each at 1.0205 MHz. (The II and
+       II+ flashed a full inverse block.) One cell per character, so 1ch steps
+       from the prompt to the caret; the dots are dot5x7's: a cell wide, 75% high. */
     #cursor { position: absolute; top: 0; left: calc((var(--caret, 0) + var(--prompt, 1)) * 1ch);
-      pointer-events: none; animation: flash 1s steps(1) infinite; }
+      width: 1ch; height: 1lh; background: var(--glass);
+      pointer-events: none; animation: flash 0.542s steps(1) infinite; }
+    #cursor::before { content: ""; position: absolute; inset: 0; background: var(--phos);
+      mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 8' preserveAspectRatio='none'><rect x='1' y='1' width='1' height='.75'/><rect x='3' y='1' width='1' height='.75'/><rect x='5' y='1' width='1' height='.75'/><rect x='2' y='2' width='1' height='.75'/><rect x='4' y='2' width='1' height='.75'/><rect x='1' y='3' width='1' height='.75'/><rect x='3' y='3' width='1' height='.75'/><rect x='5' y='3' width='1' height='.75'/><rect x='2' y='4' width='1' height='.75'/><rect x='4' y='4' width='1' height='.75'/><rect x='1' y='5' width='1' height='.75'/><rect x='3' y='5' width='1' height='.75'/><rect x='5' y='5' width='1' height='.75'/></svg>") 0 0 / 100% 100%; }
     #screen label:not(:focus-within) #cursor, #screen.running #cursor { visibility: hidden; }
     #screen.boot-wait label { margin-top: auto; }
     #prompt { white-space: pre; }
@@ -186,21 +192,21 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=0d7e4cc9d7",
-      "./cpu6502.js": "./cpu6502.js?v=0d7e4cc9d7",
-      "./disk.js": "./disk.js?v=0d7e4cc9d7",
-      "./dsk.js": "./dsk.js?v=0d7e4cc9d7",
-      "./woz.js": "./woz.js?v=0d7e4cc9d7",
-      "./diskii.js": "./diskii.js?v=0d7e4cc9d7",
-      "./status.js": "./status.js?v=0d7e4cc9d7",
-      "./sound.js": "./sound.js?v=0d7e4cc9d7",
-      "./joystick.js": "./joystick.js?v=0d7e4cc9d7",
-      "./monitor-ii.js": "./monitor-ii.js?v=0d7e4cc9d7",
-      "./signal.js": "./signal.js?v=0d7e4cc9d7",
-      "./graphics.js": "./graphics.js?v=0d7e4cc9d7",
-      "./crt.js": "./crt.js?v=0d7e4cc9d7",
-      "./modem.js": "./modem.js?v=0d7e4cc9d7",
-      "./floating-point.js": "./floating-point.js?v=0d7e4cc9d7",
+      "./basic.js": "./basic.js?v=1039dfb63c",
+      "./cpu6502.js": "./cpu6502.js?v=1039dfb63c",
+      "./disk.js": "./disk.js?v=1039dfb63c",
+      "./dsk.js": "./dsk.js?v=1039dfb63c",
+      "./woz.js": "./woz.js?v=1039dfb63c",
+      "./diskii.js": "./diskii.js?v=1039dfb63c",
+      "./status.js": "./status.js?v=1039dfb63c",
+      "./sound.js": "./sound.js?v=1039dfb63c",
+      "./joystick.js": "./joystick.js?v=1039dfb63c",
+      "./monitor-ii.js": "./monitor-ii.js?v=1039dfb63c",
+      "./signal.js": "./signal.js?v=1039dfb63c",
+      "./graphics.js": "./graphics.js?v=1039dfb63c",
+      "./crt.js": "./crt.js?v=1039dfb63c",
+      "./modem.js": "./modem.js?v=1039dfb63c",
+      "./floating-point.js": "./floating-point.js?v=1039dfb63c",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -236,7 +242,7 @@
     <div id="banner" hidden>APPLE ][</div>
     <img id="lores" hidden alt="" aria-hidden="true">
     <pre id="transcript" role="log" aria-label="Terminal output"></pre>
-    <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true">█</span></label>
+    <label><span id="prompt"></span><input id="command" aria-label="BASIC command" autocapitalize="none" spellcheck="false" enterkeyhint="go"><span id="cursor" aria-hidden="true"></span></label>
     <pre id="below" aria-hidden="true"></pre>
   </form>
 
@@ -384,7 +390,7 @@
     function refresh() {
       if (booting) return;
       if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
-      const wantsCtrl = basic.booted || basic.serial;    // a booted disk, or the serial card (Ctrl-A)
+      const wantsCtrl = basic.booted || basic.serial || basic.monitor;   // a booted disk, the serial card (Ctrl-A), the Monitor (Ctrl-E)
       if (ctrlKey.hidden === wantsCtrl) { ctrlKey.hidden = !wantsCtrl; ctrlKey.setAttribute("aria-pressed", "false"); }
       const { text, rows, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
@@ -652,9 +658,14 @@
       const ctrlOn = ctrlKey.getAttribute("aria-pressed") === "true";
       const control = letter && (event.ctrlKey || ctrlOn) ? String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64) : null;
       let ch = null;
-      if (basic.mode === "ready" && control === "\x01") {
+      if (basic.mode === "ready" && control === "\x01" && !basic.monitor) {
         if (!basic.commandChar()) return;
         input.value = "";
+      } else if (basic.mode === "ready" && basic.monitor && control && control !== "\x03") {
+        // The Monitor's Ctrl-E, Ctrl-B, Ctrl-Y...: into its line, done at Return.
+        const at = input.selectionStart ?? input.value.length;
+        input.value = input.value.slice(0, at) + control + input.value.slice(input.selectionEnd ?? at);
+        input.setSelectionRange(at + 1, at + 1);
       } else if (basic.mode === "terminal") {
         ch = control ?? (event.ctrlKey ? null : event.key.length === 1 ? event.key.toUpperCase() : TERMINAL_KEYS[event.key]);
         if (!ch) return;

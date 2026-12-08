@@ -34,7 +34,8 @@ test("the Monitor: G runs code, L lists it, a BRK stops with the registers", asy
   await b.run("300L");
   assert.match(b.printed, /0300- {3}A9 41 {7}LDA {3}#\$41\n0302- {3}20 ED FD {4}JSR {3}\$FDED\n0305- {3}A2 07 {7}LDX {3}#\$07\n0307- {3}00 {10}BRK\n/);
   await b.run("300G");
-  assert.match(b.printed, /\*300G\nA\n0307- {4}A=41 X=07 Y=00 P=\w\w S=\w\w\n$/);
+  // As the ROM showed a BRK: the address it pushed, two past it, and P with B set.
+  assert.match(b.printed, /\*300G\nA\n0309- {4}A=41 X=07 Y=00 P=30 S=\w\w\n$/);   // G set P from $48 (0)
   assert.match(b.screen().html, /<span class="inverse flash">A<\/span>/);   // $41, no high bit: a flashing A
   assert.equal(b.screen().prompt, "*");
   await b.run("3D0G");
@@ -428,4 +429,37 @@ test("MUL10 and FIN overflow; FIN's E; SETVID clears $3E; GETLN returns $8D in A
   b.submit("HI"); await settle(b);
   await b.run('PRINT PEEK(62);" ";PEEK(832)');
   assert.match(b.printed, /\n0 141\n$/);
+});
+
+// The Monitor's line as the ROM read it (Codex checked each against the ROM).
+test("the Monitor: return goes on, . and : go on from before, several items a line, M V + - I N Ctrl-E", async () => {
+  const b = machine();
+  await b.load(0x300, [...Array(16).keys()]);
+  await b.run("CALL -151");
+  const ask = async (line) => { b.printed = ""; await b.run(line); return b.printed.replace(/^\*.*\n/, ""); };
+  assert.equal(await ask("300"), "0300- 00\n");
+  assert.equal(await ask(""), " 01 02 03 04 05 06 07\n");               // on to the next 8, no address
+  assert.equal(await ask(".30A"), "0308- 08 09 0A\n");                   // . alone: on from A1
+  assert.equal(await ask("310.30F"), "0310- 00\n");                      // the first byte, whatever the end
+  assert.equal(await ask("300 301 302"), "0300- 00\n0301- 01\n0302- 02\n");
+  await ask("300: A9 01 60"); await ask(": 11 22");
+  assert.equal(await ask("300.304"), "0300- A9 01 60 11 22\n");          // : alone goes on from A3
+  await ask("5000: C1 C2");
+  await ask("300<5000.5001M");
+  assert.equal(await ask("300.301"), "0300- C1 C2\n");
+  await ask("5000: 07");
+  assert.equal(await ask("300<5000.5001V"), "5000-07 (C1)\n");          // only what differs
+  assert.equal(await ask("1+2"), "=03\n");
+  assert.equal(await ask("10-2"), "=0E\n");
+  assert.equal(await ask("300: A9 Q"), "");                              // Q beeps; A9 is in already
+  assert.equal(await ask("300"), "0300- A9\n");
+  await ask("I");                                                       // INVFLG $3F: what follows prints inverse
+  await ask("300");
+  assert.match(b.screen().html, /<span class="inverse">0300- A9<\/span>/);
+  await ask("N");
+  await ask("310: A9 01 A2 02 A0 03 C9 01 00");                         // LDA #1: LDX #2: LDY #3: CMP #1: BRK
+  assert.match(await ask("310G"), /^031A- {4}A=01 X=02 Y=03 P=33 S=\w\w\n$/);
+  assert.equal(await ask("\x05"), " A=01 X=02 Y=03 P=33 S=" + b.printed.slice(-3, -1) + "\n");
+  await b.run("\x03");
+  assert.equal(b.screen().prompt, "]");
 });

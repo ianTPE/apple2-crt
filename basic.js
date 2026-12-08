@@ -33,7 +33,7 @@ const asBasicError = (e) => (e instanceof RangeError ? new BasicError("OUT OF ME
 const fail = (message) => { throw new BasicError(message); };
 
 // --- Tokens -----------------------------------------------------------------
-const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E([+-]?\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*[$%]?)|(<=|>=|<>|[-+*/^=<>(),;:?#&]))/y;
+const TOKEN = /\s*(?:(\d*\.\d+|\d+\.?)(?:E\s*([+-]?\s*\d+))?|("[^"]*"?)|([A-Z][A-Z0-9]*[$%]?)|(<=|>=|<>|[-+*/^=<>(),;:?#&]))/y;
 
 function tokenize(source) {
   const tokens = [];
@@ -45,7 +45,7 @@ function tokenize(source) {
       if (/^\s*$/.test(source.slice(start))) break;
       fail("SYNTAX");
     }
-    if (m[1] !== undefined) tokens.push({ type: "num", value: Number(m[1] + (m[2] ? "E" + m[2] : "")) });
+    if (m[1] !== undefined) tokens.push({ type: "num", value: Number(m[1] + (m[2] ? "E" + m[2].replace(/\s/g, "") : "")) });   // E's sign a token, as PARSE left it
     else if (m[3] !== undefined) tokens.push({ type: "str", value: m[3].replace(/^"|"$/g, "") });
     else if (m[4] !== undefined) {
       // REM after THEN: the rest of the line is the remark, $ and : included.
@@ -145,7 +145,8 @@ function splitStatements(text) {
 export function formatNumber(n) {
   if (Number.isInteger(n) && Math.abs(n) < 1e9) return String(n);
   let s = Math.abs(n) >= 1e9 || Math.abs(n) < 0.01 ? n.toExponential(8) : n.toPrecision(9);
-  s = s.replace(/\.?0+(?=E|e|$)/, "").replace(/e\+?/, "E");
+  // The exponent as FOUT wrote it: a sign and two digits (1E+09, 1E-04).
+  s = s.replace(/\.?0+(?=E|e|$)/, "").replace(/e([+-])(\d+)/, (_, sign, d) => "E" + sign + d.padStart(2, "0"));
   return s.replace(/^(-?)0\./, "$1.");
 }
 
@@ -2038,9 +2039,14 @@ export function createBasic({
     if (applesoft) dialect = "fp";
     if (cold) { scratch(); setVideo("0"); speed = 255; }   // a cold start, unlike NEW, starts NORMAL at full speed
   }
-  function brk(at) {
+  // A stop in machine code, as the ROM's BRK showed it: the address BRK
+  // pushed (two past it) and the registers, kept where the Monitor keeps them
+  // ($45-$49, PC at $3A) for Ctrl-E and L; P as BRK pushed it, B set.
+  function brk(at, p = cpu.p) {
     freshLine();
-    write(`${hex4(at)}-    A=${hex2(cpu.a)} X=${hex2(cpu.x)} Y=${hex2(cpu.y)} P=${hex2(cpu.p)} S=${hex2(cpu.s)}\n`, "0");
+    [cpu.a, cpu.x, cpu.y, p, cpu.s].forEach((v, k) => { ram[0x45 + k] = v; });
+    ram[0x3a] = at & 255; ram[0x3b] = at >> 8;
+    write(`${hex4(at)}-   ${registers()}\n`, "0");
     bell();
     toMonitor();
   }
@@ -2498,7 +2504,7 @@ export function createBasic({
       const at = cpu.pc;
       if (at === RETURN_TRAP) { leaveMachineCode(); break; }
       if (at === GREETING_TRAP && greeting) { runGreeting(); continue; }
-      if (at === BRK_TRAP) { cpu.pull(); const lo = cpu.pull(); brk((((cpu.pull() << 8) | lo) - 2) & 0xffff); break; }
+      if (at === BRK_TRAP) { const p = cpu.pull() | 0x30, lo = cpu.pull(); brk(((cpu.pull() << 8) | lo) & 0xffff, p); break; }
       // Code in the language card's RAM runs as it is, unless it is a copy
       // of a ROM routine (copied from our empty ROM: a 0 there) - that runs
       // as the ROM's own.
@@ -3040,42 +3046,104 @@ export function createBasic({
     update();
   }
 
-  // The Monitor's prompt. It knows enough to look at memory and change it:
-  //   300        one byte          300.30F   a range, 8 bytes a row
-  //   300:A9 1   store from 300    3D0G      back to BASIC (so does Ctrl-C)
-  // Anything else beeps, as the Monitor did at what it couldn't read.
-  let listNext = 0;
+  // The Monitor's prompt, its line read as the ROM read it (MON, $FF69): hex
+  // digits gather into A2 ($3E), and A1 and A3 ($3C, $40) too while no mode
+  // is set; each other character is a command, done at once:
+  //   . : + -   set the mode for what follows     <    A2 to A4 ($42)
+  //   space, return: with digits, by the mode: examine A1 to A2, store A2's
+  //             low byte at A3 (and on), or print A1 plus or minus A2
+  //   return alone: the next 8 bytes on from A1
+  //   M V       move or verify A1..A2 to/with A4     L    20 instructions
+  //   G         go to A1 (or PC)                      I N  inverse, normal
+  //   Ctrl-E    the registers   Ctrl-B, Ctrl-C  Applesoft cold, warm   Ctrl-Y $3F8
+  // Anything else beeps and the rest of the line is dropped. A1-A5, the mode
+  // and PC ($3A) stay in page zero between lines, as the ROM kept them.
   function monitorLine(line) {
-    write("*" + line + "\n", "0");
+    write("*" + line.replace(/[\x00-\x1f]/g, "") + "\n", "0");
+    const word = (a) => ram[a] | (ram[a + 1] << 8);
+    const setW = (a, v) => { ram[a] = v & 255; ram[a + 1] = (v >> 8) & 255; };
     const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
-    const hex4 = (n) => n.toString(16).toUpperCase().padStart(4, "0");
-    const t = line.replace(/\s+/g, " ").trim();
-    let m;
-    if (!t) { /* nothing */ }
-    else if ((m = /^([0-9A-F]{1,4}) ?G$/.exec(t))) {
-      startMachineCode(parseInt(m[1], 16), "monitor");
-      slice();
-      return;
-    } else if ((m = /^([0-9A-F]{1,4})? ?L$/.exec(t))) {
-      // 20 instructions, as the Monitor's L listed; L alone goes on from there.
-      let at = m[1] ? parseInt(m[1], 16) : listNext;
-      for (let k = 0; k < 20; k++) { const { text, size } = disassemble(readMemory, at); write(text + "\n", "0"); at = (at + size) & 0xffff; }
-      listNext = at;
-    }
-    else if ((m = /^([0-9A-F]{1,4})(?:\.([0-9A-F]{1,4}))?$/.exec(t))) {
-      const from = parseInt(m[1], 16), to = m[2] ? parseInt(m[2], 16) : from;
-      let out = "";
-      for (let a = from; a <= to; a++) {
-        if (a === from || a % 8 === 0) out += (a === from ? "" : "\n") + hex4(a) + "-";
-        out += " " + hex2(readMemory(a));
+    const out = (text) => { for (const ch of text) { if (ch === "\r") { if (cx > 0) newline(); } else cout(ch.charCodeAt(0) | 0x80); } };
+    const pra1 = () => out("\r" + hex2(ram[0x3d]) + hex2(ram[0x3c]) + "-");
+    // NXTA1: carry once A1 had reached A2, then A1 on by one.
+    const nxta1 = () => { const done = word(0x3c) >= word(0x3e); setW(0x3c, word(0x3c) + 1); return done; };
+    const modxam = () => {
+      for (;;) {
+        if ((ram[0x3c] & 7) === 0) pra1();
+        out(" " + hex2(readMemory(word(0x3c))));
+        if (nxta1()) return;
       }
-      write(out + "\n", "0");
-    } else if ((m = /^([0-9A-F]{1,4}) ?: ?((?:[0-9A-F]{1,2} ?)+)$/.exec(t))) {
-      let a = parseInt(m[1], 16);
-      for (const v of m[2].trim().split(" ")) writeMemory(a++ & 0xffff, parseInt(v, 16));
-    } else bell();
+    };
+    const xam = () => { pra1(); out(" " + hex2(readMemory(word(0x3c)))); if (!nxta1()) modxam(); };
+    const chars = line.toUpperCase() + "\r";
+    let y = 0, mode = 0;
+    const blank = (old, digits) => {
+      if (!digits) { mode = old; return; }
+      if (old === ":") { writeMemory(word(0x40), ram[0x3e]); setW(0x40, word(0x40) + 1); mode = ":"; return; }
+      if (old === "+" || old === "-") { out("=" + hex2((old === "+" ? ram[0x3c] + ram[0x3e] : ram[0x3c] - ram[0x3e]) & 255)); return; }
+      xam();
+    };
+    for (;;) {
+      // GETNUM
+      let digits = 0, ch;
+      setW(0x3e, 0);
+      while (/[0-9A-F]/.test(ch = chars[y++])) {
+        setW(0x3e, ((word(0x3e) << 4) | parseInt(ch, 16)) & 0xffff);
+        digits = 1;
+        if (!mode) { setW(0x3c, word(0x3e)); setW(0x40, word(0x3e)); }
+      }
+      const old = mode;
+      mode = 0;
+      ram[0x31] = 0;
+      if (ch === "\r") {
+        if (y === 1) {                                   // XAM8: return alone
+          ram[0x3e] = ram[0x3c] | 7; ram[0x3f] = ram[0x3d];
+          if (ram[0x3c] & 7) { out(" " + hex2(readMemory(word(0x3c)))); if (!nxta1()) modxam(); } else xam();
+        } else blank(old, digits);
+        break;
+      }
+      if (ch === " ") { blank(old, digits); continue; }
+      if (".:+-".includes(ch)) { mode = ch; continue; }
+      if (ch === "<") { setW(0x42, word(0x3e)); setW(0x44, word(0x3e)); continue; }
+      if (ch === "M" || ch === "V") {
+        for (;;) {
+          const from = readMemory(word(0x3c)), to = readMemory(word(0x42));
+          if (ch === "M") writeMemory(word(0x42), from);
+          else if (from !== to) { pra1(); out(hex2(from) + " (" + hex2(to) + ")"); }
+          setW(0x42, word(0x42) + 1);
+          if (nxta1()) break;
+        }
+        continue;
+      }
+      if (ch === "L") {
+        if (digits) setW(0x3a, word(0x3c));
+        let at = word(0x3a);
+        for (let k = 0; k < 20; k++) { const { text, size } = disassemble(readMemory, at); out("\r" + text); at = (at + size) & 0xffff; }
+        setW(0x3a, at);
+        continue;
+      }
+      if (ch === "G" || ch === "\x19") {
+        if (ch === "G" && digits) setW(0x3a, word(0x3c));
+        // G: RESTORE first, the registers from where the Monitor keeps them.
+        if (ch === "G") { cpu.a = ram[0x45]; cpu.x = ram[0x46]; cpu.y = ram[0x47]; cpu.p = (ram[0x48] & ~0x10) | 0x20; }
+        out("\r");
+        update();
+        startMachineCode(ch === "G" ? word(0x3a) : 0x3f8, "monitor");
+        slice();
+        return;
+      }
+      if (ch === "I") { ram[0x32] = 0x3f; continue; }
+      if (ch === "N") { ram[0x32] = 0xff; continue; }
+      if (ch === "\x05") { out("\r" + registers()); continue; }
+      if (ch === "\x02" || ch === "\x03") { out("\r"); toBasic(ch === "\x02"); update(); return; }
+      bell();
+      break;
+    }
+    out("\r");
     update();
   }
+  // The Monitor's register line, from where it keeps them ($45-$49).
+  const registers = () => ["A", "X", "Y", "P", "S"].map((r, k) => ` ${r}=${ram[0x45 + k].toString(16).toUpperCase().padStart(2, "0")}`).join("");
 
   // An INPUT line's answers, read as Applesoft read them: separated by commas;
   // a quoted answer is what is inside the quotes, commas and colons included;

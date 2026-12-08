@@ -62,7 +62,7 @@ All programs in `disk.js` were written from scratch for this repo (plus `HELLO`,
 
 A 1983 home computer boots straight into a text prompt—no mouse desktop, windows, or icons. Type a line, press Enter, and it responds.
 
-1. **Let it boot.** Floppy boot takes ~6 seconds and stops at `]█`. `]` is the Applesoft prompt and `█` is the cursor. Click the screen and type; lowercase input is converted to uppercase.
+1. **Let it boot.** Floppy boot takes ~6 seconds and stops at `]` and the cursor. `]` is the Applesoft prompt; the cursor is the Apple IIe's, a small checkerboard that blinks about twice a second (the II and II+ flashed a full block). Click the screen and type; lowercase input is converted to uppercase.
 2. **Use it as a calculator.** Type `PRINT 2+3` and press Enter to get `5`. `?` is shorthand for `PRINT` (`? 10*7`). Multiplication is `*`, division is `/`.
 3. **Run a game.** Type `CATALOG` to list disk files, then `RUN GUESS`. Press `Ctrl-C` or `Esc` to quit early.
 4. **Write a program.** Lines starting with a number are stored in memory and run in numeric order:
@@ -125,12 +125,16 @@ A 1983 home computer boots straight into a text prompt—no mouse desktop, windo
 
 `CALL -151` enters the System Monitor at the `*` prompt:
 
-- `300` — inspect one byte
-- `300.30F` — dump a hex range (8 bytes per row)
-- `300:A9 01` — write hex bytes starting at `$0300`
+- `300` — inspect one byte; Return alone shows the next bytes up to the end of that row of 8
+- `300.30F` — dump a hex range (8 bytes per row); `.30F` alone goes on from where the last one stopped
+- `300:A9 01` — write hex bytes starting at `$0300`; `: 02 03` on a later line goes on writing after them
+- `300<400.4FFM` / `300<400.4FFV` — move `$0400–$04FF` to `$0300`, or verify the two and list what differs
 - `300L` — disassemble 20 instructions (`L` alone continues for the next 20)
-- `300G` — run 6502 code at `$0300`
-- `3D0G` (or `3D3G`, `E003G`, `Ctrl-C`) — warm-return to BASIC with the program intact (`E000G` cold-starts BASIC and clears the program)
+- `300G` — run 6502 code at `$0300`; a `BRK` stops it and shows the registers, `Ctrl-E` shows them again
+- `1+2`, `10-2` — hex sums and differences of a byte (`=03`, `=0E`); `I` and `N` print what follows inverse or normal
+- `3D0G` (or `3D3G`, `E003G`, `Ctrl-C`) — warm-return to BASIC with the program intact (`E000G` or `Ctrl-B` cold-starts BASIC and clears the program)
+
+Several items can go on one line (`300 301 302`), read as the ROM read them: the addresses and the mode stay in page zero (`$3C–$45`, `$31`) from line to line. **CTRL** at the top right sends the next letter as a control key, for `Ctrl-E` where the browser keeps it for itself.
 
 `CALL addr` from BASIC (or `addrG` in the Monitor) runs 6502 machine code at 1.0205 MHz sharing the 64 KB RAM, display pages, keyboard latch, paddles, and `$C030` speaker; `RTS` returns to BASIC.
 

@@ -877,3 +877,12 @@ test("HTAB past a narrow window writes on that row first, then wraps", async () 
   ]);
   assert.match(text, /X216 160 0 1$/);                      // the log has no wrap; the screen and RAM do
 });
+
+// As the ROM's FOUT ($ED34) wrote them (Kilo measured each): E, a sign, two
+// digits. And E's minus, which PARSE makes a token, still the exponent's.
+test("numbers past E print as FOUT did; 1E-9 is one number", async () => {
+  const { text } = await session(["PRINT 1E9;\" \";1E-9;\" \";.0001;\" \";1234567890;\" \";1E38", "X=1E-9: PRINT X*1E9", "PRINT -2E-5"]);
+  assert.match(text, /\n1E\+09 1E-09 1E-04 1\.23456789E\+09 1E\+38\n/);
+  assert.match(text, /\n1\n/);
+  assert.match(text, /\n-2E-05$/);
+});
