@@ -504,25 +504,27 @@ export function createBasic({
       put16(0x4a, 0x800); put16(0xcc, 0x800); put16(0x4c, DOS_HIMEM); put16(0xca, pp);
     } else {
       const bytes = image.length ? image : new Uint8Array(2);  // an empty program: its 0 0 link
-      ram[0x800] = 0;
-      ram.set(bytes, 0x801);
-      const end = 0x801 + bytes.length;
+      const cur = ram[0x67] | (ram[0x68] << 8);
+      const start = cur >= 0x801 && cur + bytes.length < DOS_HIMEM ? cur : 0x801;
+      ram[start - 1] = 0;
+      ram.set(bytes, start);
+      const end = start + bytes.length;
       // A file saved from elsewhere (Ten Little Robots' MENU, from $6001)
       // has that place's links in it: each is moved by as much as the first
       // one is off, along the links themselves. A program whose first link
       // is right is left as it is (Robotwar's HELLO, one line of BASIC with
       // its machine code after it).
-      let first = 0x805;
+      let first = start + 4;
       while (first < end && ram[first] !== 0) first++;
       const link = (a) => ram[a] | (ram[a + 1] << 8);
-      const delta = link(0x801) - (first + 1);
-      for (let at = 0x801, k = 0; delta && k < 4096 && at + 1 < end && ram[at + 1] !== 0; k++) {
+      const delta = link(start) - (first + 1);
+      for (let at = start, k = 0; delta && k < 4096 && at + 1 < end && ram[at + 1] !== 0; k++) {
         const next = (link(at) - delta) & 0xffff;
         put16(at, next);
         if (next <= at) break;
         at = next;
       }
-      put16(0x67, 0x801);
+      put16(0x67, start);
       for (const a of [0x69, 0x6b, 0x6d, 0xaf]) put16(a, end);
       put16(0x73, DOS_HIMEM); put16(0x6f, DOS_HIMEM);
     }
@@ -897,6 +899,7 @@ export function createBasic({
     mode = "ready";
     execSoon();
     reading = null;
+    dosPending = null;
     machine = null; machineWait = null;
     pendingOut = [];
     clearTimeout(timer);
@@ -947,7 +950,14 @@ export function createBasic({
         if (vtime >= paceUntil || (clicks.length && vtime - sliceStart >= 50)) break;
         vtime += 1;
         const line = code[pc.li];
-        if (!line) { stop(); break; }
+        if (!line) {
+          if (dosPending !== null) {
+            const dosCmd = dosPending.trim().toUpperCase();
+            dosPending = null; reading = null;
+            if (dosCmd && command(dosCmd, true)) continue;
+          }
+          stop(); break;
+        }
         if (pc.si >= line.statements.length) { pc = { li: pc.li + 1, si: 0 }; continue; }
         current = line.n;
         const statement = line.statements[pc.si];
@@ -1131,7 +1141,7 @@ export function createBasic({
           return dry ? blank : arrayCell(t.value, at).get();
         }
         if (dry) return blank;                           // its type, never its value
-        return variables.get(t.value) ?? blank;
+        return variables.get(varKey(t.value)) ?? blank;
       }
       fail("SYNTAX");
     }
@@ -1140,7 +1150,7 @@ export function createBasic({
       const t = tokens[i];
       if (!t || t.type !== "word" || isKeyword(t.value) || FUNCTIONS[t.value]) fail("SYNTAX");
       i++;
-      return t.value;
+      return varKey(t.value);
     }
     // (I, J): the subscripts of an array element.
     function subscripts() {
@@ -1251,7 +1261,15 @@ export function createBasic({
     if (!p.done()) fail("SYNTAX");
   }
 
+  // Applesoft variable names are significant only in their first two characters
+  // (plus the "$" suffix): COLR$ and CO$, LARGE$ and LA$ are the same variable.
+  const varKey = (n) => {
+    if (dialect !== "fp") return n;
+    const s = n.endsWith("$") ? "$" : "";
+    return (s ? n.slice(0, -1) : n).slice(0, 2) + s;
+  };
   function assign(name, value) {
+    name = varKey(name);
     if (name.endsWith("$") !== (typeof value === "string")) fail("TYPE MISMATCH");
     if (typeof value === "number" && dialect === "int") {
       value = Math.trunc(value);
@@ -1263,6 +1281,7 @@ export function createBasic({
   // Arrays live among the variables as "A(": { dims, cells }. A(10) holds
   // A(0) to A(10); one used without DIM gets 10 in each dimension, as in Applesoft.
   function dimension(name, sizes) {
+    name = varKey(name);
     if (variables.has(name + "(")) fail("REDIM'D ARRAY");
     const dims = sizes.map((n) => { n = Math.floor(n); if (n < 0) fail("ILLEGAL QUANTITY"); return n + 1; });
     const count = dims.reduce((a, b) => a * b, 1);
@@ -1272,6 +1291,7 @@ export function createBasic({
     return array;
   }
   function arrayCell(name, at) {
+    name = varKey(name);
     const array = variables.get(name + "(") ?? dimension(name, at.map(() => 10));
     if (at.length !== array.dims.length) fail("BAD SUBSCRIPT");
     let index = 0;
@@ -1948,12 +1968,22 @@ export function createBasic({
   // A ROM routine's character out, as the ROM sent it: through COUT, so to
   // the program's own routine when CSW ($36/$37) points into its memory
   // (Robotwar draws its battlefield's text with one), else as COUT here.
-  function output(a) {
+  function userCsw() {
     const csw = ram[0x36] | (ram[0x37] << 8);
-    if (csw < 0x200 || csw >= 0x9d00) return cout(a);
+    if (csw >= 0x200 && csw < 0x9d00) return csw;
+    // DOS 3.3's $03EA reconnects CSW to $9EBD and keeps the program's hook at $AA53.
+    if (csw === 0x9ebd && ram[0x3ea] === 0x4c && ram[0x3eb] === 0x51 && ram[0x3ec] === 0xa8) {
+      const dos = ram[0xaa53] | (ram[0xaa54] << 8);
+      if (dos >= 0x200 && dos < 0x9d00) return dos;
+    }
+    return 0;
+  }
+  function output(a) {
+    const csw = userCsw();
+    if (!csw) return cout(a);
     const pc = cpu.pc;
     cpu.a = a; cpu.push((OUTPUT_TRAP - 1) >> 8); cpu.push((OUTPUT_TRAP - 1) & 0xff); cpu.pc = csw;
-    for (let steps = 0; cpu.pc !== OUTPUT_TRAP && steps < 100000; steps++) {
+    for (let steps = 0; cpu.pc !== OUTPUT_TRAP && steps < 500000; steps++) {
       const routine = ROUTINES.get(cpu.pc);
       if (routine) { if (routine() !== "jump") returnFromRom(); vtime += 20 / CYCLES_PER_MS; continue; }
       if (cpu.pc >= 0xc000) break;
@@ -1987,6 +2017,12 @@ export function createBasic({
     putChar(encode(String.fromCharCode(c), coutAttr()));
   }
   const setBase = (row) => { const a = textRow(row); ram[0x28] = a & 0xff; ram[0x29] = a >> 8; };
+  const vtabz = (row) => {
+    const a = textRow(row % ROWS);
+    ram[0x28] = ((a & 0xff) + ram[0x20]) & 0xff;
+    ram[0x29] = a >> 8;
+    cpu.a = ram[0x28];
+  };
   // While DOS is READing a file, its input hook gives machine code the file's
   // characters, not keys, and nothing is echoed (NOMON).
   function waitForKey() {
@@ -2032,7 +2068,7 @@ export function createBasic({
   const ROUTINES = new Map(Object.entries({
     // Monitor: text
     // COUT: JMP (CSW), to a program's own routine if it put one there.
-    FDED: () => { const csw = ram[0x36] | (ram[0x37] << 8); if (csw >= 0x200 && csw < 0x9d00) { cpu.pc = csw; return "jump"; } return cout(cpu.a); },
+    FDED: () => { const csw = userCsw(); if (csw) { cpu.pc = csw; return "jump"; } return cout(cpu.a); },
     FDF0: () => cout(cpu.a),                                                 // COUT1
     // MOVE: (A1),Y to (A4),Y, byte by byte, until A1 passes A2; NXTA4 and NXTA1
     // step them, carry set once A1 had reached A2.
@@ -2080,7 +2116,7 @@ export function createBasic({
     F818: () => {},                                                         // PLOT1's RTS (Conan calls it)
     FF4A: () => { ram[0x45] = cpu.a; ram[0x46] = cpu.x; ram[0x47] = cpu.y; ram[0x48] = cpu.p; ram[0x49] = cpu.s; cpu.p &= ~0x08; }, // SAVE
     FF3F: () => { cpu.a = ram[0x45]; cpu.x = ram[0x46]; cpu.y = ram[0x47]; cpu.p = ram[0x48] | 0x30; }, // RESTORE
-    FC22: () => setBase(cy), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); setBase(cy); }, // VTAB, TABV
+    FC22: () => { const r = readMemory(37); cy = Math.min(r, ROWS - 1); vtabz(r); }, FC24: () => vtabz(cpu.a), FB5B: () => { cy = Math.min(cpu.a, ROWS - 1); vtabz(cpu.a); }, // VTAB, VTABZ, TABV
     FBC1: () => setBase(cpu.a % ROWS),                                      // BASCALC
     FE80: () => { ram[0x32] = 0x3f; }, FE84: () => { ram[0x32] = 0xff; },   // SETINV, SETNORM
     FE89: () => {}, FE93: () => {},                                         // SETKBD, SETVID
@@ -2090,7 +2126,7 @@ export function createBasic({
     FB2F: textMode, FB39: textMode, FB40: grMode,                           // INIT, SETTXT, SETGR
     // SETTXT past its $C051: the full window, the cursor to the bottom, the
     // display left as it is (Ten Little Robots calls it under its graphics).
-    FB3C: () => { ram[32] = 0; ram[33] = WIDTH; ram[34] = 0; ram[35] = ROWS; cy = 23; cx = 0; cpu.a = 0; },
+    FB3C: () => { ram[32] = 0; ram[33] = WIDTH; ram[34] = 0; ram[35] = ROWS; ram[37] = 23; cy = 23; vtabz(23); cpu.a = 23; },
     FB6F: () => { cpu.a = ram[0x3f3] ^ 0xa5; ram[0x3f4] = cpu.a; },        // SETPWRC: the reset vector's check byte
     // RESET, as code reaches it with JMP ($FFFC) (Montezuma's Revenge, to start
     // the code it has put at $0000): SETNORM, INIT, the keyboard's strobe
@@ -2509,6 +2545,7 @@ export function createBasic({
     }
   }
 
+  let dosPending = null;
   function print(p) {
     const atLineStart = cx === 0 && pendingOut.length === 0;
     let buf = "";
@@ -2539,8 +2576,11 @@ export function createBasic({
       buf += typeof v === "number" ? formatNumber(v) : v.replace(/\n/g, LF);
     }
     // DOS 3.3 CHR$(4) (Ctrl-D) hook at the start of a printed line.
-    if (atLineStart && newlineAfter && buf.startsWith("\x04")) {
-      const dosCmd = buf.slice(1).trim().toUpperCase();
+    if (dosPending !== null || (atLineStart && buf.startsWith("\x04"))) {
+      const part = dosPending !== null ? dosPending + buf : buf.slice(1);
+      if (!newlineAfter) { dosPending = part; return; }
+      dosPending = null;
+      const dosCmd = part.trim().toUpperCase();
       // Any DOS command ends READ (PRINT D$ alone is the usual way, and prints
       // nothing). DOS took the line whatever it was: one it didn't know is its
       // SYNTAX ERROR.
@@ -2550,6 +2590,16 @@ export function createBasic({
       return;
     }
     if (ssc.out) { for (const ch of buf + (newlineAfter ? "\r" : "")) cardOut(ch === LF ? "\n" : ch); return; }
+    const csw = userCsw();
+    if (csw) {
+      const saved = machine;
+      ram[0x24] = cx; ram[0x25] = cy; setBase(cy);
+      machine = { from: "basic", disk: true };
+      for (const ch of buf + (newlineAfter ? "\r" : "")) output((ch === LF ? 0x0a : ch.charCodeAt(0) & 0x7f) | 0x80);
+      cx = Math.min(ram[0x24], WIDTH - 1); cy = Math.min(ram[0x25], ROWS - 1);
+      machine = saved;
+      return;
+    }
     emitPrint(buf + (newlineAfter ? "\n" : ""));
   }
 
@@ -2780,7 +2830,7 @@ export function createBasic({
         echoDos();
         const at = bload(arg);
         if (machine) { cpu.pc = at; dosJumped = true; return true; }   // from machine code's COUT: JMP (ADRPRSD)
-        if (mode === "running") { startMachineCode(at, "basic"); return true; }
+        if (mode === "running") { startMachineCode(at, "basic"); machine.disk = true; return true; }
         startMachineCode(at, "dos");
         slice();
         return true;

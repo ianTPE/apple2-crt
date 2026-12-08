@@ -295,6 +295,52 @@ test("a program saved from elsewhere ($6001) has its links fixed when loaded, as
   assert.match(text, /\]PRINT PEEK\(2049\) \+ PEEK\(2050\) \* 256\n20\d\d$/);
 });
 
+// Ten Little Robots' MENU: its names are COLR$ and CO$ for one variable, its
+// last line runs the next program with PRINT CHR$(4);"RUN";A$; (the CR when it
+// ends hands DOS the command), and it has moved TXTTAB to $6001 (& LOMEM:), so
+// the program it runs is LOADed there, not on top of its machine code at $800.
+test("Applesoft names count to two characters; CHR$(4) with ; runs when the program ends; LOAD goes to TXTTAB", async () => {
+  const { text } = await drive(buildDisk([
+    { name: "MENU", type: "A", bytes: applesoftFile([
+      [10, 'COLR$ = "RED":PRINT CO$;LEN(COOL$):NUMB = 3:PRINT NU'],
+      [20, 'POKE 103,1:POKE 104,96:A$ = "NEXT":PRINT CHR$(4);"RUN ";A$;'],
+    ]) },
+    { name: "NEXT", type: "A", bytes: applesoftFile([[10, "PRINT PEEK(103) + PEEK(104) * 256"]]) },
+  ]), ["RUN MENU"]);
+  assert.match(text, /RED3\n3\n24577$/);
+});
+
+// LDA #23: STA $25: INC $25: LDA $25: STA $340 (CV past 23, a BRUN program's
+// own RAM, as Ten Little Robots' T3 counts it), WNDLFT 4 ($20) then LDA #5:
+// JSR VTABZ: the row's base plus WNDLFT in BASL, BASH ($28, $29) to $341, $342.
+const ROW = [0xa9, 23, 0x85, 0x25, 0xe6, 0x25, 0xa5, 0x25, 0x8d, 0x40, 0x03,
+  0xa9, 4, 0x85, 0x20, 0xa9, 5, 0x20, 0x24, 0xfc, 0xa5, 0x28, 0x8d, 0x41, 0x03, 0xa5, 0x29, 0x8d, 0x42, 0x03,
+  0xa9, 0, 0x85, 0x20, 0x60];
+test("a program's BRUN owns CV ($25) past 23; VTABZ ($FC24) adds WNDLFT", async () => {
+  const { text } = await drive(buildDisk([
+    { name: "ROW", type: "B", bytes: [0, 3, ROW.length, 0, ...ROW] },
+    { name: "PROG", type: "A", bytes: applesoftFile([[10, 'PRINT CHR$(4)"BRUN ROW"'], [20, 'PRINT PEEK(832);" ";PEEK(833);" ";PEEK(834)']]) },
+  ]), ["RUN PROG"]);
+  assert.match(text, /\n24 132 6$/);                     // 24, $84 = $80 + 4, $06
+});
+
+// After DOS 3.3's CALL 1002 (JMP $A851) CSW is DOS's $9EBD, and the program's
+// own hook waits at $AA53: PRINT goes through it (Ten Little Robots' T3 draws
+// MENU's text on the hi-res page so). The hook here counts the characters.
+test("PRINT goes through the program's output hook that DOS 3.3 keeps at $AA53", async () => {
+  const COUNT = [0xee, 0x20, 0x03, 0x60];                     // INC $320: RTS
+  const { text } = await drive(buildDisk([
+    { name: "COUNT", type: "B", bytes: [0, 3, COUNT.length, 0, ...COUNT] },
+    { name: "PROG", type: "A", bytes: applesoftFile([
+      [10, 'PRINT CHR$(4)"BLOAD COUNT":POKE 800,0:POKE 1002,76:POKE 1003,81:POKE 1004,168'],
+      [20, 'POKE 43603,0:POKE 43604,3:POKE 54,189:POKE 55,158:PRINT "ABC"'],
+      [30, "POKE 54,240:POKE 55,253:PRINT PEEK(800)"],
+    ]) },
+  ]), ["RUN PROG"]);
+  assert.match(text, /\n4$/);
+  assert.doesNotMatch(text, /ABC/);
+});
+
 test("BLOAD at $D000 goes to the language card when it takes writes, and nowhere when it doesn't", async () => {
   const { text } = await drive(codeDisk(), [
     // two reads of $C083: read and write the card's RAM, bank 2
