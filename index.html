@@ -184,6 +184,7 @@
       color: #24352c; font: 600 11px system-ui; cursor: pointer; }
     #view-dial:active { cursor: grabbing; }
     /* Disks to play: links to the Internet Archive, downloaded by the visitor. */
+    body.pointer-idle, body.pointer-idle * { cursor: none !important; }
     #disks-open { position: fixed; top: 14px; left: 14px; z-index: 2; cursor: pointer; padding: 8px 12px;
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
       font: 600 14px system-ui, sans-serif; letter-spacing: 0.04em; box-shadow: 0 2px 5px #17201b40; }
@@ -716,6 +717,19 @@
       if (!form.inert) input.focus({ preventScroll: true });
     }
     drive.addEventListener("click", () => diskFile.click());
+    // While a disk's program or a BASIC program runs, the pointer goes after
+    // two seconds still, so it doesn't sit on the game; a move brings it back.
+    let pointerTimer = 0;
+    function pointerAwake() {
+      document.body.classList.remove("pointer-idle");
+      clearTimeout(pointerTimer);
+      pointerTimer = setTimeout(() => {
+        if (basic.booted || basic.mode === "running") document.body.classList.add("pointer-idle");
+        else pointerAwake();
+      }, 2000);
+    }
+    for (const type of ["pointermove", "pointerdown"]) window.addEventListener(type, pointerAwake, { passive: true });
+    pointerAwake();
     // The printer in slot 1 (PR#1): its paper, to read a long LIST on, save
     // as a .txt or tear off. The button shows once something is printed.
     const paperButton = document.querySelector("#paper-open"), paper = document.querySelector("#paper pre");
