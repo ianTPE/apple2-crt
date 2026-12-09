@@ -4207,6 +4207,8 @@ export function createBasic({
     // A WOZ disk's own code is running (it has the keyboard to itself), and
     // whether the drive's motor is on (the IN USE light).
     get booted() { return machine?.from === "boot" || Boolean(machine?.disk); }, get motor() { return drive.motor; },
+    // The motor switched on ($C0E9), not just still turning down.
+    get motorOn() { return drive.motorOn; },
     // Fast disk (above): on or off, and whether it is running ahead now.
     get fastDisk() { return fastDisk; }, set fastDisk(on) { fastDisk = Boolean(on); },
     get monitor() { return monitor; }, get dialect() { return dialect; },

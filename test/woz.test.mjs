@@ -480,10 +480,17 @@ test("blankDisk is a formatted DOS 3.3 disk: 35 tracks of 16 sectors, a VTOC and
   const dos = readDisk(dsk.bytes);
   assert.equal(dos.volume, 254);
   assert.deepEqual(dos.files, []);
-  // Track 17 is the VTOC and the catalog: no free sector there, 560 - 16 free elsewhere.
+  // The VTOC as DOS 3.3 reads it: its fields, and the free sectors from $38,
+  // none on tracks 0 to 2 (DOS's) or 17 (the VTOC and catalog).
   const vtoc = dsk.bytes.subarray((17 * 16) * 256, (17 * 16 + 1) * 256);
-  assert.deepEqual([vtoc[1], vtoc[2], vtoc[3], vtoc[6], vtoc[0x27], vtoc[0x34], vtoc[0x35]], [17, 15, 3, 254, 122, 35, 16]);
-  assert.deepEqual([vtoc[0x50], vtoc[0x50 + 1], vtoc[0x50 + 17 * 4], vtoc[0x50 + 17 * 4 + 1]], [0xff, 0xff, 0, 0]);
+  assert.deepEqual([vtoc[1], vtoc[2], vtoc[3], vtoc[6], vtoc[0x27], vtoc[0x30], vtoc[0x31], vtoc[0x34], vtoc[0x35], vtoc[0x36], vtoc[0x37]],
+    [17, 15, 3, 254, 122, 17, 1, 35, 16, 0, 1]);
+  const free = (t) => [vtoc[0x38 + t * 4], vtoc[0x38 + t * 4 + 1], vtoc[0x38 + t * 4 + 2], vtoc[0x38 + t * 4 + 3]];
+  for (let t = 0; t < 35; t++) assert.deepEqual(free(t), t < 3 || t === 17 ? [0, 0, 0, 0] : [0xff, 0xff, 0, 0], `track ${t}`);
+  assert.deepEqual(Array.from(vtoc.subarray(0x38 + 35 * 4)), new Array(256 - 0x38 - 35 * 4).fill(0));
+  // A whole track sits under quarter tracks 4t - 1, 4t and 4t + 1, nothing under the half track.
+  assert.equal(disk.track(3), disk.track(4)); assert.equal(disk.track(5), disk.track(4));
+  assert.equal(disk.track(2), null); assert.notEqual(disk.track(1), null);
 });
 
 test("writeWoz writes a WOZ2 with its CRC, and readWoz reads back the same tracks", () => {
@@ -519,13 +526,52 @@ test("the Disk II writes: a byte loaded in write mode goes onto the track, top b
     drive.io(0xc0ed);                             // $C08D: the write-protect switch, the sequencer started over
     now += 4 * 4;                                 // four bit cells go by before the first byte
     drive.io(0xc0ef, true, 0xd5);                 // $C08F with Q6 on: $D5 into the latch and the shift register
-    now += 4 * 5;
-    drive.io(0xc0ec);                             // $C08C: Q6 off, the byte goes out from here on
-    now += 4 * 3;                                 // three more cells: five of its eight bits are out
-    drive.io(0xc0ee);                             // $C08E: Q7 off, reading again; the last three go out first
+    now += 4 * 5;                                 // it goes out from the load on: five of its bits
+    drive.io(0xc0ec);                             // $C08C: Q6 off
+    now += 4 * 3;                                 // three more cells, the last three bits
+    drive.io(0xc0ee);                             // $C08E: Q7 off, reading again
     return { bits: Array.from(drive.disk.track(0).bits.slice(44, 52)), dirty: drive.dirty };
   };
   const before = Array.from(blankDisk().track(0).bits.slice(44, 52));     // a sync byte and the two 0 bits after it
   assert.deepEqual(run(false), { bits: [1, 1, 0, 1, 0, 1, 0, 1], dirty: true });
   assert.deepEqual(run(true), { bits: before, dirty: false });
+});
+
+test("the Disk II, writing every 32 cycles on a clock kept in milliseconds, puts every bit down; a write after a long idle erases nothing", () => {
+  const CYCLES_PER_MS = 315e3 / 22 * 65 / 912;           // as basic.js keeps time
+  for (const startMs of [1000, 65536.25, 1234567.5]) {
+    let vtime = startMs;
+    const drive = createDiskII({ cycles: () => vtime * CYCLES_PER_MS });
+    const disk = blankDisk();
+    drive.insert(disk);
+    drive.recalibrate();
+    const tick = (cycles) => { vtime += cycles / CYCLES_PER_MS; };
+    tick(400); drive.io(0xc0ed); tick(4);
+    const t = disk.track(0), from = Math.floor((vtime * CYCLES_PER_MS - (startMs * CYCLES_PER_MS)) / 4) % t.length;
+    const bytes = Array.from({ length: 343 }, (_, i) => 0x96 + (i * 7) % 0x69 | 0x80);
+    drive.io(0xc0ef, true, bytes[0]); tick(4); drive.io(0xc0ec);
+    for (let i = 1; i < bytes.length; i++) { tick(28); drive.io(0xc0ed, true, bytes[i]); tick(4); drive.io(0xc0ec); }
+    tick(28); drive.io(0xc0ee);
+    // The bits, from wherever the first byte began: each byte's eight in a row.
+    let at = -1;
+    for (let p = Math.max(0, from - 4); p < from + 4 && at < 0; p++) {
+      let ok = true;
+      for (let k = 0; k < 8 && ok; k++) ok = t.bits[p + k] === ((bytes[0] >> (7 - k)) & 1);
+      if (ok) at = p;
+    }
+    assert.ok(at >= 0, `first byte at ${startMs} ms`);
+    const got = [];
+    for (let i = 0; i < bytes.length; i++) { let v = 0; for (let k = 0; k < 8; k++) v = (v << 1) | t.bits[at + i * 8 + k]; got.push(v); }
+    assert.deepEqual(got, bytes, `at ${startMs} ms`);
+  }
+  // The motor off a long time, then on, then write mode at once: only the cells since then are written.
+  let now = 0;
+  const drive = createDiskII({ cycles: () => now });
+  const disk = blankDisk();
+  drive.insert(disk);
+  const ones = () => disk.track(0).bits.reduce((n, b) => n + b, 0);
+  const before = ones();
+  now = 5e8;
+  drive.io(0xc0e9); now += 4; drive.io(0xc0ef); now += 4; drive.io(0xc0ed, true, 0xd5); drive.io(0xc0ee);
+  assert.ok(before - ones() <= 2, `${before - ones()} bits lost`);
 });

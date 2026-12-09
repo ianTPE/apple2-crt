@@ -129,15 +129,18 @@ export function writeWoz(disk, { creator = "apple2-crt" } = {}) {
 
 // A blank 5.25" disk as DOS 3.3's INIT left one: 35 tracks of 16 sectors, the
 // VTOC and an empty catalog on track 17, every other sector zeros. Not write
-// protected. Its tracks sit under quarter tracks 4t, 4t + 1 and 4t + 2.
+// protected. Its tracks sit under quarter tracks 4t - 1, 4t and 4t + 1, as the WOZ spec has a whole track.
 export function blankDisk({ volume = 254 } = {}) {
   const sectors = new Uint8Array(35 * 16 * 256);
   const at = (t, s) => (t * 16 + s) * 256;
   const vtoc = sectors.subarray(at(17, 0), at(17, 0) + 256);
   vtoc[1] = 17; vtoc[2] = 15; vtoc[3] = 3; vtoc[6] = volume;   // the catalog starts at 17,15; DOS 3.3; the volume
-  vtoc[0x27] = 122; vtoc[0x34] = 35; vtoc[0x35] = 16;          // 122 sectors a track at most, 35 tracks, 16 sectors
-  for (let t = 0; t < 35; t++) { vtoc[0x50 + t * 4] = 0xff; vtoc[0x50 + t * 4 + 1] = 0xff; }   // free: bit set
-  vtoc[0x50 + 17 * 4] = 0; vtoc[0x50 + 17 * 4 + 1] = 0;        // track 17 is all VTOC and catalog
+  vtoc[0x27] = 122;                                            // track/sector pairs a list holds
+  vtoc[0x30] = 17; vtoc[0x31] = 1;                             // the last track allocated, and onward from it
+  vtoc[0x34] = 35; vtoc[0x35] = 16; vtoc[0x37] = 1;            // 35 tracks, 16 sectors, 256 bytes a sector
+  // The free sectors from $38, four bytes a track (a set bit is free): all
+  // but tracks 0 to 2, where INIT put DOS, and 17, the VTOC and catalog.
+  for (let t = 3; t < 35; t++) if (t !== 17) { vtoc[0x38 + t * 4] = 0xff; vtoc[0x38 + t * 4 + 1] = 0xff; }
   for (let s = 15; s >= 1; s--) {                              // the catalog: sectors 15 down to 1, each linking to the next
     const cat = sectors.subarray(at(17, s), at(17, s) + 256);
     cat[1] = s > 1 ? 17 : 0; cat[2] = s > 1 ? s - 1 : 0;
@@ -170,7 +173,7 @@ export function blankDisk({ volume = 254 } = {}) {
     tracks.push({ bits: Uint8Array.from(bits), length: bits.length });
   }
   const map = new Uint8Array(160).fill(0xff);
-  for (let t = 0; t < 35; t++) for (let q = 0; q < 3; q++) map[t * 4 + q] = t;
+  for (let t = 0; t < 35; t++) for (const q of [t * 4 - 1, t * 4, t * 4 + 1]) if (q >= 0) map[q] = t;
   const info = new Uint8Array(60);
   info.set([2, 1, 0, 1, 1], 0); info.fill(0x20, 5, 37);
   info.set([1, 1, 32, 0x3f, 0, 0x30, 0], 37);            // one side, 16-sector boot, 4 us a bit cell, any II, 48K

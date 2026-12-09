@@ -43,29 +43,34 @@ export function createSaveStore(idb = globalThis.indexedDB) {
     }
     return dbPromise;
   }
+  // A transaction that has committed gives { ok: true, result }; one that
+  // failed or was aborted (no IndexedDB, storage full, blocked) gives ok false.
   async function run(mode, fn) {
     const db = await open();
-    if (!db) return null;
+    if (!db) return { ok: false, result: null };
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE, mode);
         const req = fn(tx.objectStore(STORE));
-        req.onsuccess = () => resolve(req.result ?? null);
-        req.onerror = () => resolve(null);
-      } catch { resolve(null); }
+        let result = null;
+        req.onsuccess = () => { result = req.result ?? null; };
+        tx.oncomplete = () => resolve({ ok: true, result });
+        tx.onerror = tx.onabort = () => resolve({ ok: false, result: null });
+      } catch { resolve({ ok: false, result: null }); }
     });
   }
   return {
     async get(key) {
-      const rec = await run("readonly", (s) => s.get(key));
+      const { result: rec } = await run("readonly", (s) => s.get(key));
       if (!rec?.bytes) return null;
       return { ...rec, bytes: rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes) };
     },
+    // True once the disk is stored: the transaction has committed.
     async put(key, { name, bytes }) {
-      await run("readwrite", (s) => s.put({ name, bytes: new Uint8Array(bytes), updatedAt: Date.now() }, key));
+      return (await run("readwrite", (s) => s.put({ name, bytes: new Uint8Array(bytes), updatedAt: Date.now() }, key))).ok;
     },
     async remove(key) {
-      await run("readwrite", (s) => s.delete(key));
+      return (await run("readwrite", (s) => s.delete(key))).ok;
     },
   };
 }

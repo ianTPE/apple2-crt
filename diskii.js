@@ -11,9 +11,8 @@
 // nibble is ready once its top bit is set. With Q6 on and Q7 off it gives
 // the write-protect sense in the top bit. With Q7 on the drive writes: a byte
 // written to $C08D/$C08F ($C0ED/$C0EF here) with Q6 on goes into the latch
-// and out to the disk most significant bit first, a bit every 4 cycles, while
-// Q6 is off (AppleWin's DataLoadWriteWOZ and DataShiftWriteWOZ); a protected
-// disk only turns.
+// and out to the disk most significant bit first, a bit every 4 cycles, then
+// zeros until the next byte is loaded; a protected disk only turns.
 //
 //   const drive = createDiskII({ cycles: () => cpuCycles });
 //   drive.insert(readWoz(bytes)); drive.io(0xc0ec)   // read the latch
@@ -65,11 +64,13 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
   function shift() {
     const t = track();
     if (q7) {
-      // Writing: the head reads nothing. With Q6 off the byte last loaded
-      // goes out, its top bit first, a bit a cell, then zeros; with Q6 on
-      // (the next byte being loaded) or a protected disk, the disk just turns.
+      // Writing: the head reads nothing. A bit a cell goes out, the top bit
+      // of the byte last loaded, then zeros once its eight are gone; loading
+      // the next byte (Q6 on) doesn't stop the flow, so a byte stored every 32
+      // cycles puts exactly its eight bits on the disk. A protected disk only
+      // turns.
       if (t) {
-        if (!q6 && !disk.writeProtected) {
+        if (!disk.writeProtected) {
           t.bits[position] = writeLeft ? (writeReg >> 7) & 1 : 0;
           if (writeLeft) { writeReg = (writeReg << 1) & 0xff; writeLeft--; }
           dirty = true;
@@ -101,28 +102,23 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
     const now = cycles();
     const until = motor ? now : Math.min(now, offAt + SPIN_DOWN);
     if (until <= last) { last = now; return; }
-    let cells = Math.floor((until - last) / 4);
+    // The time comes from milliseconds in floating point: a step of 32
+    // cycles can come out as 31.9999…, which must still be 8 cells, or a bit
+    // being written is lost. The 6502's steps are whole cycles, so a
+    // sixteenth of one is far more than the rounding and far less than a step.
+    let cells = Math.floor((until - last) / 4 + 1 / 64);
     last += cells * 4;
     const t = track();
-    if (t && !q7 && cells > t.length * 2) cells = t.length + (cells % t.length);   // spun round unseen
+    if (t && cells > t.length * 2) cells = t.length + (cells % t.length);   // spun round unseen
     for (; cells > 0; cells--) shift();
     if (until < now) last = now;            // it has stopped
   }
 
-  // The sequencer's four states, from Q7 and Q6 as the soft switches left
-  // them (AppleWin's SEQUENCER_FUNCTION): reading, shifting a byte out to the
-  // disk, checking the write-protect switch, loading a byte to write.
-  const state = () => (q7 ? 1 : 0) | (q6 ? 2 : 0);
-  const READING = 0, SHIFTING = 1, PROTECT = 2, LOADING = 3;
-
-  // An access, as AppleWin's IORead and IOWrite have it. The disk's time is
-  // used up only where the sequencer does something: a byte going out goes on
-  // for as long as the disk has turned since the last access that used it, so
-  // the access that only switches Q6 off after a load takes none of it.
+  // An access. The disk is brought up to now first, whatever the switch,
+  // so time that passed under the old Q6, Q7, motor and head is spent there.
   function io(a, write = false, value = 0) {
     const k = a & 0x0f;
-    const before = state();
-    if (before === SHIFTING || k < 8) spin();               // the stepper moves the head: the old track is brought up to now first
+    spin();
     if (k < 8) { magnets = k & 1 ? magnets | (1 << (k >> 1)) : magnets & ~(1 << (k >> 1)); step(); }
     else if (k === 8) { if (motor) offAt = cycles(); motor = false; }
     else if (k === 9) motor = true;
@@ -135,26 +131,22 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
       // UTAIIe 9-21): the next read waits for a nibble off the disk, not the
       // one already there. Stickybear's RWTS does it before a data field.
       q6 = true;
-      if (motor || cycles() < offAt + SPIN_DOWN) { spin(); latch = disk?.writeProtected ? 0xff : 0; shifter = 0; hold = 0; }
+      if (!q7 && (motor || cycles() < offAt + SPIN_DOWN)) { latch = disk?.writeProtected ? 0xff : 0; shifter = 0; hold = 0; }
     }
     else if (k === 14) q7 = false;
     else if (k === 15) q7 = true;
-    const now = state();
-    if (before === PROTECT && now !== PROTECT) spin();      // out of the check: the disk has turned on
     if (write) {
-      // The sequencer's load: the byte into the latch and into the shift
-      // register that sends it to the disk.
-      if (now === LOADING) {
-        spin();
+      // With Q6 and Q7 on, a store loads the byte into the latch and into
+      // the register that sends it to the disk.
+      if (q6 && q7) {
         latch = value;
         if (disk && !disk.writeProtected) { writeReg = value; writeLeft = 8; }
-        else if (disk && disk.writeProtected) writeBlocked = true;
+        else if (disk) writeBlocked = true;
       }
       return 0;
     }
     if (k & 1) return 0;
-    if (now !== SHIFTING) spin();                            // the latch takes what the disk brought round
-    if (now === PROTECT) return disk?.writeProtected || !disk ? 0x80 : 0;
+    if (q6 && !q7) return disk?.writeProtected || !disk ? 0x80 : 0;
     return latch;                                            // in write mode too: the last byte written
   }
 

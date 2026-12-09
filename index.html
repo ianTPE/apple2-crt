@@ -250,22 +250,22 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=98ca54b319",
-      "./cpu6502.js": "./cpu6502.js?v=98ca54b319",
-      "./disk.js": "./disk.js?v=98ca54b319",
-      "./dsk.js": "./dsk.js?v=98ca54b319",
-      "./woz.js": "./woz.js?v=98ca54b319",
-      "./diskii.js": "./diskii.js?v=98ca54b319",
-      "./saves.js": "./saves.js?v=98ca54b319",
-      "./status.js": "./status.js?v=98ca54b319",
-      "./sound.js": "./sound.js?v=98ca54b319",
-      "./joystick.js": "./joystick.js?v=98ca54b319",
-      "./monitor-ii.js": "./monitor-ii.js?v=98ca54b319",
-      "./signal.js": "./signal.js?v=98ca54b319",
-      "./graphics.js": "./graphics.js?v=98ca54b319",
-      "./crt.js": "./crt.js?v=98ca54b319",
-      "./modem.js": "./modem.js?v=98ca54b319",
-      "./floating-point.js": "./floating-point.js?v=98ca54b319",
+      "./basic.js": "./basic.js?v=27ce264ef1",
+      "./cpu6502.js": "./cpu6502.js?v=27ce264ef1",
+      "./disk.js": "./disk.js?v=27ce264ef1",
+      "./dsk.js": "./dsk.js?v=27ce264ef1",
+      "./woz.js": "./woz.js?v=27ce264ef1",
+      "./diskii.js": "./diskii.js?v=27ce264ef1",
+      "./saves.js": "./saves.js?v=27ce264ef1",
+      "./status.js": "./status.js?v=27ce264ef1",
+      "./sound.js": "./sound.js?v=27ce264ef1",
+      "./joystick.js": "./joystick.js?v=27ce264ef1",
+      "./monitor-ii.js": "./monitor-ii.js?v=27ce264ef1",
+      "./signal.js": "./signal.js?v=27ce264ef1",
+      "./graphics.js": "./graphics.js?v=27ce264ef1",
+      "./crt.js": "./crt.js?v=27ce264ef1",
+      "./modem.js": "./modem.js?v=27ce264ef1",
+      "./floating-point.js": "./floating-point.js?v=27ce264ef1",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -441,6 +441,7 @@
     }
     async function reloadKeepingDisk() {
       clearTimeout(recoverTimer);
+      try { await persistCurrentDisk(); } catch {}
       try {
         const waiting = pendingDisk;
         const disk = waiting ? { name: waiting.name, bytes: new Uint8Array(await waiting.arrayBuffer()) } : lastDisk;
@@ -544,7 +545,6 @@
       try { printerLight(); } catch {}     // (not while basic is still being made)
       if (booting) return;
       if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
-      if (basic.diskDirty && !basic.motor) persistCurrentDisk();
       if (basic.diskWriteBlocked) {
         basic.clearDiskWriteBlocked();
         showToast("This disk is write-protected — click SAVE DISK to use a save disk.", 5000);
@@ -765,18 +765,40 @@
     const saveStore = createSaveStore();
     let pendingDisk = null;
     let currentDiskKey = null, currentDiskName = "", isBlankInDrive = false, storyBackup = null;
-    let persisting = false, autoSwapping = false, lastAutoPrompt = "";
+    let persistPromise = null, motorQuietSince = 0, autoSwapping = false, lastAutoPrompt = "";
 
-    async function persistCurrentDisk() {
-      if (persisting || !currentDiskKey || !basic.diskDirty) return;
-      const image = basic.diskImage();
-      if (!image) return;
-      persisting = true;
-      basic.clearDiskDirty();
-      try {
-        await saveStore.put(currentDiskKey, { name: currentDiskName, bytes: image });
-        showToast(`Saved ${currentDiskName || "disk"} in this browser.`);
-      } finally { persisting = false; }
+    // Stores the disk in the drive while it has writes not yet kept. One runs
+    // at a time. A forced call (swapping, ejecting, downloading, leaving)
+    // waits for one running and then keeps whatever is still unkept, so the
+    // disk can go out after it with nothing lost; the unforced one from the
+    // screen's refresh stops when the motor comes on again, mid-save.
+    // Keep what was written once the program has had the motor off for a
+    // while by the clock on the wall, checked on a timer of its own (the
+    // screen isn't redrawn while a game waits for a key): DOS switches the
+    // motor off after each sector of a longer save, and the machine's own
+    // time stops while it waits, so the drive's spin-down could last until
+    // the next key.
+    setInterval(() => {
+      if (booting || basic.motorOn || !basic.diskDirty) { motorQuietSince = performance.now(); return; }
+      if (performance.now() - motorQuietSince > 750 && !persistPromise) persistCurrentDisk(false);
+    }, 250);
+    function persistCurrentDisk(force = true) {
+      if (persistPromise) return force ? persistPromise.then(() => persistCurrentDisk(true)) : persistPromise;
+      persistPromise = persistLoop(force).finally(() => { persistPromise = null; });
+      return persistPromise;
+    }
+    async function persistLoop(force) {
+      let failed = false;
+      while (currentDiskKey && basic.diskDirty && (force || !basic.motorOn)) {
+        const image = basic.diskImage();
+        if (!image) return;
+        const key = currentDiskKey, name = currentDiskName;
+        basic.clearDiskDirty();
+        // The game disk as written is the one to put back after the save disk.
+        if (storyBackup && key === storyBackup.key) storyBackup.bytes = image;
+        if (await saveStore.put(key, { name, bytes: image })) { if (!failed) showToast(`Saved ${name || "disk"} in this browser.`); }
+        else { failed = true; showToast("Couldn't keep the disk in this browser: click DOWNLOAD .WOZ to keep it.", 6000); }
+      }
     }
     function askSavedChoice(name) {
       return new Promise((resolve) => {
@@ -815,7 +837,7 @@
       }
       const disk = basic.insertDisk(bytes, file.name);
       if (disk) {
-        lastDisk = { name: file.name, bytes };
+        lastDisk = { name: file.name, bytes: origBytes };   // the file's own: its key finds the saved copy after a reload
         currentDiskKey = disk.woz ? key : null;
         currentDiskName = file.name;
         isBlankInDrive = false;
