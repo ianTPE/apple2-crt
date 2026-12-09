@@ -3,7 +3,7 @@
 // slot 6 boot ROM of basic.js.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isWoz, readWoz, wozToDsk } from "../woz.js";
+import { isWoz, readWoz, wozToDsk, writeWoz, blankDisk } from "../woz.js";
 import { readDisk } from "../dsk.js";
 import { createDiskII } from "../diskii.js";
 import { createBasic } from "../basic.js";
@@ -469,4 +469,63 @@ test("fast disk: with the motor on, the machine runs ahead of the clock, its own
   const early = await shownWithin(slow, 1000);
   slow.interrupt();
   assert.equal(early, false);                           // at the machine's own pace it takes its 3 s
+});
+
+test("blankDisk is a formatted DOS 3.3 disk: 35 tracks of 16 sectors, a VTOC and an empty catalog, writable", () => {
+  const disk = blankDisk();
+  assert.equal(disk.writeProtected, false);
+  const again = readWoz(writeWoz(disk));
+  const dsk = wozToDsk(again);
+  assert.equal(dsk.sectors, 560);
+  const dos = readDisk(dsk.bytes);
+  assert.equal(dos.volume, 254);
+  assert.deepEqual(dos.files, []);
+  // Track 17 is the VTOC and the catalog: no free sector there, 560 - 16 free elsewhere.
+  const vtoc = dsk.bytes.subarray((17 * 16) * 256, (17 * 16 + 1) * 256);
+  assert.deepEqual([vtoc[1], vtoc[2], vtoc[3], vtoc[6], vtoc[0x27], vtoc[0x34], vtoc[0x35]], [17, 15, 3, 254, 122, 35, 16]);
+  assert.deepEqual([vtoc[0x50], vtoc[0x50 + 1], vtoc[0x50 + 17 * 4], vtoc[0x50 + 17 * 4 + 1]], [0xff, 0xff, 0, 0]);
+});
+
+test("writeWoz writes a WOZ2 with its CRC, and readWoz reads back the same tracks", () => {
+  const bytes = writeWoz(readWoz(buildWoz([new Uint8Array(256).fill(0x5a)])));
+  assert.deepEqual(Array.from(bytes.subarray(0, 8)), [0x57, 0x4f, 0x5a, 0x32, 0xff, 0x0a, 0x0d, 0x0a]);
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; table[n] = c >>> 0; }
+  let c = 0xffffffff;
+  for (let i = 12; i < bytes.length; i++) c = table[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  const stored = new DataView(bytes.buffer).getUint32(8, true);
+  assert.equal(stored, (c ^ 0xffffffff) >>> 0);
+  const before = readWoz(buildWoz([new Uint8Array(256).fill(0x5a)])), after = readWoz(bytes);
+  for (const q of [0, 1]) {
+    assert.equal(after.track(q).length, before.track(q).length);
+    assert.deepEqual(Array.from(after.track(q).bits), Array.from(before.track(q).bits));
+  }
+  assert.equal(after.track(4), null);              // nothing was written under that quarter track
+  assert.equal(after.writeProtected, false);
+  const protectedDisk = readWoz(bytes);
+  protectedDisk.writeProtected = true;
+  assert.equal(readWoz(writeWoz(protectedDisk)).writeProtected, true);
+});
+
+test("the Disk II writes: a byte loaded in write mode goes onto the track, top bit first; a protected disk takes nothing", () => {
+  const run = (writeProtected) => {
+    let now = 0;
+    const drive = createDiskII({ cycles: () => now });
+    const disk = blankDisk();
+    disk.writeProtected = writeProtected;
+    drive.insert(disk);
+    drive.recalibrate();                          // motor on, drive 1, reading, track 0
+    now += 4 * 40;                                // 40 bit cells
+    drive.io(0xc0ed);                             // $C08D: the write-protect switch, the sequencer started over
+    now += 4 * 4;                                 // four bit cells go by before the first byte
+    drive.io(0xc0ef, true, 0xd5);                 // $C08F with Q6 on: $D5 into the latch and the shift register
+    now += 4 * 5;
+    drive.io(0xc0ec);                             // $C08C: Q6 off, the byte goes out from here on
+    now += 4 * 3;                                 // three more cells: five of its eight bits are out
+    drive.io(0xc0ee);                             // $C08E: Q7 off, reading again; the last three go out first
+    return { bits: Array.from(drive.disk.track(0).bits.slice(44, 52)), dirty: drive.dirty };
+  };
+  const before = Array.from(blankDisk().track(0).bits.slice(44, 52));     // a sync byte and the two 0 bits after it
+  assert.deepEqual(run(false), { bits: [1, 1, 0, 1, 0, 1, 0, 1], dirty: true });
+  assert.deepEqual(run(true), { bits: before, dirty: false });
 });

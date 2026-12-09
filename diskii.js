@@ -9,10 +9,15 @@
 // With Q6 and Q7 off, reading an even address gives the data latch: the bits
 // passing the head shift in, one every 4 cycles (4 microseconds), and a
 // nibble is ready once its top bit is set. With Q6 on and Q7 off it gives
-// the write-protect sense in the top bit. Writing to the disk isn't done.
+// the write-protect sense in the top bit. With Q7 on the drive writes: a byte
+// written to $C08D/$C08F ($C0ED/$C0EF here) with Q6 on goes into the latch
+// and out to the disk most significant bit first, a bit every 4 cycles, while
+// Q6 is off (AppleWin's DataLoadWriteWOZ and DataShiftWriteWOZ); a protected
+// disk only turns.
 //
 //   const drive = createDiskII({ cycles: () => cpuCycles });
 //   drive.insert(readWoz(bytes)); drive.io(0xc0ec)   // read the latch
+//   drive.io(0xc0ef); drive.io(0xc0ed, true, 0xd5)  // write mode: load $D5
 
 // After motor off, the card keeps the drive on for about a second
 // (Understanding the Apple IIe, p. 9-13; AppleWin's SPINNING_CYCLES).
@@ -31,6 +36,9 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
   let position = 0;              // the bit under the head on this track
   let last = 0;                  // the cycle the disk was last brought up to
   let zeros = 0;                 // zero bits in a row: after three the drive reads noise
+  let writeReg = 0, writeLeft = 0; // the byte going out to the disk, its top bit first, and its bits still to go
+  let dirty = false;             // a bit has been written to the disk
+  let writeBlocked = false;      // a write was attempted while write-protected
 
   const track = () => (disk && !drive2 ? disk.track(quarter) : null);
 
@@ -56,6 +64,20 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
   // One bit cell passes the head.
   function shift() {
     const t = track();
+    if (q7) {
+      // Writing: the head reads nothing. With Q6 off the byte last loaded
+      // goes out, its top bit first, a bit a cell, then zeros; with Q6 on
+      // (the next byte being loaded) or a protected disk, the disk just turns.
+      if (t) {
+        if (!q6 && !disk.writeProtected) {
+          t.bits[position] = writeLeft ? (writeReg >> 7) & 1 : 0;
+          if (writeLeft) { writeReg = (writeReg << 1) & 0xff; writeLeft--; }
+          dirty = true;
+        }
+        position = (position + 1) % t.length;
+      }
+      return;
+    }
     let bit;
     if (t) {
       bit = t.bits[position];
@@ -82,14 +104,25 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
     let cells = Math.floor((until - last) / 4);
     last += cells * 4;
     const t = track();
-    if (t && cells > t.length * 2) cells = t.length + (cells % t.length);   // spun round unseen
+    if (t && !q7 && cells > t.length * 2) cells = t.length + (cells % t.length);   // spun round unseen
     for (; cells > 0; cells--) shift();
     if (until < now) last = now;            // it has stopped
   }
 
-  function io(a) {
+  // The sequencer's four states, from Q7 and Q6 as the soft switches left
+  // them (AppleWin's SEQUENCER_FUNCTION): reading, shifting a byte out to the
+  // disk, checking the write-protect switch, loading a byte to write.
+  const state = () => (q7 ? 1 : 0) | (q6 ? 2 : 0);
+  const READING = 0, SHIFTING = 1, PROTECT = 2, LOADING = 3;
+
+  // An access, as AppleWin's IORead and IOWrite have it. The disk's time is
+  // used up only where the sequencer does something: a byte going out goes on
+  // for as long as the disk has turned since the last access that used it, so
+  // the access that only switches Q6 off after a load takes none of it.
+  function io(a, write = false, value = 0) {
     const k = a & 0x0f;
-    spin();
+    const before = state();
+    if (before === SHIFTING || k < 8) spin();               // the stepper moves the head: the old track is brought up to now first
     if (k < 8) { magnets = k & 1 ? magnets | (1 << (k >> 1)) : magnets & ~(1 << (k >> 1)); step(); }
     else if (k === 8) { if (motor) offAt = cycles(); motor = false; }
     else if (k === 9) motor = true;
@@ -102,14 +135,27 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
       // UTAIIe 9-21): the next read waits for a nibble off the disk, not the
       // one already there. Stickybear's RWTS does it before a data field.
       q6 = true;
-      if (motor || cycles() < offAt + SPIN_DOWN) { latch = disk?.writeProtected ? 0xff : 0; shifter = 0; hold = 0; }
+      if (motor || cycles() < offAt + SPIN_DOWN) { spin(); latch = disk?.writeProtected ? 0xff : 0; shifter = 0; hold = 0; }
     }
     else if (k === 14) q7 = false;
     else if (k === 15) q7 = true;
+    const now = state();
+    if (before === PROTECT && now !== PROTECT) spin();      // out of the check: the disk has turned on
+    if (write) {
+      // The sequencer's load: the byte into the latch and into the shift
+      // register that sends it to the disk.
+      if (now === LOADING) {
+        spin();
+        latch = value;
+        if (disk && !disk.writeProtected) { writeReg = value; writeLeft = 8; }
+        else if (disk && disk.writeProtected) writeBlocked = true;
+      }
+      return 0;
+    }
     if (k & 1) return 0;
-    if (!q6 && !q7) return latch;
-    if (q6 && !q7) return disk?.writeProtected || !disk ? 0x80 : 0;
-    return 0;
+    if (now !== SHIFTING) spin();                            // the latch takes what the disk brought round
+    if (now === PROTECT) return disk?.writeProtected || !disk ? 0x80 : 0;
+    return latch;                                            // in write mode too: the last byte written
   }
 
   // For the slot's boot ROM, done in JavaScript: the next nibble off the
@@ -124,17 +170,22 @@ export function createDiskII({ cycles, random = Math.random } = {}) {
   }
 
   return {
-    insert(d) { disk = d; },
-    eject() { disk = null; },
+    insert(d) { disk = d; writeLeft = 0; dirty = false; writeBlocked = false; },
+    eject() { disk = null; dirty = false; writeBlocked = false; },
     get disk() { return disk; },
     io, nibble,
     // The boot ROM's start: motor on, drive 1, reading, the head back to track 0.
-    recalibrate() { spin(); motor = true; drive2 = false; q6 = false; q7 = false; magnets = 0; quarter = 0; position = 0; last = cycles(); },
-    reset() { motor = false; offAt = -Infinity; magnets = 0; q6 = q7 = false; },
+    recalibrate() { spin(); motor = true; drive2 = false; q6 = false; q7 = false; magnets = 0; quarter = 0; position = 0; last = cycles(); writeLeft = 0; },
+    reset() { motor = false; offAt = -Infinity; magnets = 0; q6 = q7 = false; writeLeft = 0; },
     get quarter() { return quarter; },
     // Turning: the IN USE light, lit through the second after motor off too.
     get motor() { return motor || cycles() - offAt < SPIN_DOWN; },
     // Switched on ($C0E9), not just still turning.
     get motorOn() { return motor; },
+    // The disk in the drive has been written to since it went in: it is no longer the one that was inserted.
+    get dirty() { return dirty; },
+    clearDirty() { dirty = false; },
+    get writeBlocked() { return writeBlocked; },
+    clearWriteBlocked() { writeBlocked = false; },
   };
 }

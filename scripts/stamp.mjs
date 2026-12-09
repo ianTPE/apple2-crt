@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
 const root = new URL("../", import.meta.url);
-export const MODULES = ["basic", "disk", "dsk", "cpu6502", "woz", "diskii", "status", "sound", "joystick", "monitor-ii", "signal", "graphics", "crt", "modem", "floating-point"];
+export const MODULES = ["basic", "disk", "dsk", "cpu6502", "woz", "diskii", "saves", "status", "sound", "joystick", "monitor-ii", "signal", "graphics", "crt", "modem", "floating-point"];
 export function moduleVersion() {
   const hash = createHash("sha256");
   for (const name of MODULES) hash.update(readFileSync(new URL(`${name}.js`, root)));

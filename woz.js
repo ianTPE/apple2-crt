@@ -5,9 +5,12 @@
 //   const disk = readWoz(bytes);    // throws DiskError when it isn't one
 //   disk.track(quarter)             // { bits: Uint8Array of 0/1, length } or null
 //   wozToDsk(disk)                  // its standard sectors as a .dsk, or a 13-sector .d13 (below)
+//   writeWoz(disk)                  // the disk as a WOZ2 file again, CRC and all
+//   blankDisk()                     // a blank disk, formatted in DOS 3.3's 16 sectors
 //
 // The TMAP chunk says which track's bits are under the head at each quarter
-// track (0 to 159; 0xFF: nothing written there).
+// track (0 to 159; 0xFF: nothing written there). A disk's tracks are its own
+// bits: writing to them changes the disk in memory, and writeWoz writes it out.
 
 export class WozError extends Error {}
 
@@ -57,7 +60,125 @@ export function readWoz(bytes) {
   const map = bytes.subarray(tmap.at, tmap.at + 160);
   return {
     writeProtected,
+    version,
+    info: new Uint8Array(60).map((_, i) => bytes[info.at + i] ?? 0),
     track: (quarter) => (quarter >= 0 && quarter < 160 && map[quarter] !== 0xff ? tracks[map[quarter]] ?? null : null),
+  };
+}
+
+// CRC-32 as the WOZ files carry it: over everything from offset 12 on, in the
+// four bytes at offset 8.
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(bytes, from, to) {
+  let c = 0xffffffff;
+  for (let i = from; i < to; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// A disk as a WOZ2 file: the INFO the disk came with (its write-protect flag
+// and ours as the creator), a TMAP, and each distinct track's bits in 512-byte
+// blocks from block 3 on.
+export function writeWoz(disk, { creator = "apple2-crt" } = {}) {
+  const tracks = [], tmap = new Uint8Array(160).fill(0xff);
+  for (let q = 0; q < 160; q++) {
+    const t = disk.track(q);
+    if (!t) continue;
+    let index = tracks.indexOf(t);
+    if (index < 0) { index = tracks.length; tracks.push(t); }
+    tmap[q] = index;
+  }
+  const blocks = tracks.map((t) => Math.max(1, Math.ceil(t.length / 4096)));
+  const out = new Uint8Array(1536 + blocks.reduce((n, b) => n + b, 0) * 512);
+  const view = new DataView(out.buffer);
+  out.set([0x57, 0x4f, 0x5a, 0x32, 0xff, 0x0a, 0x0d, 0x0a]);
+  const chunk = (at, id, size) => { for (let k = 0; k < 4; k++) out[at + k] = id.charCodeAt(k); view.setUint32(at + 4, size, true); return at + 8; };
+  const info = chunk(12, "INFO", 60);
+  const from = disk.info ?? new Uint8Array(60);
+  out.set(from.subarray(0, 60), info);
+  out[info] = 2; out[info + 1] = 1; out[info + 2] = disk.writeProtected ? 1 : 0; out[info + 3] = 1; out[info + 4] = 1;
+  out.fill(0x20, info + 5, info + 37);
+  for (let k = 0; k < 32 && k < creator.length; k++) out[info + 5 + k] = creator.charCodeAt(k) & 0x7f;
+  out[info + 37] = 1;                                   // one side
+  if (disk.version !== 2) {                             // a WOZ1's INFO stops before these
+    out[info + 38] = 0; out[info + 39] = 32;            // boot sector format unknown, 4 us a bit cell
+    view.setUint16(info + 40, 0x3f, true); view.setUint16(info + 42, 0x30, true);
+  }
+  view.setUint16(info + 44, Math.max(0, ...blocks), true);
+  const tmapAt = chunk(info + 60, "TMAP", 160);
+  out.set(tmap, tmapAt);
+  const trks = chunk(tmapAt + 160, "TRKS", out.length - 256);
+  let block = 3;
+  tracks.forEach((t, k) => {
+    view.setUint16(trks + k * 8, block, true); view.setUint16(trks + k * 8 + 2, blocks[k], true);
+    view.setUint32(trks + k * 8 + 4, t.length, true);
+    const at = block * 512;
+    for (let i = 0; i < t.length; i++) if (t.bits[i]) out[at + (i >> 3)] |= 0x80 >> (i & 7);
+    block += blocks[k];
+  });
+  view.setUint32(8, crc32(out, 12, out.length), true);
+  return out;
+}
+
+// A blank 5.25" disk as DOS 3.3's INIT left one: 35 tracks of 16 sectors, the
+// VTOC and an empty catalog on track 17, every other sector zeros. Not write
+// protected. Its tracks sit under quarter tracks 4t, 4t + 1 and 4t + 2.
+export function blankDisk({ volume = 254 } = {}) {
+  const sectors = new Uint8Array(35 * 16 * 256);
+  const at = (t, s) => (t * 16 + s) * 256;
+  const vtoc = sectors.subarray(at(17, 0), at(17, 0) + 256);
+  vtoc[1] = 17; vtoc[2] = 15; vtoc[3] = 3; vtoc[6] = volume;   // the catalog starts at 17,15; DOS 3.3; the volume
+  vtoc[0x27] = 122; vtoc[0x34] = 35; vtoc[0x35] = 16;          // 122 sectors a track at most, 35 tracks, 16 sectors
+  for (let t = 0; t < 35; t++) { vtoc[0x50 + t * 4] = 0xff; vtoc[0x50 + t * 4 + 1] = 0xff; }   // free: bit set
+  vtoc[0x50 + 17 * 4] = 0; vtoc[0x50 + 17 * 4 + 1] = 0;        // track 17 is all VTOC and catalog
+  for (let s = 15; s >= 1; s--) {                              // the catalog: sectors 15 down to 1, each linking to the next
+    const cat = sectors.subarray(at(17, s), at(17, s) + 256);
+    cat[1] = s > 1 ? 17 : 0; cat[2] = s > 1 ? s - 1 : 0;
+  }
+  const NIBBLE = new Uint8Array(64);
+  for (let v = 0x96; v < 0x100; v++) if (SIX_AND_TWO[v] >= 0) NIBBLE[SIX_AND_TWO[v]] = v;
+  const fourAndFour = (v) => [(v >> 1) | 0xaa, v | 0xaa];
+  const swap = (v) => ((v & 1) << 1) | ((v >> 1) & 1);
+  const tracks = [];
+  for (let t = 0; t < 35; t++) {
+    const bits = [];
+    const nibble = (n) => { for (let b = 7; b >= 0; b--) bits.push((n >> b) & 1); };
+    const sync = (n) => { for (let k = 0; k < n; k++) { nibble(0xff); bits.push(0, 0); } };   // a sync byte: FF and two 0 bits
+    for (let p = 0; p < 16; p++) {
+      const data = sectors.subarray(at(t, DOS_LOGICAL[p]), at(t, DOS_LOGICAL[p]) + 256);
+      sync(12);
+      nibble(0xd5); nibble(0xaa); nibble(0x96);
+      for (const v of [volume, t, p, volume ^ t ^ p]) for (const n of fourAndFour(v)) nibble(n);
+      nibble(0xde); nibble(0xaa); nibble(0xeb);
+      sync(6);
+      nibble(0xd5); nibble(0xaa); nibble(0xad);
+      let last = 0;
+      const field = (v) => { nibble(NIBBLE[v ^ last]); last = v; };
+      for (let n = 0; n < 86; n++) field(swap(data[n]) | (swap(data[n + 86]) << 2) | (n + 172 < 256 ? swap(data[n + 172]) << 4 : 0));
+      for (let i = 0; i < 256; i++) field(data[i] >> 2);
+      nibble(NIBBLE[last]);
+      nibble(0xde); nibble(0xaa); nibble(0xeb);
+    }
+    sync(40);
+    tracks.push({ bits: Uint8Array.from(bits), length: bits.length });
+  }
+  const map = new Uint8Array(160).fill(0xff);
+  for (let t = 0; t < 35; t++) for (let q = 0; q < 3; q++) map[t * 4 + q] = t;
+  const info = new Uint8Array(60);
+  info.set([2, 1, 0, 1, 1], 0); info.fill(0x20, 5, 37);
+  info.set([1, 1, 32, 0x3f, 0, 0x30, 0], 37);            // one side, 16-sector boot, 4 us a bit cell, any II, 48K
+  return {
+    writeProtected: false,
+    version: 2,
+    info,
+    track: (quarter) => (quarter >= 0 && quarter < 160 && map[quarter] !== 0xff ? tracks[map[quarter]] : null),
   };
 }
 

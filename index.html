@@ -107,7 +107,23 @@
     #eject { position: fixed; top: 226px; right: 12px; width: 132px; padding: 3px 8px; cursor: pointer;
       background: #343b34; color: #eae5d5; border: 1px solid #97937e; border-radius: 4px;
       font: 600 11px system-ui, sans-serif; box-shadow: 0 2px 5px #17201b40; }
-    #eject[hidden] { display: none; }
+    #eject[hidden], #disk-blank[hidden], #disk-save[hidden] { display: none; }
+    #disk-blank, #disk-save { position: fixed; right: 12px; width: 132px; padding: 3px 8px; cursor: pointer;
+      background: #343b34; color: #eae5d5; border: 1px solid #97937e; border-radius: 4px;
+      font: 600 11px system-ui, sans-serif; box-shadow: 0 2px 5px #17201b40; }
+    #disk-blank { top: 286px; }
+    #disk-save { top: 316px; }
+    #disk-blank.active { background: #41ff5f; color: #10241a; }
+    #save-choice { width: min(440px, calc(100vw - 32px)); box-sizing: border-box;
+      padding: 16px 20px; border: 1px solid #97937e; border-radius: 10px; background: #f4f1e8; color: #1c2620;
+      font: 16px/1.5 system-ui, sans-serif; box-shadow: 0 8px 24px #0004; }
+    #save-choice::backdrop { background: #0003; }
+    #save-choice h2 { margin: 0 0 8px; font-size: 20px; }
+    #save-choice p { margin: 0 0 14px; }
+    #save-choice .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    #save-choice button { padding: 7px 14px; font: 600 14px system-ui, sans-serif; cursor: pointer;
+      background: #343b34; color: #eae5d5; border: 1px solid #97937e; border-radius: 5px; }
+    #save-choice #save-use-saved { background: #1e6e36; border-color: #1e6e36; color: #fff; }
     /* The keyboard's CONTROL key, for a booted disk: browsers keep Ctrl-K,
        Ctrl-J and the like for themselves. Click it, then a letter. */
     #ctrl { position: fixed; top: 256px; right: 12px; width: 132px; padding: 3px 8px; cursor: pointer;
@@ -136,6 +152,12 @@
       max-width: min(640px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 10px;
       background: #16263a; color: #fff; font: 14px/1.45 system-ui, sans-serif; box-shadow: 0 8px 24px #0004;
     }
+    #save-toast {
+      position: fixed; z-index: 9; left: 50%; top: 12px; transform: translateX(-50%);
+      padding: 8px 14px; border-radius: 8px; background: #1e3a28ee; color: #e8f5ec;
+      font: 600 13px/1.4 system-ui, sans-serif; box-shadow: 0 4px 14px #0003; pointer-events: none;
+    }
+    #save-toast[hidden] { display: none; }
     #notice a { color: #8fe3d6; }
     #log {
       position: fixed; left: 12px; bottom: 12px; max-width: min(560px, calc(100vw - 24px));
@@ -155,17 +177,19 @@
        bottom, where the centred monitor leaves room; on a short landscape window
        they stay at the side, narrower. The status panel shows only a problem. */
     @media (max-aspect-ratio: 1/1) {
-      #drive, #eject, #ctrl { top: auto; }
+      #drive, #eject, #ctrl, #disk-blank, #disk-save { top: auto; }
       #drive { bottom: 12px; right: 156px; }
       #eject { bottom: 47px; }
       #eject:has(+ #ctrl[hidden]) { bottom: 12px; }
       #ctrl { bottom: 12px; }
+      #disk-blank { bottom: 82px; }
+      #disk-save { bottom: 117px; }
       #modem { top: auto; bottom: 90px; right: 156px; }   /* on the Disk II */
     }
     @media (min-aspect-ratio: 1/1) and (max-height: 500px) {
-      #drive, #eject, #ctrl, #modem { width: 96px; }
+      #drive, #eject, #ctrl, #disk-blank, #disk-save, #modem { width: 96px; }
       #modem { top: 270px; font-size: 7px; }
-      #eject, #ctrl { padding-inline: 2px; white-space: nowrap; }
+      #eject, #ctrl, #disk-blank, #disk-save { padding-inline: 2px; white-space: nowrap; }
     }
     @media (max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 500px) {
       #log:not(.problem) { display: none; }
@@ -226,21 +250,22 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=6ed0072664",
-      "./cpu6502.js": "./cpu6502.js?v=6ed0072664",
-      "./disk.js": "./disk.js?v=6ed0072664",
-      "./dsk.js": "./dsk.js?v=6ed0072664",
-      "./woz.js": "./woz.js?v=6ed0072664",
-      "./diskii.js": "./diskii.js?v=6ed0072664",
-      "./status.js": "./status.js?v=6ed0072664",
-      "./sound.js": "./sound.js?v=6ed0072664",
-      "./joystick.js": "./joystick.js?v=6ed0072664",
-      "./monitor-ii.js": "./monitor-ii.js?v=6ed0072664",
-      "./signal.js": "./signal.js?v=6ed0072664",
-      "./graphics.js": "./graphics.js?v=6ed0072664",
-      "./crt.js": "./crt.js?v=6ed0072664",
-      "./modem.js": "./modem.js?v=6ed0072664",
-      "./floating-point.js": "./floating-point.js?v=6ed0072664",
+      "./basic.js": "./basic.js?v=98ca54b319",
+      "./cpu6502.js": "./cpu6502.js?v=98ca54b319",
+      "./disk.js": "./disk.js?v=98ca54b319",
+      "./dsk.js": "./dsk.js?v=98ca54b319",
+      "./woz.js": "./woz.js?v=98ca54b319",
+      "./diskii.js": "./diskii.js?v=98ca54b319",
+      "./saves.js": "./saves.js?v=98ca54b319",
+      "./status.js": "./status.js?v=98ca54b319",
+      "./sound.js": "./sound.js?v=98ca54b319",
+      "./joystick.js": "./joystick.js?v=98ca54b319",
+      "./monitor-ii.js": "./monitor-ii.js?v=98ca54b319",
+      "./signal.js": "./signal.js?v=98ca54b319",
+      "./graphics.js": "./graphics.js?v=98ca54b319",
+      "./crt.js": "./crt.js?v=98ca54b319",
+      "./modem.js": "./modem.js?v=98ca54b319",
+      "./floating-point.js": "./floating-point.js?v=98ca54b319",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -264,6 +289,17 @@
   </button>
   <button type="button" id="eject" hidden title="Take the disk out: RESET then boots the System Master again">⏏ EJECT</button>
   <button type="button" id="ctrl" hidden aria-pressed="false" title="CONTROL, for the disk's program: click, then press a letter (Ctrl-K in Lode Runner, which the browser keeps for itself)">CTRL + next key</button>
+  <button type="button" id="disk-blank" hidden title="Swap in a blank save disk (click again to put the game disk back)">SAVE DISK</button>
+  <button type="button" id="disk-save" hidden title="Download the disk in the drive as a .woz file to back up your saved game">DOWNLOAD .WOZ</button>
+  <div id="save-toast" role="status" hidden></div>
+  <div id="save-choice" popover="manual" aria-labelledby="save-choice-title">
+    <h2 id="save-choice-title">Saved progress found</h2>
+    <p id="save-choice-text"></p>
+    <div class="row">
+      <button type="button" id="save-use-saved">Continue saved game</button>
+      <button type="button" id="save-use-orig">Start fresh</button>
+    </div>
+  </div>
   <div id="modem" hidden role="img" aria-label="Modem lights"
     title="The 1200 baud modem on the serial card in slot 2. HS: 1200 baud. AA: answers calls (off). CD: carrier, the call is through. OH: off hook, on the line. RD / SD: receiving / sending. TR: the computer is ready. MR: power.">
     <div class="lamps"><span class="lamp" data-lamp="HS">HS</span><span class="lamp" data-lamp="AA">AA</span><span class="lamp" data-lamp="CD">CD</span><span class="lamp" data-lamp="OH">OH</span><span class="lamp" data-lamp="RD">RD</span><span class="lamp" data-lamp="SD">SD</span><span class="lamp" data-lamp="TR">TR</span><span class="lamp" data-lamp="MR">MR</span></div>
@@ -295,7 +331,7 @@
         <li><a href="https://archive.org/download/wozaday_Cranston_Manor/00playable.woz">Cranston Manor</a> <small>pictures; type: NORTH</small></li>
         <li><a href="https://archive.org/download/wozaday_Transylvania_1982/00playable.woz">Transylvania</a> <small>pictures; N, then your name</small></li>
       </ul>
-      <p class="note">Type what to do in plain English. Saving a game doesn't work yet.</p>
+      <p class="note">Type what to do in plain English. Click SAVE DISK when a game asks for a save disk.</p>
       <h3>Games</h3><ul>
         <li><a href="https://archive.org/download/wozaday_Pac_Man/00playable.woz">Pac-Man</a> <small>1, N, Space, 1, Return to start; A up, Z down, ← →</small></li>
         <li><a href="https://archive.org/download/online-mystery-house-a2-ph/software/Mystery%20House%20-%20Disk%201%2C%20Side%20A.woz">Mystery House</a> <small>a picture adventure: type GO NORTH, GET KEY</small></li>
@@ -364,6 +400,7 @@
 
   <script type="module">
     import { createBasic } from "./basic.js";
+    import { diskKey, BLANK_SAVE_KEY, createSaveStore } from "./saves.js";
     import { notify } from "./status.js";
     import { createMonitorII } from "./monitor-ii.js";
     import { createCrt } from "./crt.js";
@@ -507,9 +544,15 @@
       try { printerLight(); } catch {}     // (not while basic is still being made)
       if (booting) return;
       if (basic.booted) drive.classList.toggle("busy", basic.motor);   // IN USE while its motor runs
+      if (basic.diskDirty && !basic.motor) persistCurrentDisk();
+      if (basic.diskWriteBlocked) {
+        basic.clearDiskWriteBlocked();
+        showToast("This disk is write-protected — click SAVE DISK to use a save disk.", 5000);
+      }
       const wantsCtrl = basic.booted || basic.serial || basic.monitor;   // a booted disk, the serial card (Ctrl-A), the Monitor (Ctrl-E)
       if (ctrlKey.hidden === wantsCtrl) { ctrlKey.hidden = !wantsCtrl; ctrlKey.setAttribute("aria-pressed", "false"); }
       const { text, rows, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
+      checkAutoSwap(`${text || ""}\n${belowText || ""}`);
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
       // A <pre> doesn't show an empty last row; one more newline keeps it
       // (and a single blank row, whose text is "", needs one too).
@@ -705,18 +748,86 @@
     const drive = document.getElementById("drive");
     const driveName = drive.querySelector(".name");
     const diskFile = document.getElementById("disk-file");
+    const blankButton = document.getElementById("disk-blank");
+    const saveDownloadButton = document.getElementById("disk-save");
+    const saveChoice = document.getElementById("save-choice");
+    const saveToast = document.getElementById("save-toast");
+    let saveToastTimer = 0;
+    function showToast(text, ms = 3500) {
+      saveToast.textContent = text;
+      saveToast.hidden = false;
+      clearTimeout(saveToastTimer);
+      saveToastTimer = setTimeout(() => { saveToast.hidden = true; }, ms);
+    }
+    const saveChoiceText = document.getElementById("save-choice-text");
+    const saveUseSaved = document.getElementById("save-use-saved");
+    const saveUseOrig = document.getElementById("save-use-orig");
+    const saveStore = createSaveStore();
     let pendingDisk = null;
+    let currentDiskKey = null, currentDiskName = "", isBlankInDrive = false, storyBackup = null;
+    let persisting = false, autoSwapping = false, lastAutoPrompt = "";
+
+    async function persistCurrentDisk() {
+      if (persisting || !currentDiskKey || !basic.diskDirty) return;
+      const image = basic.diskImage();
+      if (!image) return;
+      persisting = true;
+      basic.clearDiskDirty();
+      try {
+        await saveStore.put(currentDiskKey, { name: currentDiskName, bytes: image });
+        showToast(`Saved ${currentDiskName || "disk"} in this browser.`);
+      } finally { persisting = false; }
+    }
+    function askSavedChoice(name) {
+      return new Promise((resolve) => {
+        saveChoiceText.textContent = `You have saved progress for ${name} in this browser. Would you like to continue where you left off, or start fresh?`;
+        const finish = (useSaved) => {
+          saveUseSaved.removeEventListener("click", onSaved);
+          saveUseOrig.removeEventListener("click", onOrig);
+          try { saveChoice.hidePopover(); } catch {}
+          resolve(useSaved);
+        };
+        const onSaved = () => finish(true);
+        const onOrig = () => finish(false);
+        saveUseSaved.addEventListener("click", onSaved);
+        saveUseOrig.addEventListener("click", onOrig);
+        try { saveChoice.showPopover(); } catch { resolve(true); }
+      });
+    }
+    function syncSaveButtons(isWozDisk) {
+      blankButton.hidden = !diskInDrive || !isWozDisk;
+      saveDownloadButton.hidden = !diskInDrive || !isWozDisk;
+      blankButton.textContent = isBlankInDrive ? "STORY DISK" : "SAVE DISK";
+      blankButton.classList.toggle("active", isBlankInDrive);
+    }
     async function insertDisk(file) {
       if (booting) { pendingDisk = file; return; }
+      await persistCurrentDisk();
       drive.classList.add("busy");
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const origBytes = new Uint8Array(await file.arrayBuffer());
+      const key = diskKey(file.name, origBytes);
+      let bytes = origBytes;
+      const saved = await saveStore.get(key);
+      if (saved) {
+        const useSaved = await askSavedChoice(file.name);
+        if (useSaved) bytes = saved.bytes;
+        else await saveStore.remove(key);
+      }
       const disk = basic.insertDisk(bytes, file.name);
-      if (disk) lastDisk = { name: file.name, bytes };
+      if (disk) {
+        lastDisk = { name: file.name, bytes };
+        currentDiskKey = disk.woz ? key : null;
+        currentDiskName = file.name;
+        isBlankInDrive = false;
+        lastAutoPrompt = "";
+        storyBackup = disk.woz ? { name: file.name, bytes, key } : null;
+      }
       if (lostGpu) { reloadKeepingDisk(); return; }   // chosen while the GPU was being taken: take it along
       if (disk) {
         driveName.textContent = file.name.toUpperCase();
         diskInDrive = true;
         eject.hidden = false;
+        syncSaveButtons(Boolean(disk.woz));
       }
       // DOS can't read a WOZ disk's own format: RESET boots it.
       if (disk && !disk.woz && basic.mode === "ready" && !basic.monitor) basic.submit("CATALOG");
@@ -724,6 +835,86 @@
       setTimeout(() => drive.classList.remove("busy"), 700);
       if (!form.inert) input.focus({ preventScroll: true });
     }
+    async function swapToSaveDisk(auto = false) {
+      if (booting || autoSwapping || !storyBackup) return;
+      autoSwapping = true;
+      try {
+        await persistCurrentDisk();
+        const savedBlank = await saveStore.get(BLANK_SAVE_KEY);
+        if (savedBlank) basic.insertDisk(savedBlank.bytes, "save-disk.woz", { writeProtected: false });
+        else basic.insertBlankDisk();
+        currentDiskKey = BLANK_SAVE_KEY;
+        currentDiskName = "save-disk.woz";
+        isBlankInDrive = true;
+        driveName.textContent = "SAVE DISK";
+        syncSaveButtons(true);
+        if (auto) showToast("SAVE DISK inserted automatically — press Enter to continue.", 4500);
+      } finally { autoSwapping = false; }
+      refresh();
+      if (!form.inert) input.focus({ preventScroll: true });
+    }
+    async function swapToStoryDisk(auto = false) {
+      if (booting || autoSwapping || !storyBackup) return;
+      autoSwapping = true;
+      try {
+        await persistCurrentDisk();
+        basic.insertDisk(storyBackup.bytes, storyBackup.name);
+        currentDiskKey = storyBackup.key;
+        currentDiskName = storyBackup.name;
+        isBlankInDrive = false;
+        driveName.textContent = storyBackup.name.toUpperCase();
+        syncSaveButtons(true);
+        if (auto) showToast("Game disk put back automatically — press Enter to continue.", 4500);
+      } finally { autoSwapping = false; }
+      refresh();
+      if (!form.inert) input.focus({ preventScroll: true });
+    }
+    function lastMatchIndex(str, re) {
+      let idx = -1;
+      for (const m of str.matchAll(re)) idx = m.index;
+      return idx;
+    }
+    function checkAutoSwap(screenText) {
+      if (!diskInDrive || !basic.booted || !storyBackup || autoSwapping) return;
+      if (basic.mode !== "get" && basic.mode !== "input") return;
+      const saveIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+)?SAVE\s+DISK/gi);
+      const storyIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+)?(?:STORY|GAME|PROGRAM)\s+DISK/gi);
+      if (saveIdx > storyIdx) {
+        if (!isBlankInDrive && lastAutoPrompt !== "save") {
+          lastAutoPrompt = "save";
+          swapToSaveDisk(true);
+        }
+      } else if (storyIdx > saveIdx) {
+        if (isBlankInDrive && lastAutoPrompt !== "story") {
+          lastAutoPrompt = "story";
+          swapToStoryDisk(true);
+        }
+      } else {
+        lastAutoPrompt = "";
+      }
+    }
+    blankButton.addEventListener("click", async () => {
+      if (booting) return;
+      if (isBlankInDrive && storyBackup) { lastAutoPrompt = "story"; await swapToStoryDisk(false); }
+      else { lastAutoPrompt = "save"; await swapToSaveDisk(false); }
+    });
+    saveDownloadButton.addEventListener("click", async () => {
+      if (booting) return;
+      await persistCurrentDisk();
+      const image = basic.diskImage();
+      if (!image) return;
+      const base = (currentDiskName || "disk").replace(/\.woz$/i, "");
+      const filename = isBlankInDrive ? "save-disk.woz" : (base.endsWith("-saved") ? `${base}.woz` : `${base}-saved.woz`);
+      const url = URL.createObjectURL(new Blob([image], { type: "application/octet-stream" }));
+      const a = Object.assign(document.createElement("a"), { href: url, download: filename });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Downloaded ${filename}.`);
+    });
+    window.addEventListener("pagehide", () => { persistCurrentDisk(); });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") persistCurrentDisk(); });
     drive.addEventListener("click", () => diskFile.click());
     // While a disk's program or a BASIC program runs, the pointer goes after
     // two seconds still, so it doesn't sit on the game; a move brings it back.
@@ -770,11 +961,17 @@
       paperButton.hidden = true;
     });
     const eject = document.getElementById("eject");
-    eject.addEventListener("click", () => {
+    eject.addEventListener("click", async () => {
+      await persistCurrentDisk();
       basic.eject();
       lastDisk = null;
+      currentDiskKey = null;
+      currentDiskName = "";
+      isBlankInDrive = false;
+      storyBackup = null;
       diskInDrive = false;
       eject.hidden = true;
+      syncSaveButtons(false);
       driveName.textContent = "SYSTEM MASTER";
       if (!form.inert) input.focus({ preventScroll: true });
     });

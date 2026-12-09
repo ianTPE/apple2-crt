@@ -17,7 +17,7 @@
 import { DISK } from "./disk.js";
 import { APPLESOFT_TOKENS, readDisk, detokenizeApplesoft, detokenizeInteger } from "./dsk.js";
 import { createCpu, disassemble, opcode } from "./cpu6502.js";
-import { isWoz, readWoz, wozToDsk } from "./woz.js";
+import { isWoz, readWoz, wozToDsk, writeWoz, blankDisk } from "./woz.js";
 import { createDiskII } from "./diskii.js";
 import { floatingPoint, facBytes, packFloat } from "./floating-point.js";
 
@@ -3218,7 +3218,7 @@ export function createBasic({
     lc.armed = (a & 1) === 1 && !write;
   }
   // Reading or writing a soft switch does the same; undefined if a isn't one.
-  function io(a, write = false) {
+  function io(a, write = false, value = 0) {
     // -16384 keyboard: reads anywhere in $C000-$C00F give it, as on the IIe
     // (writes there are its memory switches). Frogger reads it at $C006.
     if (a >= 0xc000 && a <= 0xc00f && !write) return kbd;
@@ -3248,7 +3248,7 @@ export function createBasic({
       const value = Math.max(0, Math.min(PADDLE_FULL, Math.round(paddles().paddle[a - 0xc064] ?? 0)));
       return (vtime - paddleStart) * CYCLES_PER_MS < value * 11 ? 128 : 0;
     }
-    if (a >= 0xc0e0 && a <= 0xc0ef) return drive.io(a);                   // the Disk II in slot 6
+    if (a >= 0xc0e0 && a <= 0xc0ef) return drive.io(a, write, value);     // the Disk II in slot 6
     if (a >= 0xc080 && a <= 0xc08f) { languageCard(a, write); return 0; }  // the IIe's language card
     if (a === 0xc011) return (lc.bank2 ? 0x80 : 0) | (kbd & 0x7f);         // RDLCBNK2, and the key below
     if (a === 0xc012) return (lc.read ? 0x80 : 0) | (kbd & 0x7f);          // RDLCRAM
@@ -3270,7 +3270,7 @@ export function createBasic({
     return ram[a];
   }
   function writeMemory(a, v) {
-    if (io(a, true) !== undefined) return;
+    if (io(a, true, v) !== undefined) return;
     const booted = diskOwnsRam();
     if (a === 36 && !booted) { screenOp(() => { cx = Math.min(v, WIDTH - 1); }); return; }
     if (a === 37 && !booted) { screenOp(() => { cy = Math.min(v, ROWS - 1); }); return; }
@@ -4166,11 +4166,18 @@ export function createBasic({
   loadFile("HELLO");
   // Put a disk image in the drive. Throws DiskError when it isn't a DOS 3.3 disk.
   // One that can't be read leaves the drive as it was and says I/O ERROR, as DOS did.
-  function insertDisk(bytes, fileName = "") {
+  // writeProtected: defaults to the WOZ image's own flag, so write-protected
+  // story disks (like Zork I) cannot be overwritten if the player forgets to
+  // swap in a save disk; pass true or false to override.
+  function insertDisk(bytes, fileName = "", { writeProtected } = {}) {
     if (isWoz(bytes)) {
       // The bits of a disk, copy protection and all: only its own code reads
       // it, booted from the drive; DOS's commands don't see it.
-      try { drive.insert(readWoz(bytes)); } catch { return null; }
+      try {
+        const disk = readWoz(bytes);
+        if (writeProtected !== undefined) disk.writeProtected = writeProtected;
+        drive.insert(disk);
+      } catch { return null; }
       inserted = null; openFiles = new Map(); reading = null;
       return { volume: null, files: 0, woz: true };
     }
@@ -4184,15 +4191,28 @@ export function createBasic({
       return null;
     }
   }
+  // The disk in the drive as a WOZ2 file, its writes included; null when the drive is empty.
+  function diskImage() { return drive.disk ? writeWoz(drive.disk) : null; }
+  // A blank, formatted disk, for a game that asks for a save disk.
+  function insertBlankDisk() {
+    drive.insert(blankDisk());
+    inserted = null; openFiles = new Map(); reading = null;
+    return { volume: null, files: 0, woz: true, blank: true };
+  }
   return { submit, key, press, interrupt, commandChar, type, receive, carrierLost,
     get serial() { return ssc.in || mode === "terminal"; },
     // The card's DTR (on while IN#2, PR#2 or Terminal Mode use it) and speed.
     get printing() { return printerOn; },
-    get card() { return { ready: ssc.in || ssc.out || mode === "terminal", baud: ssc.baud }; }, reset, bootHello, bootDisk, eject, screen, insertDisk, get mode() { return mode; },
+    get card() { return { ready: ssc.in || ssc.out || mode === "terminal", baud: ssc.baud }; }, reset, bootHello, bootDisk, eject, screen, insertDisk, insertBlankDisk, diskImage, get mode() { return mode; },
     // A WOZ disk's own code is running (it has the keyboard to itself), and
     // whether the drive's motor is on (the IN USE light).
     get booted() { return machine?.from === "boot" || Boolean(machine?.disk); }, get motor() { return drive.motor; },
     // Fast disk (above): on or off, and whether it is running ahead now.
     get fastDisk() { return fastDisk; }, set fastDisk(on) { fastDisk = Boolean(on); },
-    get monitor() { return monitor; }, get dialect() { return dialect; } };
+    get monitor() { return monitor; }, get dialect() { return dialect; },
+    // The disk in the drive has been written to: it is no longer the one that went in.
+    get diskDirty() { return drive.dirty; },
+    clearDiskDirty() { drive.clearDirty(); },
+    get diskWriteBlocked() { return drive.writeBlocked; },
+    clearDiskWriteBlocked() { drive.clearWriteBlocked(); } };
 }
