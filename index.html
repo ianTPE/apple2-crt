@@ -949,16 +949,15 @@
     window.addEventListener("pagehide", () => { persistCurrentDisk(); });
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") persistCurrentDisk(); });
     drive.addEventListener("click", () => diskFile.click());
-    // While a disk's program or a BASIC program runs, the pointer goes after
-    // two seconds still, so it doesn't sit on the game; a move brings it back.
-    let pointerTimer = 0;
-    function pointerAwake() {
+    // The pointer goes after two seconds still on the screen, so it doesn't
+    // sit in front of the text or the game; a move brings it back. Over a
+    // button or a panel (DISKS, the drive, the paper) it stays, to click.
+    let pointerTimer = 0, pointerOnScreen = true;
+    function pointerAwake(event) {
+      if (event?.target instanceof Node) pointerOnScreen = event.target === document.documentElement || event.target === document.body || canvas.contains(event.target);
       document.body.classList.remove("pointer-idle");
       clearTimeout(pointerTimer);
-      pointerTimer = setTimeout(() => {
-        if (basic.booted || basic.mode === "running") document.body.classList.add("pointer-idle");
-        else pointerAwake();
-      }, 2000);
+      if (pointerOnScreen) pointerTimer = setTimeout(() => document.body.classList.add("pointer-idle"), 2000);
     }
     for (const type of ["pointermove", "pointerdown"]) window.addEventListener(type, pointerAwake, { passive: true });
     pointerAwake();
