@@ -113,6 +113,9 @@
       font: 600 11px system-ui, sans-serif; box-shadow: 0 2px 5px #17201b40; }
     #disk-blank { top: 286px; }
     #disk-save { top: 316px; }
+    /* Below the modem, once it shows: it sits at 290px in the same column. */
+    body:has(#modem:not([hidden])) #disk-blank { top: 352px; }
+    body:has(#modem:not([hidden])) #disk-save { top: 382px; }
     #disk-blank.active { background: #41ff5f; color: #10241a; }
     #save-choice { width: min(440px, calc(100vw - 32px)); box-sizing: border-box;
       padding: 16px 20px; border: 1px solid #97937e; border-radius: 10px; background: #f4f1e8; color: #1c2620;
@@ -184,6 +187,7 @@
       #ctrl { bottom: 12px; }
       #disk-blank { bottom: 82px; }
       #disk-save { bottom: 117px; }
+      body:has(#modem:not([hidden])) :is(#disk-blank, #disk-save) { top: auto; }   /* the modem is on the drive here */
       #modem { top: auto; bottom: 90px; right: 156px; }   /* on the Disk II */
     }
     @media (min-aspect-ratio: 1/1) and (max-height: 500px) {
@@ -250,22 +254,22 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=27ce264ef1",
-      "./cpu6502.js": "./cpu6502.js?v=27ce264ef1",
-      "./disk.js": "./disk.js?v=27ce264ef1",
-      "./dsk.js": "./dsk.js?v=27ce264ef1",
-      "./woz.js": "./woz.js?v=27ce264ef1",
-      "./diskii.js": "./diskii.js?v=27ce264ef1",
-      "./saves.js": "./saves.js?v=27ce264ef1",
-      "./status.js": "./status.js?v=27ce264ef1",
-      "./sound.js": "./sound.js?v=27ce264ef1",
-      "./joystick.js": "./joystick.js?v=27ce264ef1",
-      "./monitor-ii.js": "./monitor-ii.js?v=27ce264ef1",
-      "./signal.js": "./signal.js?v=27ce264ef1",
-      "./graphics.js": "./graphics.js?v=27ce264ef1",
-      "./crt.js": "./crt.js?v=27ce264ef1",
-      "./modem.js": "./modem.js?v=27ce264ef1",
-      "./floating-point.js": "./floating-point.js?v=27ce264ef1",
+      "./basic.js": "./basic.js?v=b96186c34a",
+      "./cpu6502.js": "./cpu6502.js?v=b96186c34a",
+      "./disk.js": "./disk.js?v=b96186c34a",
+      "./dsk.js": "./dsk.js?v=b96186c34a",
+      "./woz.js": "./woz.js?v=b96186c34a",
+      "./diskii.js": "./diskii.js?v=b96186c34a",
+      "./saves.js": "./saves.js?v=b96186c34a",
+      "./status.js": "./status.js?v=b96186c34a",
+      "./sound.js": "./sound.js?v=b96186c34a",
+      "./joystick.js": "./joystick.js?v=b96186c34a",
+      "./monitor-ii.js": "./monitor-ii.js?v=b96186c34a",
+      "./signal.js": "./signal.js?v=b96186c34a",
+      "./graphics.js": "./graphics.js?v=b96186c34a",
+      "./crt.js": "./crt.js?v=b96186c34a",
+      "./modem.js": "./modem.js?v=b96186c34a",
+      "./floating-point.js": "./floating-point.js?v=b96186c34a",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -551,8 +555,8 @@
       }
       const wantsCtrl = basic.booted || basic.serial || basic.monitor;   // a booted disk, the serial card (Ctrl-A), the Monitor (Ctrl-E)
       if (ctrlKey.hidden === wantsCtrl) { ctrlKey.hidden = !wantsCtrl; ctrlKey.setAttribute("aria-pressed", "false"); }
-      const { text, rows, html, prompt: shown, promptHtml, below: belowText, belowHtml, graphics } = basic.screen();
-      checkAutoSwap(`${text || ""}\n${belowText || ""}`);
+      const { text, rows, html, prompt: shown, promptHtml, row, below: belowText, belowHtml, graphics } = basic.screen();
+      checkAutoSwap(`${text || ""}\n${row || ""}\n${belowText || ""}`);   // the cursor's whole row too: a prompt waits on it
       showGraphics(graphics, belowHtml ? belowText.split("\n").length : 0);
       // A <pre> doesn't show an empty last row; one more newline keeps it
       // (and a single blank row, whose text is "", needs one too).
@@ -687,7 +691,7 @@
 
     form.addEventListener("submit", event => {
       event.preventDefault();
-      if (booting || ["running", "get", "terminal"].includes(basic.mode)) return;
+      if (booting || autoSwapping || ["running", "get", "terminal"].includes(basic.mode)) return;
       const line = input.value;
       // Commands go in the history; answers to a game's questions don't.
       if (basic.mode === "ready" && line.trim()) history.push(line.trim());
@@ -862,10 +866,11 @@
       autoSwapping = true;
       try {
         await persistCurrentDisk();
-        const savedBlank = await saveStore.get(BLANK_SAVE_KEY);
+        const saveKey = `${BLANK_SAVE_KEY}:${storyBackup.key}`;   // each game its own save disk
+        const savedBlank = await saveStore.get(saveKey);
         if (savedBlank) basic.insertDisk(savedBlank.bytes, "save-disk.woz", { writeProtected: false });
         else basic.insertBlankDisk();
-        currentDiskKey = BLANK_SAVE_KEY;
+        currentDiskKey = saveKey;
         currentDiskName = "save-disk.woz";
         isBlankInDrive = true;
         driveName.textContent = "SAVE DISK";
@@ -896,29 +901,33 @@
       for (const m of str.matchAll(re)) idx = m.index;
       return idx;
     }
+    // Which disk the screen last asked for: "save", "story" or "". An
+    // automatic swap answers each request once; a click on SAVE DISK / STORY
+    // DISK counts as the answer, so the screen's request still standing
+    // doesn't swap the disk straight back.
+    let screenWants = "";
     function checkAutoSwap(screenText) {
-      if (!diskInDrive || !basic.booted || !storyBackup || autoSwapping) return;
+      const saveIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+|YOUR\s+|A\s+)?SAVE\s+DISK/gi);
+      const storyIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+|YOUR\s+)?(?:STORY|GAME|PROGRAM)\s+DISK/gi);
+      screenWants = diskInDrive && basic.booted && storyBackup && saveIdx !== storyIdx ? (saveIdx > storyIdx ? "save" : "story") : "";
+      if (!screenWants) { lastAutoPrompt = ""; return; }
+      if (autoSwapping || screenWants === lastAutoPrompt) return;
       if (basic.mode !== "get" && basic.mode !== "input") return;
-      const saveIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+)?SAVE\s+DISK/gi);
-      const storyIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+)?(?:STORY|GAME|PROGRAM)\s+DISK/gi);
-      if (saveIdx > storyIdx) {
-        if (!isBlankInDrive && lastAutoPrompt !== "save") {
-          lastAutoPrompt = "save";
-          swapToSaveDisk(true);
-        }
-      } else if (storyIdx > saveIdx) {
-        if (isBlankInDrive && lastAutoPrompt !== "story") {
-          lastAutoPrompt = "story";
-          swapToStoryDisk(true);
-        }
-      } else {
-        lastAutoPrompt = "";
-      }
+      lastAutoPrompt = screenWants;
+      if (screenWants === "save" && !isBlankInDrive) swapToSaveDisk(true);
+      else if (screenWants === "story" && isBlankInDrive) swapToStoryDisk(true);
     }
     blankButton.addEventListener("click", async () => {
       if (booting) return;
-      if (isBlankInDrive && storyBackup) { lastAutoPrompt = "story"; await swapToStoryDisk(false); }
-      else { lastAutoPrompt = "save"; await swapToSaveDisk(false); }
+      lastAutoPrompt = screenWants;
+      if (isBlankInDrive && storyBackup) await swapToStoryDisk(false);
+      else await swapToSaveDisk(false);
+    });
+    // Keys typed while a disk is being swapped would reach the game before
+    // the new disk is in: they wait for the swap (the toast says to press
+    // Enter then).
+    input.addEventListener("keydown", (event) => {
+      if (autoSwapping) { event.preventDefault(); event.stopImmediatePropagation(); }
     });
     saveDownloadButton.addEventListener("click", async () => {
       if (booting) return;
@@ -926,7 +935,8 @@
       const image = basic.diskImage();
       if (!image) return;
       const base = (currentDiskName || "disk").replace(/\.woz$/i, "");
-      const filename = isBlankInDrive ? "save-disk.woz" : (base.endsWith("-saved") ? `${base}.woz` : `${base}-saved.woz`);
+      const story = (storyBackup?.name || "game").replace(/\.woz$/i, "");
+      const filename = isBlankInDrive ? `${story}-save-disk.woz` : (base.endsWith("-saved") ? `${base}.woz` : `${base}-saved.woz`);
       const url = URL.createObjectURL(new Blob([image], { type: "application/octet-stream" }));
       const a = Object.assign(document.createElement("a"), { href: url, download: filename });
       document.body.appendChild(a);
@@ -934,6 +944,7 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(`Downloaded ${filename}.`);
+      if (!form.inert) input.focus({ preventScroll: true });   // the game's keys again
     });
     window.addEventListener("pagehide", () => { persistCurrentDisk(); });
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") persistCurrentDisk(); });
@@ -1128,6 +1139,7 @@
         refresh();
         return;
       }
+      if (autoSwapping) { input.value = ""; return; }   // a disk is going in: as keydown above
       if (basic.mode !== "get" || !input.value) return;
       const ch = input.value.slice(-1);
       input.value = "";
@@ -1166,7 +1178,7 @@
     form.addEventListener("click", event => {
       if (event.target !== input && getSelection().isCollapsed && !form.inert) input.focus({ preventScroll: true });
     });
-    const handsOff = new Set([document.body, null, drive, eject, document.querySelector("#reset"), fastButton]);
+    const handsOff = new Set([document.body, null, drive, eject, blankButton, saveDownloadButton, document.querySelector("#reset"), fastButton]);
     addEventListener("keydown", event => {
       if (form.inert || booting || !handsOff.has(document.activeElement)) return;
       if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;

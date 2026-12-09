@@ -1329,7 +1329,7 @@ export function createBasic({
         // slice with sound stops after 50 ms of it, so the page can keep the
         // sound in time.
         if (vtime >= paceUntil || (clicks.length && vtime - sliceStart >= 50)) break;
-        vtime += 1;
+        tickMs(1);
         const line = code[pc.li];
         if (!line) {
           if (dosPending !== null) {
@@ -2670,9 +2670,9 @@ export function createBasic({
     cpu.a = a; cpu.push((OUTPUT_TRAP - 1) >> 8); cpu.push((OUTPUT_TRAP - 1) & 0xff); cpu.pc = csw;
     for (let steps = 0; cpu.pc !== OUTPUT_TRAP && steps < 500000; steps++) {
       const routine = ROUTINES.get(cpu.pc);
-      if (routine) { if (routine() !== "jump") returnFromRom(); vtime += 20 / CYCLES_PER_MS; continue; }
+      if (routine) { if (routine() !== "jump") returnFromRom(); tick(20); continue; }
       if (cpu.pc >= 0xc000) break;
-      vtime += cpu.step() / CYCLES_PER_MS;
+      tick(cpu.step());
     }
     cpu.pc = pc;
   }
@@ -2876,12 +2876,12 @@ export function createBasic({
       io(0xc070);                                                           // start the timers, then 11 cycles a step
       const v = Math.max(0, Math.min(255, Math.round(paddles().paddle[cpu.x & 3] ?? 0)));
       cpu.y = v; cpu.a = v === 255 ? 0x80 : 0;
-      vtime += (12 + 11 * v) / CYCLES_PER_MS;
+      tick(12 + 11 * v);
     },
     FF3A: bell, FBDD: bell,                                                 // BELL, BELL1
     FCA8: () => {                                                           // WAIT: A decides how long
       const a = cpu.a || 256;
-      vtime += (26 + 27 * a + 5 * a * a) / 2 / CYCLES_PER_MS;
+      tick((26 + 27 * a + 5 * a * a) / 2);
       cpu.a = 0;
       cpu.p = (cpu.p & ~0x80) | 0x03;                    // as its last SBC left them: Z and C set, N clear (Karateka's seek branches on Z)
     },
@@ -2993,7 +2993,7 @@ export function createBasic({
     readSector();
   }
   function readSector() {
-    const next = () => { const n = drive.nibble(); vtime += n.cycles / CYCLES_PER_MS; return n.value; };
+    const next = () => { const n = drive.nibble(); tick(n.cycles); return n.value; };
     const pair = () => { const a = next(); return ((a << 1) | 1) & next(); };
     // The prologue D5 AA and then b; false if another third byte came.
     const prologue = (b) => {
@@ -3171,7 +3171,7 @@ export function createBasic({
       const routine = own || ownPage3 || ownZero ? null : ROUTINES.get(at);
       if (routine) {
         const how = routine();
-        vtime += 20 / CYCLES_PER_MS;
+        tick(20);
         if (how === "wait") { if (machineWait) return false; continue; }
         if (how === "left") return false;
         if (how === "jump") continue;
@@ -3180,7 +3180,7 @@ export function createBasic({
       }
       if (at >= 0xc000 && !own) { brk(at); break; }                     // no ROM here
       const cycles = cpu.step();
-      vtime += cycles / CYCLES_PER_MS;
+      tick(cycles);
       budget -= cycles;
     }
     return mode === "running";
@@ -3191,9 +3191,16 @@ export function createBasic({
   // the cursor position (36, 37).
   let kbd = 0;                   // keyboard latch: the last key, + 128 until read
   let clicks = [], vtime = 0;    // speaker clicks, in ms of the machine's time
+  // The machine's time is kept in cycles, and vtime (ms) follows from it:
+  // adding whole cycles to a count stays exact, where adding each one's
+  // fraction of a millisecond drifted, enough over minutes for the Disk II
+  // to lose a bit cell of a write.
+  let vcycles = 0;
+  function tick(cycles) { vcycles += cycles; vtime = vcycles / CYCLES_PER_MS; }
+  function tickMs(ms) { tick(ms * CYCLES_PER_MS); }
   let paddleStart = -Infinity;
   const PADDLE_FULL = 337;      // a joystick's full deflection, in PREAD's 11-cycle steps (see io)
-  const drive = createDiskII({ cycles: () => vtime * CYCLES_PER_MS });
+  const drive = createDiskII({ cycles: () => vcycles });
   function address(a) {
     a = Math.floor(a);
     if (a < -65535 || a > 65535) fail("ILLEGAL QUANTITY");
@@ -3229,7 +3236,7 @@ export function createBasic({
     if (a === 0xc013) return (aux.read ? 0x80 : 0) | (kbd & 0x7f);
     if (a === 0xc014) return (aux.write ? 0x80 : 0) | (kbd & 0x7f);
     if (a === 0xc010) { kbd &= 0x7f; return kbd; }            // -16368 clear strobe
-    if (a >= 0xc030 && a <= 0xc03f) { clicks.push(machine ? vtime : (vtime += 0.02)); return 0; } // -16336 speaker, all 16
+    if (a >= 0xc030 && a <= 0xc03f) { clicks.push(machine ? vtime : (tickMs(0.02), vtime)); return 0; } // -16336 speaker, all 16
     if (a >= 0xc050 && a <= 0xc057) {
       const k = a - 0xc050;
       screenOp(() => setDisplay([{ graphics: true }, { graphics: false }, { mixed: false }, { mixed: true },
