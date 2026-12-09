@@ -431,6 +431,10 @@
     // the disk: in the drive, or just chosen in that picker (which arrives
     // after the page is back, so it waits a moment for one).
     let lostGpu = false, recoverTimer = 0, lastDisk = null;
+    // Saving and the save disk (below). Declared here, before the first boot:
+    // its refresh asks checkAutoSwap about the screen at once.
+    let persistPromise = null, motorQuietSince = 0, autoSwapping = false, lastAutoPrompt = "", screenWants = "";
+    let currentDiskKey = null, currentDiskName = "", isBlankInDrive = false, storyBackup = null;
     function gpuLost() {
       lostGpu = true;
       notify("The GPU was taken from this page while it was in the background, so the screen went blank. Reloading it, with the disk in the drive…");
@@ -768,8 +772,6 @@
     const saveUseOrig = document.getElementById("save-use-orig");
     const saveStore = createSaveStore();
     let pendingDisk = null;
-    let currentDiskKey = null, currentDiskName = "", isBlankInDrive = false, storyBackup = null;
-    let persistPromise = null, motorQuietSince = 0, autoSwapping = false, lastAutoPrompt = "";
 
     // Stores the disk in the drive while it has writes not yet kept. One runs
     // at a time. A forced call (swapping, ejecting, downloading, leaving)
@@ -905,7 +907,6 @@
     // automatic swap answers each request once; a click on SAVE DISK / STORY
     // DISK counts as the answer, so the screen's request still standing
     // doesn't swap the disk straight back.
-    let screenWants = "";
     function checkAutoSwap(screenText) {
       const saveIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+|YOUR\s+|A\s+)?SAVE\s+DISK/gi);
       const storyIdx = lastMatchIndex(screenText, /INSERT\s+(?:THE\s+|YOUR\s+)?(?:STORY|GAME|PROGRAM)\s+DISK/gi);
