@@ -954,12 +954,15 @@
     // button or a panel (DISKS, the drive, the paper) it stays, to click.
     let pointerTimer = 0, pointerOnScreen = true;
     function pointerAwake(event) {
+      if (event?.pointerType === "touch") return;   // a finger moves no pointer
       if (event?.target instanceof Node) pointerOnScreen = event.target === document.documentElement || event.target === document.body || canvas.contains(event.target);
       document.body.classList.remove("pointer-idle");
       clearTimeout(pointerTimer);
       if (pointerOnScreen) pointerTimer = setTimeout(() => document.body.classList.add("pointer-idle"), 2000);
     }
-    for (const type of ["pointermove", "pointerdown"]) window.addEventListener(type, pointerAwake, { passive: true });
+    // Caught on the way down: the screen's text stops a pointerdown going on
+    // (to keep the browser's selection), and a click there must wake it too.
+    for (const type of ["pointermove", "pointerdown"]) window.addEventListener(type, pointerAwake, { capture: true, passive: true });
     pointerAwake();
     // The printer in slot 1 (PR#1): its paper, to read a long LIST on, save
     // as a .txt or tear off. The button shows once something is printed.
