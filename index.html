@@ -435,6 +435,7 @@
     // its refresh asks checkAutoSwap about the screen at once.
     let persistPromise = null, motorQuietSince = 0, autoSwapping = false, lastAutoPrompt = "", screenWants = "";
     let currentDiskKey = null, currentDiskName = "", isBlankInDrive = false, storyBackup = null;
+    let pendingDisk = null;        // chosen while booting: it goes in when the boot is done
     function gpuLost() {
       lostGpu = true;
       notify("The GPU was taken from this page while it was in the background, so the screen went blank. Reloading it, with the disk in the drive…");
@@ -689,7 +690,6 @@
       if (!crt.poweredOn) crt.powerOn();
       boot({ cold: true, sound: true });
     });
-    boot({ cold: true, sound: false });
     const history = [];
     let cursor = 0, draft = "";
 
@@ -771,7 +771,6 @@
     const saveUseSaved = document.getElementById("save-use-saved");
     const saveUseOrig = document.getElementById("save-use-orig");
     const saveStore = createSaveStore();
-    let pendingDisk = null;
 
     // Stores the disk in the drive while it has writes not yet kept. One runs
     // at a time. A forced call (swapping, ejecting, downloading, leaving)
@@ -1009,15 +1008,6 @@
       driveName.textContent = "SYSTEM MASTER";
       if (!form.inert) input.focus({ preventScroll: true });
     });
-    // After a reload for a lost GPU: the disk that was in the drive goes back in.
-    try {
-      const saved = sessionStorage.getItem("pending-disk");
-      if (saved) {
-        sessionStorage.removeItem("pending-disk");
-        const { name, data } = JSON.parse(saved);
-        insertDisk(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name));
-      }
-    } catch {}
     diskFile.addEventListener("change", () => {
       const file = diskFile.files[0];
       diskFile.value = "";                 // the same file can be chosen again
@@ -1192,6 +1182,20 @@
       renderer: crt.renderer, texture: crt.texture, glowTexture: crt.glowTexture, form, camera: crt.camera,
       controls: crt.controls, screen: crt.screen, bulge: crt.bulge, get uploads() { return crt.uploads; }, gpuLost,
     };
+
+    // The first boot comes last, once everything above is declared and
+    // listening: its reset redraws the screen at once, and that reaches most
+    // of the page's state.
+    boot({ cold: true, sound: false });
+    // After a reload for a lost GPU: the disk that was in the drive goes back in.
+    try {
+      const saved = sessionStorage.getItem("pending-disk");
+      if (saved) {
+        sessionStorage.removeItem("pending-disk");
+        const { name, data } = JSON.parse(saved);
+        insertDisk(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name));
+      }
+    } catch {}
   </script>
 </body>
 </html>
