@@ -17,7 +17,9 @@
 export const NTSC_COLORS = [[0, 0, 0], [227, 30, 96], [96, 78, 189], [255, 68, 253], [0, 163, 96], [156, 156, 156],
   [20, 207, 253], [208, 195, 255], [96, 114, 3], [255, 106, 60], [156, 156, 156], [255, 160, 208],
   [20, 245, 60], [208, 221, 141], [114, 255, 208], [255, 255, 255]];
-export const COLOR_GLASS = [5, 5, 5], GREEN = [0x41, 0xff, 0x5f], GREEN_GLASS = [0x02, 0x0a, 0x04];
+// The Monitor II's green leans yellow, as P1 does (about 525 nm), and is held
+// to about the amber's brightness: at full green it glared, halo and all.
+export const COLOR_GLASS = [5, 5, 5], GREEN = [0x4a, 0xd9, 0x36], GREEN_GLASS = [0x03, 0x0a, 0x02];
 // An amber monochrome monitor's P3 phosphor, lit and dark, for the same dots.
 export const AMBER = [0xff, 0xb0, 0x00], AMBER_GLASS = [0x0a, 0x06, 0x01];
 // The monochrome tubes: [lit, glass].

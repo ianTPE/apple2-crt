@@ -360,7 +360,7 @@ export async function createCrt({ canvas, form, dots: lores, monitor, tube = "gr
   const beam = uniform(1);
   // A green dot just lit goes toward white-green, an amber one toward pale
   // amber; on a colour tube, toward white.
-  const HOT = { green: new THREE.Vector3(0.14, 0.36, 0.16), amber: new THREE.Vector3(0.36, 0.28, 0.12),
+  const HOT = { green: new THREE.Vector3(0.18, 0.34, 0.10), amber: new THREE.Vector3(0.36, 0.28, 0.12),
     color: new THREE.Vector3(0.22, 0.22, 0.22) };
   const hotTint = uniform((HOT[tube] ?? HOT.green).clone());
   const glowAt = (offset, lit) => {
