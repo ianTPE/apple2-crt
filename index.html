@@ -289,7 +289,7 @@
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
   <button type="button" id="fast" aria-pressed="true" title="Fast disk: while the drive's motor turns, run ahead of the clock, so a disk loads in seconds rather than the half minute DOS 3.3 could take (the program sees no difference). Off: the machine's own pace">FAST DISK</button>
-  <button type="button" id="color" data-tube="green" title="The screen the Apple is plugged into; click for the next: GREEN, the Monitor II; AMBER, an amber monochrome monitor; COLOR, a colour TV showing the composite signal's colours">GREEN</button>
+  <button type="button" id="color" data-tube="green" aria-label="Screen: green" title="The screen the Apple is plugged into; click for the next: GREEN, the Monitor II; AMBER, an amber monochrome monitor; COLOR, a colour TV showing the composite signal's colours">GREEN</button>
   <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6): the disk in the drive, or the System Master">RESET</button>
   <button type="button" id="drive" title="Put a disk image from this computer in the drive: a DOS 3.3 disk (.dsk, .do or .po), or a WOZ image of an original disk (.woz), which RESET boots. You can also drop one anywhere on the page."
     aria-label="Disk drive: insert a disk image">
@@ -1102,7 +1102,11 @@
     // GREEN / AMBER / COLOR: the screen, for text, graphics and glow; a click
     // moves to the next.
     const colorButton = document.getElementById("color");
-    const labelTube = () => { colorButton.dataset.tube = tube; colorButton.textContent = tube.toUpperCase(); };
+    const labelTube = () => {
+      colorButton.dataset.tube = tube;
+      colorButton.textContent = tube.toUpperCase();
+      colorButton.setAttribute("aria-label", `Screen: ${tube === "color" ? "colour TV" : tube}`);
+    };
     labelTube();
     colorButton.addEventListener("click", () => {
       tube = TUBES[(TUBES.indexOf(tube) + 1) % TUBES.length];
