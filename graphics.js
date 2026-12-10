@@ -1,12 +1,12 @@
 // Lo-res and hi-res graphics on the screen: the dots, coloured by signal.js,
 // to the GPU (crt.js lays them over the form's snapshot), or else as a
 // picture in the form's <img>.
-import { COLOR_GLASS, GREEN_GLASS, dotRow, lookupColors, decodeComposite } from "./signal.js";
+import { COLOR_GLASS, MONO, dotRow, lookupColors, decodeComposite } from "./signal.js";
 
 // form, lores (the <img> that keeps the graphics' place), transcript (the
-// text, cut to 4 rows in mixed mode), crt: createCrt(), colorTV: () => true
-// on a colour TV. Returns showGraphics(graphics, rows of text below the cursor).
-export function createGraphics({ form, lores, transcript, crt, colorTV: isColorTV }) {
+// text, cut to 4 rows in mixed mode), crt: createCrt(), tube: () => the
+// screen, "green", "amber" or "color" (a colour TV). Returns showGraphics(graphics, rows of text below the cursor).
+export function createGraphics({ form, lores, transcript, crt, tube }) {
   const loresCanvas = document.createElement("canvas"); // drawn here, shown in the <img>
   loresCanvas.width = 560;
   // The whole composite signal on a desktop; the lookup on a phone (?signal=1/0 to choose).
@@ -26,7 +26,7 @@ export function createGraphics({ form, lores, transcript, crt, colorTV: isColorT
     if (!graphics) return;
     const height = (graphics.mixed ? 160 : 192) * 4;
     lores.style.height = `${height}px`;
-    const drawn = `${graphics.version} ${graphics.mode} ${height} ${isColorTV()}`;
+    const drawn = `${graphics.version} ${graphics.mode} ${height} ${tube()}`;
     if (drawn === graphicsDrawn) return;
     graphicsDrawn = drawn;
     // At most one picture a frame, however often a program plots.
@@ -40,13 +40,13 @@ export function createGraphics({ form, lores, transcript, crt, colorTV: isColorT
   // On the GPU: a texel a half dot and a dot row; the pass draws the 4 CSS rows.
   const pixels = crt.dotsOnGpu ? new Uint8Array(560 * 192 * 4) : null;
   function drawGraphics(graphics, height) {
-    const onGpu = crt.dotsOnGpu, colorTV = isColorTV();
+    const onGpu = crt.dotsOnGpu, screen = tube(), colorTV = screen === "color", mono = MONO[screen] ?? MONO.green;
     const ctx = onGpu ? null : loresCanvas.getContext("2d");
     if (!onGpu && loresCanvas.height !== height) loresCanvas.height = height;
     const image = ctx?.createImageData(loresCanvas.width, height);
     const data = image?.data, width = loresCanvas.width, row = new Uint8Array(width);
     const rgb = new Uint8ClampedArray(width * 3), signal = colorTV && fullSignal;
-    const glass = colorTV ? COLOR_GLASS : GREEN_GLASS;
+    const glass = colorTV ? COLOR_GLASS : mono[1];
     // A row of dots at a time, 4 CSS px tall: 3 lit, the 4th the scanline gap.
     for (let dy = 0; dy < height / 4; dy++) {
       dotRow(graphics, dy, row);
@@ -55,7 +55,7 @@ export function createGraphics({ form, lores, transcript, crt, colorTV: isColorT
         const cached = signalRows[dy];
         if (cached && cached.bits.every((b, i) => b === row[i])) rgb.set(cached.rgb);
         else { decodeComposite(row, rgb); signalRows[dy] = { bits: row.slice(), rgb: rgb.slice() }; }
-      } else lookupColors(row, rgb, colorTV);
+      } else lookupColors(row, rgb, colorTV, mono);
       if (onGpu) {
         const base = dy * width * 4;
         for (let x = 0; x < width; x++) {

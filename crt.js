@@ -11,11 +11,12 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { show, notify } from "./status.js";
 
 // canvas: the WebGPU canvas; form: the screen's HTML; dots: the <img> whose
-// place the graphics take; monitor: createMonitorII(); colorTV: the colour
-// tube or the green; onLost: the GPU device was lost; onFocusable: the form
+// place the graphics take; monitor: createMonitorII(); tube: the
+// screen, "green", "amber" or "color" (a colour TV); onLost: the GPU device was lost; onFocusable: the form
 // takes clicks again (the tube is on and seen from the front).
-export async function createCrt({ canvas, form, dots: lores, monitor, colorTV = false, onLost = () => {}, onFocusable = () => {} }) {
+export async function createCrt({ canvas, form, dots: lores, monitor, tube = "green", onLost = () => {}, onFocusable = () => {} }) {
   const { head, FACE_W, bulge, slope } = monitor;
+  let colorTV = tube === "color";
   const HX = FACE_W / 2;
   const supported = "requestPaint" in HTMLCanvasElement.prototype &&
     typeof GPUQueue !== "undefined" && "drawElementImageToTexture" in GPUQueue.prototype;
@@ -143,7 +144,7 @@ export async function createCrt({ canvas, form, dots: lores, monitor, colorTV = 
   canvas.appendChild(form);
 
   // --- Phosphor persistence ------------------------------------------------------
-  // A green phosphor doesn't go dark when the beam leaves it. Each frame a small
+  // A green (or amber) phosphor doesn't go dark when the beam leaves it. Each frame a small
   // pass of our own, on the same device, follows the snapshot (live, in linear
   // light) per channel with the frame's real dt, at half the snapshot's size
   // (the light it keeps is soft, and a quarter of the pixels is a quarter of
@@ -357,9 +358,11 @@ export async function createCrt({ canvas, form, dots: lores, monitor, colorTV = 
   // and the afterglow fades the picture), and what is lit at a point, plus
   // what has gone out but still glows, and the extra white of dots just lit.
   const beam = uniform(1);
-  // A green dot just lit goes toward white-green; on a colour tube, toward white.
-  const HOT_GREEN = new THREE.Vector3(0.14, 0.36, 0.16), HOT_WHITE = new THREE.Vector3(0.22, 0.22, 0.22);
-  const hotTint = uniform((colorTV ? HOT_WHITE : HOT_GREEN).clone());
+  // A green dot just lit goes toward white-green, an amber one toward pale
+  // amber; on a colour tube, toward white.
+  const HOT = { green: new THREE.Vector3(0.14, 0.36, 0.16), amber: new THREE.Vector3(0.36, 0.28, 0.12),
+    color: new THREE.Vector3(0.22, 0.22, 0.22) };
+  const hotTint = uniform((HOT[tube] ?? HOT.green).clone());
   const glowAt = (offset, lit) => {
     if (!glowTexture) return lit;
     const g = sample(glowTexture, st.add(offset));
@@ -735,9 +738,10 @@ export async function createCrt({ canvas, form, dots: lores, monitor, colorTV = 
       return [unit((at.x - box.min.x) / (box.max.x - box.min.x)), unit((box.max.y - at.y) / (box.max.y - box.min.y))];
     },
     powerOn() { poweredOn = true; monitor.setPower(true); },
-    setColorTV(on) {
-      colorTV = on;
-      hotTint.value.copy(colorTV ? HOT_WHITE : HOT_GREEN);
+    setTube(screen) {
+      tube = screen;
+      colorTV = tube === "color";
+      hotTint.value.copy(HOT[tube] ?? HOT.green);
       showPersistence();
     },
     // Graphics on the GPU: 560 x 192 half dots, a row per dot row.

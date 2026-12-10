@@ -1,7 +1,7 @@
 // signal.js: the graphics' dots as the screen shows them, green or in colour.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NTSC_COLORS, COLOR_GLASS, GREEN, GREEN_GLASS, dotRow, lookupColors, decodeComposite } from "../signal.js";
+import { NTSC_COLORS, COLOR_GLASS, GREEN, GREEN_GLASS, AMBER, AMBER_GLASS, MONO, dotRow, lookupColors, decodeComposite } from "../signal.js";
 
 const at = (rgb, x) => [rgb[x * 3], rgb[x * 3 + 1], rgb[x * 3 + 2]];
 // A lo-res screen of one colour, and its first dot row as half dots.
@@ -35,6 +35,18 @@ test("the Monitor II shows lit half dots green on its glass; a colour TV, each l
   for (let color = 0; color < 16; color++) {
     lookupColors(loresRow(color), rgb, true);
     assert.deepEqual(at(rgb, 100), color ? NTSC_COLORS[color] : COLOR_GLASS, `colour ${color}`);
+  }
+});
+
+test("an amber monitor shows the same half dots, amber on its own glass", () => {
+  const green = new Uint8ClampedArray(560 * 3), amber = new Uint8ClampedArray(560 * 3);
+  for (let color = 0; color < 16; color++) {
+    lookupColors(loresRow(color), green, false);
+    lookupColors(loresRow(color), amber, false, MONO.amber);
+    for (let x = 0; x < 560; x++) {
+      const lit = at(green, x).join() === GREEN.join();
+      assert.deepEqual(at(amber, x), lit ? AMBER : AMBER_GLASS, `colour ${color}, half dot ${x}`);
+    }
   }
 });
 

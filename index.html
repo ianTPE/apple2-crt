@@ -23,9 +23,11 @@
        dot text screen of a late-70s home computer, with a black border round it.
        The scanline gaps are drawn into the glyphs, 1 px under each dot row. */
     @font-face { font-family: "Kiosk Dot 5x7"; src: url("dot5x7.woff2") format("woff2"); font-display: block; }
-    /* The phosphor and the dark glass: the Monitor II's green, or a colour TV's
-       white text on black (the IIe turns the colour burst off for text). */
+    /* The phosphor and the dark glass: the Monitor II's green, an amber
+       monitor's P3, or a colour TV's white text on black (the IIe turns the
+       colour burst off for text). */
     :root { --phos: #41ff5f; --glass: #020a04; }
+    :root.amber { --phos: #ffb000; --glass: #0a0601; }
     :root.color-tv { --phos: #e8e8e4; --glass: #050505; }
     #screen {
       /* 4 : 3 like the tube's faceplate (FACE_W × 1 in the script). Top padding a
@@ -77,11 +79,14 @@
     #reset { position: fixed; right: 12px; cursor: pointer;
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px; padding: 6px 8px; }
     #reset { top: 108px; font-weight: 600; letter-spacing: 0.04em; }
-    /* Green Monitor II or a colour TV on the same Apple: the composite signal's colours. */
+    /* The screen on the same Apple: the green Monitor II, an amber monitor, or a
+       colour TV with the composite signal's colours. The button names the one shown. */
     #color { position: fixed; top: 108px; right: 88px; cursor: pointer; padding: 6px 8px;
       background: #343b34; border: 1px solid #97937e; color: #eae5d5; border-radius: 5px;
       font-weight: 600; letter-spacing: 0.04em; }
-    #color[aria-pressed="true"] { background: linear-gradient(90deg, #e31e60, #ff6a3c, #d0dd8d, #14f53c, #14cffd, #604ebd, #ff44fd);
+    #color[data-tube="green"] { color: #41ff5f; }
+    #color[data-tube="amber"] { background: #ffb000; color: #241a08; }
+    #color[data-tube="color"] { background: linear-gradient(90deg, #e31e60, #ff6a3c, #d0dd8d, #14f53c, #14cffd, #604ebd, #ff44fd);
       color: #111; text-shadow: 0 0 3px #fff; }
     /* Fast disk: while the drive turns, the machine runs ahead of the clock (on
        unless turned off, as AppleWin's enhanced disk speed is). */
@@ -254,22 +259,22 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=bca69422f7",
-      "./cpu6502.js": "./cpu6502.js?v=bca69422f7",
-      "./disk.js": "./disk.js?v=bca69422f7",
-      "./dsk.js": "./dsk.js?v=bca69422f7",
-      "./woz.js": "./woz.js?v=bca69422f7",
-      "./diskii.js": "./diskii.js?v=bca69422f7",
-      "./saves.js": "./saves.js?v=bca69422f7",
-      "./status.js": "./status.js?v=bca69422f7",
-      "./sound.js": "./sound.js?v=bca69422f7",
-      "./joystick.js": "./joystick.js?v=bca69422f7",
-      "./monitor-ii.js": "./monitor-ii.js?v=bca69422f7",
-      "./signal.js": "./signal.js?v=bca69422f7",
-      "./graphics.js": "./graphics.js?v=bca69422f7",
-      "./crt.js": "./crt.js?v=bca69422f7",
-      "./modem.js": "./modem.js?v=bca69422f7",
-      "./floating-point.js": "./floating-point.js?v=bca69422f7",
+      "./basic.js": "./basic.js?v=0f9c7a3e38",
+      "./cpu6502.js": "./cpu6502.js?v=0f9c7a3e38",
+      "./disk.js": "./disk.js?v=0f9c7a3e38",
+      "./dsk.js": "./dsk.js?v=0f9c7a3e38",
+      "./woz.js": "./woz.js?v=0f9c7a3e38",
+      "./diskii.js": "./diskii.js?v=0f9c7a3e38",
+      "./saves.js": "./saves.js?v=0f9c7a3e38",
+      "./status.js": "./status.js?v=0f9c7a3e38",
+      "./sound.js": "./sound.js?v=0f9c7a3e38",
+      "./joystick.js": "./joystick.js?v=0f9c7a3e38",
+      "./monitor-ii.js": "./monitor-ii.js?v=0f9c7a3e38",
+      "./signal.js": "./signal.js?v=0f9c7a3e38",
+      "./graphics.js": "./graphics.js?v=0f9c7a3e38",
+      "./crt.js": "./crt.js?v=0f9c7a3e38",
+      "./modem.js": "./modem.js?v=0f9c7a3e38",
+      "./floating-point.js": "./floating-point.js?v=0f9c7a3e38",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -284,7 +289,7 @@
     <button type="button" title="Face the screen straight on">Straighten</button>
   </div>
   <button type="button" id="fast" aria-pressed="true" title="Fast disk: while the drive's motor turns, run ahead of the clock, so a disk loads in seconds rather than the half minute DOS 3.3 could take (the program sees no difference). Off: the machine's own pace">FAST DISK</button>
-  <button type="button" id="color" aria-pressed="false" title="Colour TV: show the composite signal's colours, as a colour TV or monitor did. Off: the Monitor II's green">COLOR</button>
+  <button type="button" id="color" data-tube="green" title="The screen the Apple is plugged into; click for the next: GREEN, the Monitor II; AMBER, an amber monochrome monitor; COLOR, a colour TV showing the composite signal's colours">GREEN</button>
   <button type="button" id="reset" title="Cold reset and boot Slot 6 (Ctrl-Open-Apple-Reset / PR#6): the disk in the drive, or the System Master">RESET</button>
   <button type="button" id="drive" title="Put a disk image from this computer in the drive: a DOS 3.3 disk (.dsk, .do or .po), or a WOZ image of an original disk (.woz), which RESET boots. You can also drop one anywhere on the page."
     aria-label="Disk drive: insert a disk image">
@@ -417,10 +422,16 @@
     // Fast disk, on unless turned off (localStorage keeps the choice).
     let fastDisk = true;
     try { fastDisk = localStorage.getItem("crt-fast-disk") !== "0"; } catch {}
-    // Colour TV or the Monitor II's green (localStorage keeps the choice).
-    let colorTV = false;
-    try { colorTV = localStorage.getItem("crt-color") === "1"; } catch {}
-    document.documentElement.classList.toggle("color-tv", colorTV);
+    // The screen: the Monitor II's green, amber, or a colour TV (localStorage
+    // keeps the choice: "0" green, "amber", "1" colour, as it was when there were two).
+    const TUBES = ["green", "amber", "color"];
+    let tube = "green";
+    try { tube = { 1: "color", amber: "amber" }[localStorage.getItem("crt-color")] ?? "green"; } catch {}
+    const showTube = () => {
+      document.documentElement.classList.toggle("color-tv", tube === "color");
+      document.documentElement.classList.toggle("amber", tube === "amber");
+    };
+    showTube();
     const canvas = document.getElementById("scene");
     const form = document.getElementById("screen");
 
@@ -476,10 +487,10 @@
 
     // The tube, in the Monitor II, with the form on its glass.
     const crt = await createCrt({
-      canvas, form, dots: lores, monitor: createMonitorII(), colorTV, onLost: gpuLost,
+      canvas, form, dots: lores, monitor: createMonitorII(), tube, onLost: gpuLost,
       onFocusable: () => { if (!booting) requestAnimationFrame(() => input.focus({ preventScroll: true })); },
     });
-    const showGraphics = createGraphics({ form, lores, transcript, crt, colorTV: () => colorTV });
+    const showGraphics = createGraphics({ form, lores, transcript, crt, tube: () => tube });
 
     // The modem's front lights: steady ones from the card and the modem's
     // state; RD and SD flicker for each character, as they did.
@@ -1088,15 +1099,17 @@
       fastButton.setAttribute("aria-pressed", String(fastDisk));
       if (!form.inert) input.focus({ preventScroll: true });
     });
-    // COLOR: the Monitor II's green or a colour TV, for text, graphics and glow.
+    // GREEN / AMBER / COLOR: the screen, for text, graphics and glow; a click
+    // moves to the next.
     const colorButton = document.getElementById("color");
-    colorButton.setAttribute("aria-pressed", String(colorTV));
+    const labelTube = () => { colorButton.dataset.tube = tube; colorButton.textContent = tube.toUpperCase(); };
+    labelTube();
     colorButton.addEventListener("click", () => {
-      colorTV = !colorTV;
-      try { localStorage.setItem("crt-color", colorTV ? "1" : "0"); } catch {}
-      document.documentElement.classList.toggle("color-tv", colorTV);
-      colorButton.setAttribute("aria-pressed", String(colorTV));
-      crt.setColorTV(colorTV);
+      tube = TUBES[(TUBES.indexOf(tube) + 1) % TUBES.length];
+      try { localStorage.setItem("crt-color", { green: "0", amber: "amber", color: "1" }[tube]); } catch {}
+      showTube();
+      labelTube();
+      crt.setTube(tube);
       refresh();
       if (!form.inert) input.focus({ preventScroll: true });
     });

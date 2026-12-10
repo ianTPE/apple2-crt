@@ -18,6 +18,10 @@ export const NTSC_COLORS = [[0, 0, 0], [227, 30, 96], [96, 78, 189], [255, 68, 2
   [20, 207, 253], [208, 195, 255], [96, 114, 3], [255, 106, 60], [156, 156, 156], [255, 160, 208],
   [20, 245, 60], [208, 221, 141], [114, 255, 208], [255, 255, 255]];
 export const COLOR_GLASS = [5, 5, 5], GREEN = [0x41, 0xff, 0x5f], GREEN_GLASS = [0x02, 0x0a, 0x04];
+// An amber monochrome monitor's P3 phosphor, lit and dark, for the same dots.
+export const AMBER = [0xff, 0xb0, 0x00], AMBER_GLASS = [0x0a, 0x06, 0x01];
+// The monochrome tubes: [lit, glass].
+export const MONO = { green: [GREEN, GREEN_GLASS], amber: [AMBER, AMBER_GLASS] };
 
 // Dot row dy of basic.js's graphics (lo-res blocks or hi-res bytes) into
 // row: 1 where a half dot is lit.
@@ -37,10 +41,11 @@ export function dotRow(graphics, dy, row) {
   }
 }
 
-// A row's colours, R G B a half dot, by lookup: green on the Monitor II, or
+// A row's colours, R G B a half dot, by lookup: green on the Monitor II (or
+// mono's [lit, glass], such as MONO.amber), or
 // on a colour TV the colour at each half dot, the 4 around it, each in its
 // place in the colour cycle, read as a lo-res colour number.
-export function lookupColors(row, rgb, colorTV) {
+export function lookupColors(row, rgb, colorTV, mono = MONO.green) {
   const width = row.length;
   for (let x = 0; x < width; x++) {
     let c;
@@ -48,7 +53,7 @@ export function lookupColors(row, rgb, colorTV) {
       let n = 0;
       for (let d = x - 1; d <= x + 2; d++) if (d >= 0 && d < width && row[d]) n |= 1 << (d & 3);
       c = n ? NTSC_COLORS[n] : COLOR_GLASS;
-    } else c = row[x] ? GREEN : GREEN_GLASS;
+    } else c = row[x] ? mono[0] : mono[1];
     rgb[x * 3] = c[0]; rgb[x * 3 + 1] = c[1]; rgb[x * 3 + 2] = c[2];
   }
 }
