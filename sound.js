@@ -253,3 +253,57 @@ export function stopModemAudio() {
   for (const node of modemNodes) { try { node.stop(); } catch {} }
   modemNodes = [];
 }
+
+// The Disk II's front lever and 5.25" jacket when swapping disks:
+// opening the plastic latch, the sleeve sliding in or popping out, and the
+// lever clamping the hub cone down as it shuts.
+export function diskSwapSound(phase) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx ??= new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    if (audioCtx.state !== "running") return;
+    const t = audioCtx.currentTime;
+    const click = (at, fromHz, toHz, dur, peak) => {
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(fromHz, at);
+      osc.frequency.exponentialRampToValueAtTime(toHz, at + dur);
+      gain.gain.setValueAtTime(peak, at);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(at);
+      osc.stop(at + dur + 0.004);
+    };
+    const rustle = (at, dur, freq, q, peak) => {
+      const len = Math.max(1, Math.ceil(dur * audioCtx.sampleRate));
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      const src = audioCtx.createBufferSource(), band = audioCtx.createBiquadFilter(), gain = audioCtx.createGain();
+      src.buffer = buf;
+      band.type = "bandpass"; band.frequency.value = freq; band.Q.value = q;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.linearRampToValueAtTime(peak, at + Math.min(0.012, dur * 0.25));
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      src.connect(band).connect(gain).connect(audioCtx.destination);
+      src.start(at);
+      src.stop(at + dur + 0.005);
+    };
+    if (phase === "open") {
+      click(t, 460, 175, 0.015, 0.030);
+      rustle(t, 0.010, 2000, 3.0, 0.015);
+    } else if (phase === "eject") {
+      click(t, 230, 110, 0.018, 0.018);
+      rustle(t + 0.01, 0.09, 1150, 1.8, 0.010);
+    } else if (phase === "insert") {
+      rustle(t, 0.11, 980, 1.8, 0.009);
+      click(t + 0.13, 155, 62, 0.022, 0.026);   // jacket seats against the SA-390 back stop
+    } else if (phase === "close") {
+      click(t, 205, 76, 0.024, 0.036);          // hub cone clamp
+      click(t + 0.014, 590, 185, 0.013, 0.030); // lever catch
+      rustle(t + 0.012, 0.010, 1700, 3.2, 0.018);
+    }
+  } catch {}
+}
