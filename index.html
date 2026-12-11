@@ -259,22 +259,22 @@
   </style>
   <script type="importmap">
     { "imports": {
-      "./basic.js": "./basic.js?v=ee15f8e22b",
-      "./cpu6502.js": "./cpu6502.js?v=ee15f8e22b",
-      "./disk.js": "./disk.js?v=ee15f8e22b",
-      "./dsk.js": "./dsk.js?v=ee15f8e22b",
-      "./woz.js": "./woz.js?v=ee15f8e22b",
-      "./diskii.js": "./diskii.js?v=ee15f8e22b",
-      "./saves.js": "./saves.js?v=ee15f8e22b",
-      "./status.js": "./status.js?v=ee15f8e22b",
-      "./sound.js": "./sound.js?v=ee15f8e22b",
-      "./joystick.js": "./joystick.js?v=ee15f8e22b",
-      "./monitor-ii.js": "./monitor-ii.js?v=ee15f8e22b",
-      "./signal.js": "./signal.js?v=ee15f8e22b",
-      "./graphics.js": "./graphics.js?v=ee15f8e22b",
-      "./crt.js": "./crt.js?v=ee15f8e22b",
-      "./modem.js": "./modem.js?v=ee15f8e22b",
-      "./floating-point.js": "./floating-point.js?v=ee15f8e22b",
+      "./basic.js": "./basic.js?v=f0bfdc9f47",
+      "./cpu6502.js": "./cpu6502.js?v=f0bfdc9f47",
+      "./disk.js": "./disk.js?v=f0bfdc9f47",
+      "./dsk.js": "./dsk.js?v=f0bfdc9f47",
+      "./woz.js": "./woz.js?v=f0bfdc9f47",
+      "./diskii.js": "./diskii.js?v=f0bfdc9f47",
+      "./saves.js": "./saves.js?v=f0bfdc9f47",
+      "./status.js": "./status.js?v=f0bfdc9f47",
+      "./sound.js": "./sound.js?v=f0bfdc9f47",
+      "./joystick.js": "./joystick.js?v=f0bfdc9f47",
+      "./monitor-ii.js": "./monitor-ii.js?v=f0bfdc9f47",
+      "./signal.js": "./signal.js?v=f0bfdc9f47",
+      "./graphics.js": "./graphics.js?v=f0bfdc9f47",
+      "./crt.js": "./crt.js?v=f0bfdc9f47",
+      "./modem.js": "./modem.js?v=f0bfdc9f47",
+      "./floating-point.js": "./floating-point.js?v=f0bfdc9f47",
       "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
       "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
@@ -601,6 +601,13 @@
       serial: (ch) => { flashLamp("SD"); modem.write(ch); modemLights(); },
       printer: (text) => printOut(text),
     });
+    // Each frame of the display: the machine runs up to now, and what it drew
+    // goes out with this frame (see frame in basic.js).
+    crt.onFrame((time) => {
+      basic.frame(time);
+      showGraphics.flush();      // and a picture drawn since the last frame (HPLOT typed, COLOR, a key)
+    });
+    basic.frameDriven = true;
     // The Super Serial Card's cable goes to a modem, and 555-1983 is the BBS
     // (apple2-crt-bbs, on Cloudflare): RUN BBS calls it.
     const BBS_URL = "wss://apple2-crt-bbs.ertiach.workers.dev/ws";
@@ -1198,6 +1205,7 @@
     }, { capture: true });
     transcript.addEventListener("wheel", event => event.stopPropagation());
     window.__test = {
+      vtime: () => basic.vtime,
       renderer: crt.renderer, texture: crt.texture, glowTexture: crt.glowTexture, form, camera: crt.camera,
       controls: crt.controls, screen: crt.screen, bulge: crt.bulge, get uploads() { return crt.uploads; }, gpuLost,
     };

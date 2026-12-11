@@ -1164,6 +1164,16 @@ export function createBasic({
   let pendingOut = [];           // [{ ch, inv }] when SPEED < 255
   let timer = null;
   let paceAnchor = null;         // with pace: performance.now() when vtime was 0
+  // Frame-driven (the page's display loop calls frame() each frame, set by
+  // frameDriven): a paced program runs a frame's worth of the machine's time
+  // just before each frame is drawn, so every frame shows one step and the
+  // steps are even. A timer's slices beat against the display's frames: now
+  // and then a frame got none (the picture held) and the next got two (it
+  // jumped). Timers still run fast disk, SPEED= and, if frames stop coming
+  // (a hidden tab, the GPU lost), the machine meanwhile.
+  let frameDriven = false, lastFrameAt = -Infinity, burst = false, speakerResync = false, watchdog = null;
+  const framesComing = () => frameDriven && !burst && performance.now() - lastFrameAt < 250;
+  const fastNow = () => pace && fastDisk && machine !== null && drive.motorOn;
 
   const isDosError = (message) => /^(FILE |DISK |WRITE |I\/O |SYNTAX ERROR$|END OF DATA$|NOT DIRECT COMMAND$)/.test(message);
 
@@ -1280,7 +1290,8 @@ export function createBasic({
     dosPending = null;
     machine = null; machineWait = null;
     pendingOut = [];
-    clearTimeout(timer);
+    clearTimeout(timer); timer = null;
+    clearTimeout(watchdog); watchdog = null;
     // DOS's messages ("\nFILE NOT FOUND") print their own return first.
     const dosMessage = message?.startsWith("\n");
     if (toPrompt && !dosMessage && crdoHere && !(dialect === "int" && message)) crdo(); else freshLine();
@@ -1289,7 +1300,29 @@ export function createBasic({
   }
   function schedule(delay = 0) {
     clearTimeout(timer);
-    timer = setTimeout(slice, delay);
+    timer = null;
+    clearTimeout(watchdog);
+    if (pace && framesComing() && !pendingOut.length && !fastNow()) {
+      // The next frame runs it; should frames stop (a hidden tab, the GPU
+      // lost), the timers take over, as before there were frames.
+      watchdog = setTimeout(() => { if (mode === "running" && timer === null && !framesComing()) slice(); }, 300);
+      return;
+    }
+    timer = setTimeout(() => { timer = null; slice(); }, delay);
+  }
+  // One frame: run the machine up to the frame's time (requestAnimationFrame's,
+  // when it began), before it is drawn. The frame's time, not the moment this
+  // runs: that comes anywhere from 0 to 20 ms into a busy frame, and the steps
+  // would follow it. False when there was nothing to run (or a timer has it:
+  // fast disk, SPEED=).
+  let frameTime = null;
+  function frame(time = performance.now()) {
+    lastFrameAt = performance.now();
+    if (!frameDriven || !pace || mode !== "running" || timer !== null) return false;
+    if (pendingOut.length || fastNow()) { schedule(); return false; }
+    frameTime = time;
+    try { slice(); } finally { frameTime = null; }
+    return true;
   }
 
   function slice() {
@@ -1315,9 +1348,17 @@ export function createBasic({
     // Revenge, a sector a turn, with nothing on the screen.
     // Only while the motor is switched on: in the second it turns on after,
     // a game that has loaded may already be playing its tune.
-    const fast = pace && fastDisk && machine !== null && drive.motorOn;
+    const fast = fastNow();
     let paceUntil = Infinity;
-    if (pace && !fast) {
+    // Frame-driven, a slice runs up to now: the frame is drawn straight after.
+    // Over 40 ms behind (a frame or two missed, a stall), it runs one frame's
+    // worth (16 ms) and lets the rest go, rather than racing to catch up.
+    const framed = pace && !fast && framesComing();
+    if (framed) {
+      const now = frameTime ?? performance.now();
+      if (paceAnchor === null || now - paceAnchor - vtime > 40) paceAnchor = now - vtime - 16;
+      paceUntil = now - paceAnchor;
+    } else if (pace && !fast && !burst) {
       const now = performance.now();
       if (paceAnchor === null || now - paceAnchor - vtime > 250) paceAnchor = now - vtime;
       paceUntil = now - paceAnchor + 16;
@@ -1372,9 +1413,13 @@ export function createBasic({
         }
       }
     }
-    if (fast) { clicks = []; paceAnchor = performance.now() - vtime; }   // on from here, not racing to catch up
+    // On from here, not racing to catch up; the speaker's clock starts over
+    // too, or the next click would wait for the time the disk ran ahead.
+    if (fast) { clicks = []; paceAnchor = performance.now() - vtime; speakerResync = true; }
     let wait = flushClicks();
-    if (pace) wait = Math.max(wait, vtime - (performance.now() - paceAnchor));
+    // Frame-driven, the machine's time already keeps to the clock: the next
+    // frame comes when it comes, whatever the speaker has queued.
+    if (pace && !framed) wait = Math.max(wait, vtime - (performance.now() - paceAnchor));
     if (mode === "running") schedule(wait);
     update();
   }
@@ -3293,8 +3338,9 @@ export function createBasic({
   // before running on, so a program with sound keeps the machine's pace.
   function flushClicks() {
     if (!clicks.length) return 0;
-    const wait = speaker?.(clicks) ?? 0;
+    const wait = speaker?.(clicks, speakerResync) ?? 0;
     clicks = [];
+    speakerResync = false;
     return wait;
   }
 
@@ -4123,7 +4169,9 @@ export function createBasic({
     setVideo("0");
     pc = { li: 0, si: 0 };
     mode = "running";
-    while (mode === "running") slice();
+    // All at once, as before: HELLO is short, and frames needn't wait on it.
+    burst = true;
+    try { while (mode === "running") slice(); } finally { burst = false; }
   }
 
   // Booting the disk in the drive (Ctrl-Open-Apple-Reset with a disk in):
@@ -4216,6 +4264,11 @@ export function createBasic({
     get booted() { return machine?.from === "boot" || Boolean(machine?.disk); }, get motor() { return drive.motor; },
     // The motor switched on ($C0E9), not just still turning down.
     get motorOn() { return drive.motorOn; },
+    // The display loop: frameDriven on, then frame() once a frame, before it
+    // is drawn (see frame). vtime: the machine's time in ms.
+    get frameDriven() { return frameDriven; }, set frameDriven(on) { frameDriven = Boolean(on); },
+    frame,
+    get vtime() { return vtime; },
     // Fast disk (above): on or off, and whether it is running ahead now.
     get fastDisk() { return fastDisk; }, set fastDisk(on) { fastDisk = Boolean(on); },
     get monitor() { return monitor; }, get dialect() { return dialect; },

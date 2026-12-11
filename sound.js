@@ -88,7 +88,12 @@ export function playBootAudio({ cold = true } = {}) {
 // last one's tail where it starts), and lets go 50 ms after the last click.
 let speakerBase = null, speakerNodes = [];
 let speakerLevel = -0.06, speakerLast = null, speakerLastMs = -Infinity;
-export function speakerClicks(times) {
+// resync: the machine's clock jumped against the wall clock (fast disk ran
+// ahead), so the clicks start over from now, not seconds ahead.
+export function speakerClicks(times, resync = false) {
+  // Before anything can return: a resync must not be lost while the sound is
+  // not yet allowed to play.
+  if (resync) { speakerBase = null; speakerLast = null; }
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return 0;
   audioCtx ??= new Ctx();
@@ -96,7 +101,10 @@ export function speakerClicks(times) {
   // Not allowed to play yet (no click or key so far): no sound, and no waiting.
   if (audioCtx.state !== "running") return 0;
   const now = audioCtx.currentTime, rate = audioCtx.sampleRate;
-  if (speakerBase === null || speakerBase + times[0] / 1000 < now + 0.02) {
+  // Behind (the machine stalled), or far ahead (its clock got ahead of the
+  // sound's, with nothing now waiting on the sound to hold it back): start
+  // over from here.
+  if (speakerBase === null || speakerBase + times[0] / 1000 < now + 0.02 || speakerBase + times[0] / 1000 > now + 0.25) {
     speakerBase = now + 0.05 - times[0] / 1000;
     speakerLast = null;                    // fell behind: start over from here
   }

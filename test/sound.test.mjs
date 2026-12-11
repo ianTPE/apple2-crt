@@ -6,6 +6,7 @@ const RATE = 1000;                         // a sample a millisecond, to read th
 const sources = [];
 class FakeContext {
   state = "running"; currentTime = 0; sampleRate = RATE; destination = {};
+  constructor() { FakeContext.made = this; }
   resume() { return Promise.resolve(); }
   createBuffer(channels, length) { const data = new Float32Array(length); return { length, getChannelData: () => data }; }
   createBufferSource() {
@@ -46,4 +47,23 @@ test("clicks handed over in two batches make one square wave: no seam, the cone 
   // 50 ms after the last click the cone lets go, over 10 ms.
   assert.ok(Math.abs(Math.abs(levelAt(240, base)) - 0.06) < 1e-6);
   assert.equal(levelAt(256, base), 0);
+});
+
+test("the clicks start over from now on a resync, or when they'd play far ahead; a resync isn't lost while sound waits", () => {
+  silenceSpeaker(); sources.length = 0;
+  speakerClicks([1000]);
+  const ctx = FakeContext.made;
+  // Fast disk ran the machine 5 s ahead: with resync the next click plays 50 ms from now.
+  speakerClicks([6000], true);
+  assert.ok(Math.abs(sources.at(-1).at - (ctx.currentTime + 0.05)) < 1e-9);
+  // Without one, a click over 250 ms ahead starts over too.
+  speakerClicks([7000]);
+  speakerClicks([9000]);
+  assert.ok(Math.abs(sources.at(-1).at - (ctx.currentTime + 0.05)) < 1e-9);
+  // A resync while sound may not play yet still counts once it may.
+  ctx.state = "suspended";
+  speakerClicks([20000], true);
+  ctx.state = "running";
+  speakerClicks([20010]);
+  assert.ok(Math.abs(sources.at(-1).at - (ctx.currentTime + 0.05)) < 1e-9);
 });

@@ -702,7 +702,9 @@ export async function createCrt({ canvas, form, dots: lores, monitor, tube = "gr
     renderer.setSize(innerWidth, innerHeight, false);
   });
 
-  renderer.setAnimationLoop(() => {
+  let frameHook = null;   // run before each frame is drawn (the machine's frame)
+  renderer.setAnimationLoop((time) => {
+    try { frameHook?.(time); } catch (error) { console.error(error); }
     controls.update(); // Rebuild the orbit orientation before applying screen-space roll.
     camera.rotateZ(roll);
     head.worldToLocal(eye.copy(camera.position)).normalize();
@@ -738,6 +740,9 @@ export async function createCrt({ canvas, form, dots: lores, monitor, tube = "gr
       return [unit((at.x - box.min.x) / (box.max.x - box.min.x)), unit((box.max.y - at.y) / (box.max.y - box.min.y))];
     },
     powerOn() { poweredOn = true; monitor.setPower(true); },
+    // fn(time) runs at the start of every frame, before the picture is drawn;
+    // time is the frame's own (requestAnimationFrame's), on performance.now()'s clock.
+    onFrame(fn) { frameHook = fn; },
     setTube(screen) {
       tube = screen;
       colorTV = tube === "color";

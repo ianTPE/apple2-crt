@@ -122,6 +122,42 @@ test("Ctrl-C stops a machine-code loop; with pace, code keeps the machine's time
   assert.ok(ms > 130 && ms < 400, `${ms} ms`);
 });
 
+test("frame-driven, each frame runs the machine up to its own time: even steps, none missed", async () => {
+  const b = machine({ pace: true });
+  await b.load(0x300, [0x4c, 0x00, 0x03]);                            // JMP $0300, for ever
+  b.frameDriven = true;
+  const t0 = performance.now();
+  b.frame(t0);                                                        // frames are coming
+  b.submit("CALL 768");
+  assert.equal(b.mode, "running");
+  // A display at 60 Hz: each frame's step is the time since the last frame.
+  const steps = [];
+  for (let k = 1; k <= 30; k++) {
+    const before = b.vtime;
+    b.frame(t0 + k * (1000 / 60));
+    steps.push(b.vtime - before);
+  }
+  for (const step of steps.slice(1)) assert.ok(Math.abs(step - 1000 / 60) < 0.01, `step ${step}`);
+  // A stall (the browser missed 6 frames): one frame's worth, not a race to catch up.
+  const before = b.vtime;
+  b.frame(t0 + 37 * (1000 / 60));
+  assert.ok(b.vtime - before <= 16.01, `after a stall ${b.vtime - before}`);
+  b.interrupt();
+});
+
+test("frame-driven, the timers take over when frames stop coming (a hidden tab)", async () => {
+  const b = machine({ pace: true });
+  await b.load(0x300, [0x4c, 0x00, 0x03]);
+  b.frameDriven = true;
+  b.frame(performance.now());
+  b.submit("CALL 768");
+  const before = b.vtime, t0 = performance.now();
+  await new Promise((r) => setTimeout(r, 900));                       // no frames
+  const ran = b.vtime - before, wall = performance.now() - t0;
+  b.interrupt();
+  assert.ok(ran > wall - 450 && ran < wall + 50, `${ran} ms of machine time in ${wall} ms`);
+});
+
 test("TUNE plays its scale through the machine-code routine at 770", async () => {
   const times = [];
   const b = machine({ speaker: (c) => { times.push(...c); return 0; } });

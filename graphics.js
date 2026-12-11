@@ -23,20 +23,32 @@ export function createGraphics({ form, lores, transcript, crt, tube }) {
     }
     // Mixed mode: 4 rows of text, the cursor's row and any below it included.
     transcript.style.maxHeight = graphics?.mixed ? `calc(${Math.max(0, 3 - belowRows)} * 1lh)` : "";
-    if (!graphics) return;
+    if (!graphics) {
+      // Back to text: a picture still waiting isn't drawn, and the next one is.
+      if (graphicsFrame) { cancelAnimationFrame(graphicsFrame); graphicsFrame = 0; graphicsDrawn = ""; }
+      return;
+    }
     const height = (graphics.mixed ? 160 : 192) * 4;
     lores.style.height = `${height}px`;
     const drawn = `${graphics.version} ${graphics.mode} ${height} ${tube()}`;
     if (drawn === graphicsDrawn) return;
     graphicsDrawn = drawn;
     // At most one picture a frame, however often a program plots.
-    pendingGraphics = graphics;
+    pendingGraphics = graphics; pendingHeight = height;
     graphicsFrame ||= requestAnimationFrame(() => {
       graphicsFrame = 0;
-      drawGraphics(pendingGraphics, height);
+      drawGraphics(pendingGraphics, pendingHeight);
     });
   }
-  let pendingGraphics = null, graphicsFrame = 0;
+  let pendingGraphics = null, pendingHeight = 0, graphicsFrame = 0;
+  // Draw what is waiting now, not at the next frame: the display loop calls
+  // this after running the machine, so the picture goes out with this frame.
+  showGraphics.flush = () => {
+    if (!graphicsFrame) return;
+    cancelAnimationFrame(graphicsFrame);
+    graphicsFrame = 0;
+    drawGraphics(pendingGraphics, pendingHeight);
+  };
   // On the GPU: a texel a half dot and a dot row; the pass draws the 4 CSS rows.
   const pixels = crt.dotsOnGpu ? new Uint8Array(560 * 192 * 4) : null;
   function drawGraphics(graphics, height) {
